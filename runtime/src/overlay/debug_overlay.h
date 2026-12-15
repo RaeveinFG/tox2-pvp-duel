@@ -19,6 +19,7 @@ struct ImGuiContext;
 namespace tox2 {
 
 inline constexpr std::uint32_t kOverlayToggleScanCode = 0x3B;  // F1; not in the keyboard pad map
+inline constexpr std::uint32_t kPvpWindowToggleScanCode = 0x3C;  // F2: the PvP window, apart from the F1 one
 
 class DebugOverlay final : public PresentOverlay {
 public:
@@ -36,8 +37,14 @@ public:
     // NSView on macOS (Presenter::nativeWindowHandle). Null means no window input (tests).
     void attachWindow(void* native_window);
 
-    bool visible() const { return visible_.load(std::memory_order_relaxed); }  // any thread
-    void setVisible(bool visible);                                             // any thread
+    // The F1 window. Any thread.
+    bool visible() const { return visible_.load(std::memory_order_relaxed); }
+    void setVisible(bool visible);
+    // The F2 PvP window. Any thread.
+    bool pvpVisible() const { return pvp_visible_.load(std::memory_order_relaxed); }
+    void setPvpVisible(bool visible);
+    // Either window is up, so the overlay draws and takes input.
+    bool anyVisible() const { return visible() || pvpVisible(); }
     // Initialisation failed; the overlay stays off for the rest of the run.
     bool failed() const { return failed_.load(std::memory_order_relaxed); }
     // The overlay's context; null before the first record() and again after fail() or shutdown(). Renderer's
@@ -45,7 +52,7 @@ public:
     ImGuiContext* imguiContext() const { return imgui_; }
 
     PresentOverlayRequests onFlip(const PresentFrameInfo& info) override;
-    bool wantsDraw() const override { return visible() && !failed(); }
+    bool wantsDraw() const override { return anyVisible() && !failed(); }
     void record(VkCommandBuffer cmd, const Presenter::Target& target) override;
 
 private:
@@ -54,12 +61,15 @@ private:
     void fail(const char* what);
     // Creates the context and the backends under the ImGui lock; returns what failed, or null.
     const char* setUpContext();
+    // Sends ImGui the focus event for a change of anyVisible().
+    void focusChanged(bool any_visible);
 
     VkContext& context_;
     OverlaySources sources_;
     OverlayState state_;  // renderer's thread only
 
     std::atomic<bool> visible_{false};
+    std::atomic<bool> pvp_visible_{false};
     std::atomic<bool> failed_{false};
     std::atomic<bool> initialized_{false};  // set and cleared under imguiMutex(); true once the backends are up
     std::atomic<void*> native_window_{nullptr};

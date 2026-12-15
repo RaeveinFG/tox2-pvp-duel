@@ -7,11 +7,17 @@
 #include <cstddef>
 #include <cstdio>
 #include <string>
+#include <format>
+#include <iterator>
+#include <utility>
+#include <vector>
 
 #include "audio/audio_engine.h"
 #include "audio/audio_output.h"
+#include "core/guest_dump.h"
 #include "core/threads.h"
 #include "imgui.h"
+#include "pvp_menu/pvp_menu.h"
 #include "render/render_scale.h"
 
 namespace tox2 {
@@ -382,6 +388,223 @@ void drawUnimplemented(const OverlayState& state, const OverlaySources& sources)
     ImGui::Text("dropped (table full) %llu", asUll(state.unimplemented_dropped));
 }
 
+// Names by the game's character id (status object +0x08), the US spellings.
+const char* pvpCharacterName(std::uint32_t character) {
+    static constexpr std::array<const char*, 10> kNames = {"?",     "Jude", "Milla", "Alvin", "Elize",
+                                                           "Rowen", "Leia", "Gaius", "Muzet", "Ludger"};
+    return character < kNames.size() ? kNames[character] : "?";
+}
+
+void drawPvpActorTable(const std::vector<PvpActorInfo>& actors) {
+    if (!ImGui::BeginTable("##pvp_actors", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) return;
+    ImGui::TableSetupColumn("Slot");
+    ImGui::TableSetupColumn("Role");
+    ImGui::TableSetupColumn("HP");
+    ImGui::TableSetupColumn("Pad");
+    ImGui::TableSetupColumn("Side");
+    ImGui::TableSetupColumn("Faction");
+    ImGui::TableSetupColumn("Target");
+    ImGui::TableHeadersRow();
+    for (const PvpActorInfo& info : actors) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::Text("%u", info.slot);
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted(info.enemy       ? (info.frozen ? "enemy (frozen)" : "enemy")
+                               : info.sidelined ? "party (sidelined)"
+                               : info.pad == 0  ? "player 1"
+                               : info.pad == 1  ? "player 2"
+                                                : "party");
+        ImGui::TableNextColumn();
+        if (info.hp != 0) {
+            ImGui::Text("%u", info.hp);
+        } else {
+            ImGui::TextUnformatted("-");
+        }
+        ImGui::TableNextColumn();
+        ImGui::Text("%u", info.pad);
+        ImGui::TableNextColumn();
+        ImGui::TextUnformatted(info.side == 0 ? "party" : "enemy");
+        ImGui::TableNextColumn();
+        ImGui::Text("%08x", info.faction);
+        ImGui::TableNextColumn();
+        const auto target = std::find_if(actors.begin(), actors.end(),
+                                         [&](const PvpActorInfo& other) { return other.actor == info.target; });
+        if (target != actors.end()) {
+            ImGui::Text("slot %u", target->slot);
+        } else {
+            ImGui::TextUnformatted(info.target == 0 ? "-" : "?");
+        }
+    }
+    ImGui::EndTable();
+}
+
+// One picker per battle position, written straight into the game's party list. Picking someone already in the
+// party trades the two positions, so nobody is listed twice.
+void drawPartyList() {
+    // Experimental mirror matches: the same character in two positions, which the game's own menu never allows.
+    static bool allow_twice = false;
+    const std::optional<std::vector<std::uint32_t>> list = readPartyList();
+    if (!list) {
+        ImGui::TextUnformatted("Party: list not found");
+        return;
+    }
+    ImGui::TextUnformatted("Party (takes effect from the next battle):");
+    for (std::uint32_t position = 0; position < 4; position++) {
+        const std::uint32_t current = (*list)[position];
+        const std::string label = std::format("Position {}##party{}", position + 1, position);
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
+        if (!ImGui::BeginCombo(label.c_str(), current != 0 ? pvpCharacterName(current) : "(empty)")) continue;
+        for (std::uint32_t character = 1; character <= 9; character++) {
+            if (!ImGui::Selectable(pvpCharacterName(character), character == current) || character == current) {
+                continue;
+            }
+            const auto other = std::find(list->begin(), list->end(), character);
+            if (other != list->end() && !allow_twice) {
+                writePartyMember(static_cast<std::uint32_t>(other - list->begin()), current);
+            }
+            writePartyMember(position, character);
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::Checkbox("Allow the same character twice (experimental mirror match)", &allow_twice);
+}
+
+// The shared PvP menu's view of this game: the actor watch's snapshot and the PvP switches in core/threads.h.
+class Tox2PvpBackend final : public pvp::Backend {
+public:
+    const char* windowTitle() const override { return "Tales of Xillia 2 PvP"; }
+    const char* banner() const override { return "XILLIA 2"; }
+    bool inBattle() const override { return !pvpSnapshot().empty(); }
+    std::vector<pvp::Fighter> fighters() const override {
+        std::vector<pvp::Fighter> out;
+        for (const PvpActorInfo& info : pvpSnapshot()) {
+            if (info.enemy || info.slot >= kPvpPartySlots) continue;
+            out.push_back(pvp::Fighter{.slot = info.slot,
+                                       .name = info.character != 0 ? pvpCharacterName(info.character)
+                                                                   : std::format("Member {}", info.slot + 1),
+                                       .hp = info.hp,
+                                       .hp_known = info.character != 0});
+        }
+        return out;
+    }
+    std::uint32_t playerSlot(int player) const override { return player == 0 ? pvpPlayer1Slot() : pvpPlayer2Slot(); }
+    void setPlayerSlot(int player, std::uint32_t slot) override {
+        if (player == 0) {
+            setPvpPlayer1Slot(slot);
+        } else {
+            setPvpPlayer2Slot(slot);
+        }
+    }
+    bool matchRunning() const override { return pvpHostile(pvpPlayer2Slot()); }
+    void startMatch() override {
+        setPvpFreeze(true);
+        setPvpSideline(true);
+        for (std::uint32_t slot = 0; slot < kPvpPartySlots; slot++) setPvpHostile(slot, slot == pvpPlayer2Slot());
+        requestPvpHpRefill();
+        resetPvpScore();
+        setPvpRounds(true);
+        requestPvpRoundReset();
+    }
+    void endMatch() override {
+        for (std::uint32_t slot = 0; slot < kPvpPartySlots; slot++) setPvpHostile(slot, false);
+        setPvpSideline(false);
+        setPvpFreeze(false);
+        setPvpRounds(false);
+        setPvpHideEnemies(false);
+    }
+    bool anythingActive() const override {
+        bool hostile = false;
+        for (std::uint32_t slot = 0; slot < kPvpPartySlots; slot++) hostile = hostile || pvpHostile(slot);
+        return hostile || pvpSideline() || pvpFreeze() || pvpHideEnemies();
+    }
+    std::uint32_t hpLimit() const override { return pvpHpLimit(); }
+    void setHpLimit(std::uint32_t limit) override { setPvpHpLimit(limit); }
+    void refillHp() override { requestPvpHpRefill(); }
+    bool freezeEnemies() const override { return pvpFreeze(); }
+    void setFreezeEnemies(bool freeze) override { setPvpFreeze(freeze); }
+    bool sideline() const override { return pvpSideline(); }
+    void setSideline(bool sideline) override { setPvpSideline(sideline); }
+    void drawRules(const pvp::Theme& theme) override {
+        pvp::rowLabel("Damage");
+        for (const std::uint32_t percent : {50u, 100u, 150u, 200u}) {
+            if (percent != 50u) ImGui::SameLine();
+            const bool chosen = pvpDamagePercent() == percent;
+            if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            const std::string label = std::format("{}%##damage", percent);
+            if (ImGui::SmallButton(label.c_str())) setPvpDamagePercent(percent);
+            if (chosen) ImGui::PopStyleColor();
+        }
+        pvp::rowLabel("Even Stats");
+        if (pvp::toggle(theme, "stats", pvpEvenStats())) setPvpEvenStats(!pvpEvenStats());
+        ImGui::SameLine();
+        ImGui::TextDisabled("P2 gets P1's stats");
+        pvp::rowLabel("Infinite TP");
+        if (pvp::toggle(theme, "tp", pvpInfiniteTp())) setPvpInfiniteTp(!pvpInfiniteTp());
+        pvp::rowLabel("Rounds");
+        if (pvp::toggle(theme, "rounds", pvpRounds())) setPvpRounds(!pvpRounds());
+        for (const std::uint32_t best : {3u, 5u}) {
+            ImGui::SameLine();
+            const bool chosen = pvpRoundsToWin() == best / 2u + 1u;
+            if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            const std::string label = std::format("Best of {}##best", best);
+            if (ImGui::SmallButton(label.c_str())) setPvpRoundsToWin(best / 2u + 1u);
+            if (chosen) ImGui::PopStyleColor();
+        }
+        pvp::rowLabel("Score");
+        const std::uint32_t p1 = pvpScore(0);
+        const std::uint32_t p2 = pvpScore(1);
+        const std::uint32_t to_win = pvpRoundsToWin();
+        ImGui::TextColored(ImVec4(theme.players[0].r, theme.players[0].g, theme.players[0].b, 1.0f), "P1 %u", p1);
+        ImGui::SameLine();
+        ImGui::TextUnformatted("-");
+        ImGui::SameLine();
+        ImGui::TextColored(ImVec4(theme.players[1].r, theme.players[1].g, theme.players[1].b, 1.0f), "%u P2", p2);
+        ImGui::SameLine();
+        if (p1 >= to_win || p2 >= to_win) {
+            ImGui::TextColored(ImVec4(theme.accent.r, theme.accent.g, theme.accent.b, 1.0f), "P%d wins!",
+                               p1 >= to_win ? 1 : 2);
+            ImGui::SameLine();
+        }
+        // Reset starts the next set: the score goes to 0, knocked-out members are revived and both players refilled.
+        if (ImGui::SmallButton("Reset##score")) {
+            resetPvpScore();
+            requestPvpRoundReset();
+        }
+        pvp::rowLabel("Back Off");
+        if (pvp::toggle(theme, "backoff", pvpBackOff())) setPvpBackOff(!pvpBackOff());
+        ImGui::SameLine();
+        ImGui::TextUnformatted("guard:");
+        for (const auto& [name, bit] :
+             {std::pair{"Square", std::uint16_t{1u << 15}}, std::pair{"L1", std::uint16_t{1u << 10}}}) {
+            ImGui::SameLine();
+            const bool chosen = pvpGuardButton() == bit;
+            if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            if (ImGui::SmallButton(std::format("{}##guard", name).c_str())) setPvpGuardButton(bit);
+            if (chosen) ImGui::PopStyleColor();
+        }
+    }
+    void drawAdvanced() override {
+        const std::vector<PvpActorInfo> actors = pvpSnapshot();
+        bool hide = pvpHideEnemies();
+        if (ImGui::Checkbox("Hide enemies (F5, experimental: only freezes so far)", &hide)) setPvpHideEnemies(hide);
+        for (std::uint32_t slot = 0; slot < kPvpPartySlots; slot++) {
+            std::string name = std::format("Member {}", slot + 1);
+            for (const PvpActorInfo& info : actors) {
+                if (!info.enemy && info.slot == slot && info.character != 0) name = pvpCharacterName(info.character);
+            }
+            const std::string label = std::format("{} hostile##h{}", name, slot);
+            bool hostile = pvpHostile(slot);
+            if (ImGui::Checkbox(label.c_str(), &hostile)) setPvpHostile(slot, hostile);
+        }
+        if (ImGui::Button("Reload pvp-pad-sites.txt")) requestPvpSiteReload();
+        ImGui::SameLine();
+        ImGui::TextUnformatted(pvpSiteStatus().c_str());
+        drawPartyList();
+        if (!actors.empty()) drawPvpActorTable(actors);
+    }
+};
+
 }  // namespace
 
 void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
@@ -401,6 +624,13 @@ void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
         if (ImGui::CollapsingHeader("RSX unimplemented")) drawUnimplemented(state, sources);
     }
     ImGui::End();
+}
+
+void drawPvpWindow() {
+    static Tox2PvpBackend backend;
+    const float scale = ImGui::GetFontSize() / kBaseFontSize;
+    // Opens to the right of where the F1 window opens, so both can be up at once.
+    pvp::drawWindow(backend, scale, (kWindowOffset + kMaxWindowWidth + kWindowOffset) * scale, kWindowOffset * scale);
 }
 
 }  // namespace tox2

@@ -162,6 +162,10 @@ public:
 // Neutral standard pad: sticks centred, no button pressed, sensors at rest.
 inline constexpr std::uint32_t kPadCapabilityStandard = 0x1f;  // conformity, pressure, sensor, HP stick, actuator
 PadPortState neutralPadState();
+// Lets controller input reach the game. Until then cellPadGetData reports no buttons held: input during
+// the boot logos freezes the game. The second save data call (the title screen's save list) opens it,
+// and so does a timeout counted from the first pad poll.
+void openPadBootGate();
 
 // Replaces the pad input source (null: no pad connected on any port). Call before the guest runs
 // or under the kernel lock.

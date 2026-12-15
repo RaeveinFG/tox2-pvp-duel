@@ -46,14 +46,26 @@ DebugOverlay::~DebugOverlay() {
 void DebugOverlay::attachWindow(void* native_window) { native_window_.store(native_window, std::memory_order_release); }
 
 void DebugOverlay::setVisible(bool visible) {
-    if (visible_.exchange(visible) == visible || !initialized_.load(std::memory_order_acquire)) return;
+    const bool before = anyVisible();
+    if (visible_.exchange(visible) == visible) return;
+    if (anyVisible() != before) focusChanged(anyVisible());
+}
+
+void DebugOverlay::setPvpVisible(bool visible) {
+    const bool before = anyVisible();
+    if (pvp_visible_.exchange(visible) == visible) return;
+    if (anyVisible() != before) focusChanged(anyVisible());
+}
+
+void DebugOverlay::focusChanged(bool any_visible) {
+    if (!initialized_.load(std::memory_order_acquire)) return;
     // ImGui keeps the focus state of the last focus event. Hiding drops held keys and mouse buttons;
     // showing has to restore the focus, or ImGui would clear its input every frame.
     // initialized_ is re-checked under the lock: shutdown() may have destroyed the context since the test above.
     std::lock_guard lock(imguiMutex());
     if (!initialized_.load(std::memory_order_relaxed)) return;
     ImGuiContextScope scope(imgui_);
-    ImGui::GetIO().AddFocusEvent(visible);
+    ImGui::GetIO().AddFocusEvent(any_visible);
 }
 
 MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
@@ -64,8 +76,13 @@ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
         route.withhold_key = true;
         return route;
     }
+    if (key && key->scan_code == kPvpWindowToggleScanCode) {
+        if (key->down && !key->repeat) setPvpVisible(!pvpVisible());
+        route.withhold_key = true;
+        return route;
+    }
 
-    if (!visible() || !initialized_.load(std::memory_order_acquire) ||
+    if (!anyVisible() || !initialized_.load(std::memory_order_acquire) ||
         native_window_.load(std::memory_order_acquire) == nullptr) {
         return route;
     }
@@ -256,7 +273,8 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
 
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
-    drawOverlayWindow(state_, sources_);
+    if (visible()) drawOverlayWindow(state_, sources_);
+    if (pvpVisible()) drawPvpWindow();
     ImGui::Render();
 
     VkRenderingAttachmentInfo color{};

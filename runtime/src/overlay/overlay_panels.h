@@ -9,5 +9,7 @@ namespace tox2 {
 // `state`. User actions go through the provider callbacks in `sources` (a missing provider disables the
 // control) and `state.dump_requested`; the cached values in `state` are refreshed by OverlayState::refresh.
 void drawOverlayWindow(OverlayState& state, const OverlaySources& sources);
+// The PvP window (F2).
+void drawPvpWindow();
 
 }  // namespace tox2

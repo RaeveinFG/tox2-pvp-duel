@@ -643,4 +643,152 @@ ThreadVerdict judgeThreads(const std::vector<ThreadHealth>& threads, std::int64_
 // of live threads, and ends the process through stopProcess.
 [[noreturn]] void runSupervisor(std::uint32_t seconds);
 
+// --hostile-jude: read by the actor watch on the frame update's entry (threads.cpp), so it is a
+// plain atomic set once before boot, like the lwmutex watch flag in reservation.h.
+namespace detail {
+inline std::atomic<bool> g_hostile_jude{false};
+}  // namespace detail
+
+void setHostileJudeEnabled(bool enabled);  // before boot
+inline bool hostileJudeEnabled() { return detail::g_hostile_jude.load(std::memory_order_relaxed); }
+
+// PvP mode, driven by F3/F4 and the overlay's PvP section; the actor watch applies it each frame.
+// Battle actors sit in one table: slot 0 is player 1's character (controller index 0), slots 1-3
+// the other party members, then the spawned enemies.
+inline constexpr std::uint32_t kPvpPartySlots = 4;
+namespace detail {
+inline std::atomic<std::uint32_t> g_pvp_hostile_mask{0};  // bit k: party slot k fights on the enemy side
+inline std::atomic<bool> g_pvp_freeze{false};
+inline std::atomic<bool> g_pvp_reload_sites{false};
+inline std::atomic<bool> g_pvp_sideline{false};
+inline std::atomic<bool> g_pvp_hide_enemies{false};
+inline std::atomic<std::uint32_t> g_pvp_hp_limit{0};
+inline std::atomic<bool> g_pvp_hp_refill{false};
+inline std::atomic<std::uint32_t> g_pvp_damage_percent{100};
+inline std::atomic<bool> g_pvp_infinite_tp{false};
+inline std::atomic<bool> g_pvp_even_stats{false};
+inline std::atomic<bool> g_pvp_rounds{false};
+inline std::atomic<bool> g_pvp_round_reset{false};
+inline std::atomic<std::uint32_t> g_pvp_rounds_to_win{2};
+inline std::atomic<bool> g_pvp_back_off{true};
+inline std::atomic<std::uint16_t> g_pvp_guard_button{1u << 15};  // PadButtons bit of guard: Square
+inline std::atomic<std::int32_t> g_pvp_forced_port{-1};          // pad port the mod presses for, -1 none
+inline std::atomic<std::uint16_t> g_pvp_forced_buttons{0};
+inline std::atomic<std::uint8_t> g_pvp_forced_left_y{0x80};
+inline std::atomic<std::uint32_t> g_pvp_score[2] = {0, 0};
+inline std::atomic<std::uint32_t> g_pvp_player1_slot{0};
+inline std::atomic<std::uint32_t> g_pvp_player2_slot{1};
+}  // namespace detail
+inline bool pvpHostile(std::uint32_t slot) { return (detail::g_pvp_hostile_mask.load() >> slot) & 1u; }
+inline void setPvpHostile(std::uint32_t slot, bool hostile) {
+    if (hostile) {
+        detail::g_pvp_hostile_mask.fetch_or(1u << slot);
+    } else {
+        detail::g_pvp_hostile_mask.fetch_and(~(1u << slot));
+    }
+}
+inline bool pvpFreeze() { return detail::g_pvp_freeze.load(); }
+inline void setPvpFreeze(bool freeze) { detail::g_pvp_freeze.store(freeze); }
+// F3: slot 1 (the second party member). F4: enemy freeze. Each returns the new state.
+// F3: toggles the member controller 2 plays (party member 2 unless the menu picked another).
+inline bool togglePvpJude() {
+    const std::uint32_t slot = detail::g_pvp_player2_slot.load();
+    setPvpHostile(slot, !pvpHostile(slot));
+    return pvpHostile(slot);
+}
+inline bool togglePvpFreeze() {
+    setPvpFreeze(!pvpFreeze());
+    return pvpFreeze();
+}
+// 1v1 with a bigger party: party members that are neither player 1 nor hostile move to the enemy
+// side and freeze, so the hostile member's only opponent is player 1.
+inline bool pvpSideline() { return detail::g_pvp_sideline.load(); }
+inline void setPvpSideline(bool sideline) { detail::g_pvp_sideline.store(sideline); }
+// Party slot (0-3) that controller 2 drives. Changing it moves the hostility along, so player 2 can
+// take over another member, for example after his first one is knocked out.
+inline std::uint32_t pvpPlayer2Slot() { return detail::g_pvp_player2_slot.load(); }
+inline std::uint32_t pvpPlayer1Slot() { return detail::g_pvp_player1_slot.load(); }
+inline void setPvpPlayer2Slot(std::uint32_t slot) {
+    if (slot >= kPvpPartySlots || slot == pvpPlayer1Slot()) return;
+    const std::uint32_t old = pvpPlayer2Slot();
+    if (old == slot) return;
+    if (pvpHostile(old)) {
+        setPvpHostile(old, false);
+        setPvpHostile(slot, true);
+    }
+    detail::g_pvp_player2_slot.store(slot);
+}
+// Party slot (0-3) that controller 1 drives; never the slot controller 2 plays, and never hostile.
+inline void setPvpPlayer1Slot(std::uint32_t slot) {
+    if (slot >= kPvpPartySlots || slot == pvpPlayer2Slot()) return;
+    if (pvpHostile(slot)) setPvpHostile(slot, false);
+    detail::g_pvp_player1_slot.store(slot);
+}
+// HP cap for the party members in battle, 0 for none: any HP above it is set back to it.
+inline std::uint32_t pvpHpLimit() { return detail::g_pvp_hp_limit.load(); }
+// Setting a limit also refills: on the next battle frame every fighter still standing gets HP = limit.
+inline void setPvpHpLimit(std::uint32_t limit) {
+    detail::g_pvp_hp_limit.store(limit);
+    if (limit != 0) detail::g_pvp_hp_refill.store(true);
+}
+inline void requestPvpHpRefill() { detail::g_pvp_hp_refill.store(true); }
+// Moves the enemies under the arena and freezes them there, out of sight.
+inline bool pvpHideEnemies() { return detail::g_pvp_hide_enemies.load(); }
+inline void setPvpHideEnemies(bool hide) { detail::g_pvp_hide_enemies.store(hide); }
+inline bool togglePvpHideEnemies() {
+    setPvpHideEnemies(!pvpHideEnemies());
+    return pvpHideEnemies();
+}
+// Balance. Damage %: every HP drop of a party member is scaled by it (100 = the game's damage).
+inline std::uint32_t pvpDamagePercent() { return detail::g_pvp_damage_percent.load(); }
+inline void setPvpDamagePercent(std::uint32_t percent) { detail::g_pvp_damage_percent.store(percent); }
+// Infinite TP: party members' TP never drops below the most it has been this battle.
+inline bool pvpInfiniteTp() { return detail::g_pvp_infinite_tp.load(); }
+inline void setPvpInfiniteTp(bool on) { detail::g_pvp_infinite_tp.store(on); }
+// Rounds won by each player in the running match: a point each time the other player is knocked out.
+inline std::uint32_t pvpScore(int player) { return detail::g_pvp_score[player].load(); }
+inline void resetPvpScore() {
+    detail::g_pvp_score[0].store(0);
+    detail::g_pvp_score[1].store(0);
+}
+// Rounds (best of 3 or 5): while a match runs, knocking the other player out wins a round. Below the winning points the
+// loser is revived after 3 s the way a Life Bottle does it, and both players get full HP (the HP limit, if set).
+inline bool pvpRounds() { return detail::g_pvp_rounds.load(); }
+inline void setPvpRounds(bool on) { detail::g_pvp_rounds.store(on); }
+// Points that win the set: 2 for best of 3, 3 for best of 5.
+inline std::uint32_t pvpRoundsToWin() { return detail::g_pvp_rounds_to_win.load(); }
+inline void setPvpRoundsToWin(std::uint32_t points) { detail::g_pvp_rounds_to_win.store(points); }
+// Starts the next set: on the next battle frame every knocked-out party member is revived and both players
+// refilled.
+inline void requestPvpRoundReset() { detail::g_pvp_round_reset.store(true); }
+// Back off: after a round's KO the winner backsteps (guard + stick back) three times before the Life Bottle.
+inline bool pvpBackOff() { return detail::g_pvp_back_off.load(); }
+inline void setPvpBackOff(bool on) { detail::g_pvp_back_off.store(on); }
+// PadButtons bit of the game's guard button, which the back-off presses.
+inline std::uint16_t pvpGuardButton() { return detail::g_pvp_guard_button.load(); }
+inline void setPvpGuardButton(std::uint16_t bit) { detail::g_pvp_guard_button.store(bit); }
+// Even stats: player 2's stats are set to player 1's while on.
+inline bool pvpEvenStats() { return detail::g_pvp_even_stats.load(); }
+inline void setPvpEvenStats(bool on) { detail::g_pvp_even_stats.store(on); }
+// Rereads pvp-pad-sites.txt on the next battle frame.
+inline void requestPvpSiteReload() { detail::g_pvp_reload_sites.store(true); }
+
+// One battle actor as the PvP section shows it, copied from the last battle frame.
+struct PvpActorInfo {
+    std::uint32_t slot = 0;
+    std::uint32_t actor = 0;
+    std::uint32_t pad = 0;      // controller index (+0x30)
+    std::uint32_t side = 0;     // side marker (+0x34): 0 party, 1 enemy
+    std::uint32_t faction = 0;  // faction word (+0x278)
+    std::uint32_t target = 0;   // current opponent (+0x260)
+    bool enemy = false;         // spawned enemy (classified when first seen)
+    bool frozen = false;
+    bool sidelined = false;       // party member moved aside for a 1v1
+    std::uint32_t hp = 0;         // party members only; 0 when unknown
+    std::uint32_t character = 0;  // party members only: 1 Jude, 2 Milla, 3 Alvin, 4 Elize, 5 Rowen,
+                                  // 6 Leia, 7 Gaius, 8 Muzet, 9 Ludger; 0 when unknown
+};
+std::vector<PvpActorInfo> pvpSnapshot();
+std::string pvpSiteStatus();
+
 }  // namespace tox2

@@ -53,7 +53,8 @@ function(tox2_overlay_add)
     runtime/src/overlay/overlay_panels.cpp
     runtime/src/overlay/overlay_sources.cpp
     runtime/src/overlay/save_dialog_overlay.cpp
-    runtime/src/overlay/ui_font.cpp)
+    runtime/src/overlay/ui_font.cpp
+    runtime/src/pvp_menu/pvp_menu.cpp)
   if(WIN32)
     target_sources(tox2_overlay PRIVATE runtime/src/overlay/overlay_platform_win32.cpp)
   elseif(APPLE)

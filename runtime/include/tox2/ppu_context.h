@@ -147,6 +147,9 @@ void tox2HleCall(Tox2PpuContext* ctx, uint8_t* base, uint32_t import_index);
 void tox2HleCallImport(Tox2PpuContext* ctx, uint8_t* base, const Tox2ImportInfo* import);
 void tox2Syscall(Tox2PpuContext* ctx, uint8_t* base, uint32_t site);  // number read from r11
 void tox2Yield(Tox2PpuContext* ctx, uint8_t* base);
+void tox2PadReadHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
+void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
+void tox2StageNameHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
 [[noreturn]] void tox2Unhandled(Tox2PpuContext* ctx, uint8_t* base, uint32_t site, uint32_t word);
 [[noreturn]] void tox2Trap(Tox2PpuContext* ctx, uint8_t* base, uint32_t site);
 uint32_t tox2Lwarx(Tox2PpuContext* ctx, uint8_t* base, uint32_t ea);
@@ -309,6 +312,21 @@ TOX2_FORCEINLINE void tox2Loop(Tox2PpuContext* ctx, uint8_t* base) {
 TOX2_FORCEINLINE void tox2Enter(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
     ctx->trace[ctx->trace_pos & (kTox2TraceSize - 1)] = addr;
     ctx->trace_pos++;
+    // Pad probe: only function entries inside the pad module's watched range pay for the call;
+    // the hook itself filters to the entry accessor and the entry field accessors.
+    if (addr - 0x007b1f68u < 0x2ec8u) {
+        tox2PadReadHook(ctx, base, addr);
+    }
+    // Actor watch: the per-actor frame update is a single function, so an exact address
+    // match is enough. (The tick above it carries no entry macro in its generated body,
+    // so it can never reach a hook.)
+    if (addr == 0x00092280u) {
+        tox2ActorWatchHook(ctx, base, addr);
+    }
+    // Stage names: the game's snprintf stub, which builds the battle arena name (BTL_%03d) and map names.
+    if (addr == 0x009b4408u) {
+        tox2StageNameHook(ctx, base, addr);
+    }
     tox2Loop(ctx, base);
 }
 

@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <format>
@@ -26,6 +27,7 @@
 #include <utility>
 
 #include "core/log.h"
+#include "core/threads.h"
 #include "tox2/ppu_context.h"
 #include "hle/hle.h"
 #include "input/pad_buttons.h"
@@ -130,6 +132,14 @@ std::uint32_t portCount() { return std::min(g_pad.max_connect, kMaxPorts); }
 // the assign-changed flag, which cellPadGetInfo2 reports once).
 PadPortState pollPort(std::uint32_t port) {
     PadPortState state = provider().poll(port);
+    // The PvP back-off presses buttons for the round's winner; the player's own input on that port is
+    // replaced while it runs.
+    if (state.connected && static_cast<std::int32_t>(port) == detail::g_pvp_forced_port.load()) {
+        const PadButtons forced = detail::g_pvp_forced_buttons.load();
+        const PadPortState pressed = padStateFromButtons(forced);
+        for (std::size_t i = kPadButtonDigital1; i < kPadButtonCount; i++) state.button[i] = pressed.button[i];
+        state.button[kPadButtonAnalogLeftY] = detail::g_pvp_forced_left_y.load();
+    }
     Port& entry = g_pad.ports[port];
     const bool reported = (entry.port_status & kStatusConnected) != 0;
     if (state.connected != reported) {
@@ -207,6 +217,11 @@ void padSetPortSetting(Tox2PpuContext* ctx, std::uint8_t*) {
     ctx->gpr[3] = kCellOk;
 }
 
+// Boot gate, see openPadBootGate(). The first-poll time is only touched by cellPadGetData's thread.
+std::atomic<bool> g_boot_gate_open{false};
+std::chrono::steady_clock::time_point g_boot_gate_first_poll{};
+constexpr std::chrono::seconds kBootGateTimeout{30};
+
 // cellPadGetData(u32 port_no, CellPadData* data)
 void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
     const std::uint32_t port = argU32(ctx, 0);
@@ -228,6 +243,15 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
     if (!state.connected) {
         ctx->gpr[3] = kErrorNoDevice;  // data stays untouched
         return;
+    }
+    if (!g_boot_gate_open.load()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (g_boot_gate_first_poll == std::chrono::steady_clock::time_point{}) g_boot_gate_first_poll = now;
+        if (now - g_boot_gate_first_poll >= kBootGateTimeout) {
+            openPadBootGate();
+        } else {
+            state = neutralPadState();
+        }
     }
     if (g_pad.intercepted) {
         tox2Write32(base, data, kLenNoChange);
@@ -370,6 +394,10 @@ constexpr HleEntry kHandlers[] = {
 }  // namespace
 
 std::span<const HleEntry> cellPadHandlers() { return kHandlers; }
+
+void openPadBootGate() {
+    if (!g_boot_gate_open.exchange(true)) logInfo("tox2: pad: boot gate open, input reaches the game");
+}
 
 PadPortState neutralPadState() {
     PadPortState state;

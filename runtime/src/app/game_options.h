@@ -54,7 +54,8 @@ struct GameOptions {
     std::optional<SaveDialogMode> save_dialog;
     PadScript pad_script_data;
     unsigned seconds = 0;
-    bool strict = false, quiet_hle = false, load_only = false, pad_probe = false, vk_validation = false,
+    bool strict = false, quiet_hle = false, load_only = false, pad_probe = false, multi_pad = false,
+         hostile_jude = false, vk_validation = false,
          no_window = false, lwmutex_watch = false;
     bool render_vulkan = false;  // settled
     bool window = false;         // settled

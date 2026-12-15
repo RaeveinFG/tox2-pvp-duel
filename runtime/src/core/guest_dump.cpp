@@ -1,9 +1,13 @@
 #include "core/guest_dump.h"
 
 #include <array>
+#include <atomic>
 #include <charconv>
+#include <filesystem>
 #include <format>
 #include <fstream>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 #include "core/fatal.h"
@@ -66,6 +70,74 @@ void writeDumps() {
     for (const GuestDumpSpec& dump : g_dumps) writeDump(dump);
 }
 
+// Snapshot state: the counter advances only on the worker thread that writes a snapshot, and the
+// flag keeps a second request from starting another while one is still being written.
+std::atomic<bool> g_snapshot_running{false};
+std::atomic<std::uint32_t> g_snapshot_count{0};
+
+// The logical page the commit bitmap tracks; snapshot runs are built from it.
+constexpr std::uint32_t kSnapshotPage = 0x1000;
+
+void writeGuestSnapshot() {
+    const std::uint32_t number = g_snapshot_count.fetch_add(1) + 1;
+    const std::filesystem::path dir = "snapshots";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    const GuestMemory& memory = process().memory;
+    const GuestRegion regions[3] = {kMainRegion, kUser1mRegion, kUser64kRegion};
+    std::string index = std::format("snapshot {}\n", number);
+    std::uint64_t total = 0;
+    bool ok = !ec;
+    for (const GuestRegion& region : regions) {
+        if (!ok) break;
+        std::ofstream out(dir / std::format("snap{}_{}.bin", number, region.name), std::ios::binary);
+        if (!out) {
+            ok = false;
+            break;
+        }
+        index += std::format("region {} {:#010x} {:#010x}\n", region.name, region.begin, region.end);
+        // Only committed pages are written: the regions are mostly uncommitted address space, and
+        // a full 256 MiB per region would bury the diff in zeros. The index records each run of
+        // committed pages, so the bytes in the file map back to guest addresses.
+        std::uint64_t offset = 0;
+        std::uint32_t addr = region.begin;
+        while (addr < region.end) {
+            if (!memory.isCommitted(addr, kSnapshotPage)) {
+                addr += kSnapshotPage;
+                continue;
+            }
+            const std::uint32_t run = addr;
+            while (addr < region.end && memory.isCommitted(addr, kSnapshotPage)) addr += kSnapshotPage;
+            const std::uint32_t size = addr - run;
+            // A copy, for the same reason as writeDump: the file then describes one moment while
+            // other threads still run.
+            const std::vector<std::uint8_t> bytes(memory.base() + run, memory.base() + addr);
+            out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+            if (!out) {
+                ok = false;
+                break;
+            }
+            index += std::format("run {:#010x} {:#x} {:#x}\n", run, offset, size);
+            offset += size;
+            total += size;
+        }
+        out.close();
+        if (!out) ok = false;
+    }
+    if (ok) {
+        std::ofstream index_file(dir / std::format("snap{}.txt", number));
+        index_file << index;
+        index_file.close();
+        ok = static_cast<bool>(index_file);
+    }
+    if (ok) {
+        logInfo("SNAPSHOT: wrote snap{} (3 regions, {} bytes)", number, total);
+    } else {
+        logInfo("SNAPSHOT: snap{} write failed", number);
+    }
+    g_snapshot_running.store(false);
+}
+
 }  // namespace
 
 std::optional<GuestDumpSpec> parseGuestDumpSpec(std::string_view text, std::string& error) {
@@ -96,6 +168,60 @@ std::optional<GuestDumpSpec> parseGuestDumpSpec(std::string_view text, std::stri
 bool addGuestDump(GuestDumpSpec spec) {
     if (g_dumps.empty() && !addStopHook(&writeDumps)) return false;
     g_dumps.push_back(std::move(spec));
+    return true;
+}
+
+namespace {
+
+std::uint32_t readGuestId(const std::uint8_t* p) {
+    return (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16) | (std::uint32_t{p[2]} << 8) | p[3];
+}
+
+}  // namespace
+
+namespace {
+
+constexpr std::uint32_t kPartyListCopies[2] = {0x33750028u, 0x337500dcu};
+
+bool partyListValid() {
+    const GuestMemory& memory = process().memory;
+    for (const std::uint32_t list : kPartyListCopies) {
+        if (!memory.isCommitted(list, kPartyListSlots * 4)) return false;
+        for (std::uint32_t i = 0; i < kPartyListSlots; i++) {
+            if (readGuestId(memory.base() + list + i * 4) > 9) return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+std::optional<std::vector<std::uint32_t>> readPartyList() {
+    if (!partyListValid()) return std::nullopt;
+    std::vector<std::uint32_t> ids;
+    for (std::uint32_t i = 0; i < kPartyListSlots; i++) {
+        ids.push_back(readGuestId(process().memory.base() + kPartyListCopies[0] + i * 4));
+    }
+    return ids;
+}
+
+bool writePartyMember(std::uint32_t position, std::uint32_t character) {
+    if (position >= kPartyListSlots || character > 9 || !partyListValid()) return false;
+    for (const std::uint32_t list : kPartyListCopies) {
+        std::uint8_t* p = process().memory.base() + list + position * 4;
+        p[0] = 0;
+        p[1] = 0;
+        p[2] = 0;
+        p[3] = static_cast<std::uint8_t>(character);
+    }
+    logInfo("PARTY: position {} set to character {}", position + 1, character);
+    return true;
+}
+
+bool requestGuestSnapshot() {
+    bool expected = false;
+    if (!g_snapshot_running.compare_exchange_strong(expected, true)) return false;
+    std::thread(&writeGuestSnapshot).detach();
     return true;
 }
 

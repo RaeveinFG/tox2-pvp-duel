@@ -50,6 +50,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
@@ -1303,6 +1304,10 @@ void runOp(Tox2PpuContext* ctx, std::uint8_t* base, Op op, std::uint32_t version
             "funcStat {:#x}, funcFile {:#x}, container {:#x}, userdata {:#x})",
             opName(op), version, dir_name != 0 && !usesSetList(op) ? getText(base, dir_name, kDirNameSize) : "",
             err_dialog, set_buf, func_stat, func_file, container, userdata);
+    // The game lists its saves once at boot, before the logos, and again when the title screen loads;
+    // the second call opens the pad boot gate.
+    static std::atomic<std::uint32_t> calls{0};
+    if (calls.fetch_add(1) + 1 >= 2) openPadBootGate();
 
     if (const int error =
                 checkArgs(base, op, version, dir_name, err_dialog, set_list, set_buf, func_select, func_stat)) {
