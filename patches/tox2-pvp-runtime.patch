@@ -1,0 +1,1179 @@
+diff --git a/docs/runtime-options.md b/docs/runtime-options.md
+index 3d200cd..cf89b10 100644
+--- a/docs/runtime-options.md
++++ b/docs/runtime-options.md
+@@ -7,7 +7,7 @@ The [top-level README](../README.md) shows the command for playing. This page li
+ tox2_game [--game-dir DIR] [--vfs-config FILE] [--elf PATH] [--libsre PATH] [--hdd-dir DIR] [--sdata-cache DIR]
+          [--seconds N] [--strict] [--log FILE] [--log-level LEVEL] [--quiet-hle] [--dialog-answer yes|no|ok]
+          [--save-dialog auto|cancel|window] [--ui-font PATH]
+-         [--pad none|neutral|keyboard|gamepad|keyboard+gamepad] [--pad-script FILE] [--pad-probe]
++         [--pad none|neutral|keyboard|gamepad|keyboard+gamepad] [--pad-script FILE] [--pad-probe] [--multi-pad]
+          [--audio none|wasapi] [--audio-dump FILE]
+          [--load-only] [--png-dump DIR] [--dump-guest ADDR:SIZE:FILE]...
+          [--spu-capture IMAGE:S[+S...]:E[:dispatches=N]]... [--spu-capture-dir DIR]
+@@ -63,6 +63,7 @@ prefix (the census lines and the register dump of a fatal stop do not).
+ | `--pad none\|neutral\|keyboard\|gamepad\|keyboard+gamepad` | Input source for port 0. `neutral` connects a standard pad that never changes, `none` connects no pad, `keyboard` makes the keyboard the pad, `gamepad` the connected gamepads, and `keyboard+gamepad` both at once. With `gamepad`, port 0 is connected only while a gamepad is in use; otherwise it is always connected. Default: `keyboard+gamepad` with the window; `keyboard` with `--no-window` and `--pad-script`; otherwise `neutral`. `keyboard` without the window or `--pad-script` is a usage error, and so are `gamepad` and `keyboard+gamepad` with `--no-window`: unattended runs never load a gamepad backend. See [Input](runtime.md#input) and [Gamepads](input.md#gamepads). |
+ | `--pad-script FILE` | Press pad buttons at given times (seconds, or flip numbers as `f<N>`), for runs without a person at the keyboard. The file is read and checked at start-up; an error is a usage error that names the line. It needs `--pad keyboard` or `keyboard+gamepad` (the default with the window) and cannot be combined with `none`, `neutral` or `gamepad`. See [Pad script](runtime.md#pad-script). |
+ | `--pad-probe` | Diagnostic for gamepads: logs every game controller that GameInput (Windows) or GameController.framework (macOS) reports, every change of their readings and what the process knows about Steam, as `tox2: pad: probe ...` lines. Needs the window (a usage error with `--no-window`) and is independent of `--pad`; it never changes the pad. See [`--pad-probe`](input.md#--pad-probe). |
++| `--multi-pad` | Route the first two used gamepads to ports 0 and 1 as separate pads, each keeping its port while it stays connected, instead of merging every used gamepad into port 0. Port 1 is connected only while a second gamepad is assigned to it. Needs `--pad gamepad` or `keyboard+gamepad` (a usage error otherwise). Off by default; without it, port 1 stays empty. |
+ | `--audio none\|wasapi` (Windows), `--audio none\|coreaudio` (macOS) | Where the game's sound goes. `wasapi` plays it through the default Windows audio device and `coreaudio` through the default macOS output device; `none` plays nothing, but the game's mixer and the audio clock run the same. Default: the system's device output with the window, `none` with `--no-window`, so unattended runs and tests need no sound device. The other system's name is a usage error (`--audio needs none or coreaudio` on macOS). See [Audio](audio.md#options). |
+ | `--audio-dump FILE` | Write the mixed sound to `FILE` as a WAV file (48 kHz, stereo, 32-bit float), with either output. A file that cannot be created is a usage error. Its header is updated every second, so a run stopped by `--seconds` or by closing the window leaves a usable file. `tox2_audiotool wavstat FILE` prints its levels per second (see [`tox2_audiotool`](audio.md#tox2_audiotool)). |
+ | `--dialog-answer yes\|no\|ok` | What an auto-answered Yes/No message dialog replies (default `yes`; `ok` is the same as `yes`). OK dialogs always answer OK. |
+diff --git a/runtime/include/tox2/ppu_context.h b/runtime/include/tox2/ppu_context.h
+index 95d0415..d4ff934 100644
+--- a/runtime/include/tox2/ppu_context.h
++++ b/runtime/include/tox2/ppu_context.h
+@@ -147,6 +147,8 @@ void tox2HleCall(Tox2PpuContext* ctx, uint8_t* base, uint32_t import_index);
+ void tox2HleCallImport(Tox2PpuContext* ctx, uint8_t* base, const Tox2ImportInfo* import);
+ void tox2Syscall(Tox2PpuContext* ctx, uint8_t* base, uint32_t site);  // number read from r11
+ void tox2Yield(Tox2PpuContext* ctx, uint8_t* base);
++void tox2PadReadHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
++void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
+ [[noreturn]] void tox2Unhandled(Tox2PpuContext* ctx, uint8_t* base, uint32_t site, uint32_t word);
+ [[noreturn]] void tox2Trap(Tox2PpuContext* ctx, uint8_t* base, uint32_t site);
+ uint32_t tox2Lwarx(Tox2PpuContext* ctx, uint8_t* base, uint32_t ea);
+@@ -309,6 +311,17 @@ TOX2_FORCEINLINE void tox2Loop(Tox2PpuContext* ctx, uint8_t* base) {
+ TOX2_FORCEINLINE void tox2Enter(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+     ctx->trace[ctx->trace_pos & (kTox2TraceSize - 1)] = addr;
+     ctx->trace_pos++;
++    // Pad probe: only function entries inside the pad module's watched range pay for the call;
++    // the hook itself filters to the entry accessor and the entry field accessors.
++    if (addr - 0x007b1f68u < 0x2ec8u) {
++        tox2PadReadHook(ctx, base, addr);
++    }
++    // Actor watch: the per-actor frame update is a single function, so an exact address
++    // match is enough. (The tick above it carries no entry macro in its generated body,
++    // so it can never reach a hook.)
++    if (addr == 0x00092280u) {
++        tox2ActorWatchHook(ctx, base, addr);
++    }
+     tox2Loop(ctx, base);
+ }
+ 
+diff --git a/runtime/src/app/game_options.cpp b/runtime/src/app/game_options.cpp
+index ac11720..7a4159d 100644
+--- a/runtime/src/app/game_options.cpp
++++ b/runtime/src/app/game_options.cpp
+@@ -26,7 +26,7 @@ const std::string kUsage = std::format(
+         "                [--quiet-hle] [--load-only] [--png-dump DIR]\n"
+         "                [--dialog-answer yes|no|ok] [--save-dialog auto|cancel|window] [--ui-font PATH]\n"
+         "                [--pad none|neutral|keyboard|gamepad|keyboard+gamepad]\n"
+-        "                [--pad-script FILE] [--pad-probe] [--audio none|{}] [--audio-dump FILE]\n"
++        "                [--pad-script FILE] [--pad-probe] [--multi-pad] [--hostile-jude] [--audio none|{}] [--audio-dump FILE]\n"
+         "                [--render none|vulkan] [--rsx-capture N[,M...]] [--rsx-census FILE]\n"
+         "                [--dump-frames DIR] [--dump-frames-every K] [--shader-cache DIR]\n"
+         "                [--resolution-scale N] [--aa-mode supersample|msaa|dlaa] [--vk-validation] [--no-window]\n"
+@@ -438,6 +438,8 @@ constexpr auto kEntries = std::to_array<OptionEntry>({
+         {{"quiet-hle", OptionKind::Flag}, setFlag<&GameOptions::quiet_hle>},
+         {{"load-only", OptionKind::Flag}, setFlag<&GameOptions::load_only>},
+         {{"pad-probe", OptionKind::Flag, false, OptionNeeds::Window}, setFlag<&GameOptions::pad_probe>},
++        {{"multi-pad", OptionKind::Flag}, setFlag<&GameOptions::multi_pad>},
++        {{"hostile-jude", OptionKind::Flag}, setFlag<&GameOptions::hostile_jude>},
+         {{"vk-validation", OptionKind::Flag, false, OptionNeeds::Renderer}, setFlag<&GameOptions::vk_validation>},
+         {{"no-window", OptionKind::Flag}, setFlag<&GameOptions::no_window>},
+         {{"lwmutex-watch", OptionKind::Flag}, setFlag<&GameOptions::lwmutex_watch>},
+@@ -709,6 +711,9 @@ std::optional<OptionsError> settle(ParseState& state, const std::string& file_no
+     if (!opt.pad_script.empty() && !padUsesKeyboard(opt.pad)) {
+         return combined("error: --pad-script needs --pad keyboard or keyboard+gamepad\n");
+     }
++    if (opt.multi_pad && !padUsesGamepad(opt.pad)) {
++        return combined("error: --multi-pad needs --pad gamepad or keyboard+gamepad\n");
++    }
+     // A window means somebody is listening; unattended runs must not need a sound device.
+     if (!state.audio_given) opt.audio = opt.window ? std::string(kHostAudioOutput) : "none";
+     if (!opt.audio_dump.empty()) {
+diff --git a/runtime/src/app/game_options.h b/runtime/src/app/game_options.h
+index 64cb29f..27eb2b1 100644
+--- a/runtime/src/app/game_options.h
++++ b/runtime/src/app/game_options.h
+@@ -54,7 +54,8 @@ struct GameOptions {
+     std::optional<SaveDialogMode> save_dialog;
+     PadScript pad_script_data;
+     unsigned seconds = 0;
+-    bool strict = false, quiet_hle = false, load_only = false, pad_probe = false, vk_validation = false,
++    bool strict = false, quiet_hle = false, load_only = false, pad_probe = false, multi_pad = false,
++         hostile_jude = false, vk_validation = false,
+          no_window = false, lwmutex_watch = false;
+     bool render_vulkan = false;  // settled
+     bool window = false;         // settled
+diff --git a/runtime/src/core/guest_dump.cpp b/runtime/src/core/guest_dump.cpp
+index 3179aee..6179203 100644
+--- a/runtime/src/core/guest_dump.cpp
++++ b/runtime/src/core/guest_dump.cpp
+@@ -1,9 +1,13 @@
+ #include "core/guest_dump.h"
+ 
+ #include <array>
++#include <atomic>
+ #include <charconv>
++#include <filesystem>
+ #include <format>
+ #include <fstream>
++#include <system_error>
++#include <thread>
+ #include <vector>
+ 
+ #include "core/fatal.h"
+@@ -66,6 +70,74 @@ void writeDumps() {
+     for (const GuestDumpSpec& dump : g_dumps) writeDump(dump);
+ }
+ 
++// Snapshot state: the counter advances only on the worker thread that writes a snapshot, and the
++// flag keeps a second request from starting another while one is still being written.
++std::atomic<bool> g_snapshot_running{false};
++std::atomic<std::uint32_t> g_snapshot_count{0};
++
++// The logical page the commit bitmap tracks; snapshot runs are built from it.
++constexpr std::uint32_t kSnapshotPage = 0x1000;
++
++void writeGuestSnapshot() {
++    const std::uint32_t number = g_snapshot_count.fetch_add(1) + 1;
++    const std::filesystem::path dir = "snapshots";
++    std::error_code ec;
++    std::filesystem::create_directories(dir, ec);
++    const GuestMemory& memory = process().memory;
++    const GuestRegion regions[3] = {kMainRegion, kUser1mRegion, kUser64kRegion};
++    std::string index = std::format("snapshot {}\n", number);
++    std::uint64_t total = 0;
++    bool ok = !ec;
++    for (const GuestRegion& region : regions) {
++        if (!ok) break;
++        std::ofstream out(dir / std::format("snap{}_{}.bin", number, region.name), std::ios::binary);
++        if (!out) {
++            ok = false;
++            break;
++        }
++        index += std::format("region {} {:#010x} {:#010x}\n", region.name, region.begin, region.end);
++        // Only committed pages are written: the regions are mostly uncommitted address space, and
++        // a full 256 MiB per region would bury the diff in zeros. The index records each run of
++        // committed pages, so the bytes in the file map back to guest addresses.
++        std::uint64_t offset = 0;
++        std::uint32_t addr = region.begin;
++        while (addr < region.end) {
++            if (!memory.isCommitted(addr, kSnapshotPage)) {
++                addr += kSnapshotPage;
++                continue;
++            }
++            const std::uint32_t run = addr;
++            while (addr < region.end && memory.isCommitted(addr, kSnapshotPage)) addr += kSnapshotPage;
++            const std::uint32_t size = addr - run;
++            // A copy, for the same reason as writeDump: the file then describes one moment while
++            // other threads still run.
++            const std::vector<std::uint8_t> bytes(memory.base() + run, memory.base() + addr);
++            out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
++            if (!out) {
++                ok = false;
++                break;
++            }
++            index += std::format("run {:#010x} {:#x} {:#x}\n", run, offset, size);
++            offset += size;
++            total += size;
++        }
++        out.close();
++        if (!out) ok = false;
++    }
++    if (ok) {
++        std::ofstream index_file(dir / std::format("snap{}.txt", number));
++        index_file << index;
++        index_file.close();
++        ok = static_cast<bool>(index_file);
++    }
++    if (ok) {
++        logInfo("SNAPSHOT: wrote snap{} (3 regions, {} bytes)", number, total);
++    } else {
++        logInfo("SNAPSHOT: snap{} write failed", number);
++    }
++    g_snapshot_running.store(false);
++}
++
+ }  // namespace
+ 
+ std::optional<GuestDumpSpec> parseGuestDumpSpec(std::string_view text, std::string& error) {
+@@ -99,4 +171,11 @@ bool addGuestDump(GuestDumpSpec spec) {
+     return true;
+ }
+ 
++bool requestGuestSnapshot() {
++    bool expected = false;
++    if (!g_snapshot_running.compare_exchange_strong(expected, true)) return false;
++    std::thread(&writeGuestSnapshot).detach();
++    return true;
++}
++
+ }  // namespace tox2
+diff --git a/runtime/src/core/guest_dump.h b/runtime/src/core/guest_dump.h
+index 5e2a7bb..0591cb0 100644
+--- a/runtime/src/core/guest_dump.h
++++ b/runtime/src/core/guest_dump.h
+@@ -23,4 +23,12 @@ std::optional<GuestDumpSpec> parseGuestDumpSpec(std::string_view text, std::stri
+ // census. A range that is not fully committed at the stop is logged as such and writes no file.
+ bool addGuestDump(GuestDumpSpec spec);
+ 
++// Queues a snapshot of guest memory on a worker thread and returns at once; false when one is already
++// running. The committed pages of the main, user1m and user64k regions are written to
++// snapshots/snap<N>_<region>.bin (N counting up from 1), with a snapshots/snap<N>.txt index that maps
++// each run in a file back to its guest address, so two snapshots taken around a change can be diffed
++// offline by guest address. The caller is the window thread, which must not block, and the guest keeps
++// running while the copy is made.
++bool requestGuestSnapshot();
++
+ }  // namespace tox2
+diff --git a/runtime/src/core/threads.cpp b/runtime/src/core/threads.cpp
+index 2536dbc..edf6f8b 100644
+--- a/runtime/src/core/threads.cpp
++++ b/runtime/src/core/threads.cpp
+@@ -4,12 +4,17 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <chrono>
++#include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ #include <format>
+ #include <memory>
++#include <mutex>
+ #include <string_view>
+ #include <thread>
++#include <unordered_map>
++#include <unordered_set>
+ #include <vector>
+ 
+ #include "core/boot.h"
+@@ -1348,6 +1353,8 @@ void runSupervisor(std::uint32_t seconds) {
+ 
+ void setSpuHealthProvider(SpuHealthFn fn) { g_spu_health.store(fn); }
+ 
++void setHostileJudeEnabled(bool enabled) { detail::g_hostile_jude.store(enabled, std::memory_order_relaxed); }
++
+ void appendSpuHealth(std::vector<ThreadHealth>& out) {
+     if (SpuHealthFn fn = g_spu_health.load()) fn(out);
+ }
+@@ -1376,4 +1383,423 @@ void tox2Yield(Tox2PpuContext* ctx, uint8_t* base) {
+     tox2::yieldGuestLock();
+ }
+ 
++// Pad probe: logs each new (calling function, pad entry index, caller chain) line that reaches
++// the pad module's entry accessor (fn_007b4e28), one of its entry field accessors
++// (fn_007b1f68-1fa0: the mode setter and the mode, connected, held, pressed, released, repeat
++// and indexed-value getters) or the float indexed-value getter (fn_007b2388). TOX2_CALL writes
++// the return address to lr before the call and TOX2_TAIL leaves lr alone, so lr names the
++// original call site even when the call crossed TOC groups through a thunk. For the accessor
++// the index is the argument itself; for a field accessor the argument is an entry pointer, so
++// the index is recovered from the entry array base the pad module keeps in its ccf8 global, a
++// 32-bit guest pointer at r2 - 0x3308 (read through the caller's TOC, which a thunk has
++// already switched to the pad module's). The chain walks the stack back chain so the log also
++// names the immediate caller's caller: chain[0] is the return address in the immediate caller,
++// chain[1] and chain[2] the return addresses one and two frames above it. A frame whose back
++// chain fails the sanity checks ends the walk instead of reading unrelated memory. One 2P
++// battle with the second character on Manual then lists every reader of the port 1 entry, and
++// the code that asked it.
++void tox2PadReadHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
++    std::uint32_t index = 0;
++    if (addr == 0x007b4e28u) {
++        index = (std::uint32_t)ctx->gpr[3];
++    } else if ((addr >= 0x007b1f68u && addr <= 0x007b1fa0u) || addr == 0x007b2388u) {
++        const std::uint32_t entries = tox2Read32(base, (std::uint32_t)(ctx->gpr[2] - 0x3308u));
++        const std::uint32_t pointer = (std::uint32_t)ctx->gpr[3];
++        if (entries == 0 || pointer < entries || pointer - entries >= 0x9d8u ||
++            (pointer - entries) % 0x168u != 0) {
++            return;
++        }
++        index = (pointer - entries) / 0x168u;
++    } else {
++        return;
++    }
++    std::uint32_t chain[3] = {(std::uint32_t)ctx->lr, 0, 0};
++    std::uint64_t sp = ctx->gpr[1];
++    for (int depth = 1; depth < 3; depth++) {
++        const std::uint64_t prev = tox2Read64(base, (std::uint32_t)sp);
++        if (prev <= sp || prev - sp > 0x100000u || (prev & 0xfu) != 0) break;
++        chain[depth] = (std::uint32_t)tox2Read64(base, (std::uint32_t)(prev + 16u));
++        sp = prev;
++    }
++    // Dedupe and count on an integer hash of the line's fields: these accessors run many times
++    // per frame, so the string is formatted only when a line is actually logged (the first
++    // sighting, then the 100th, 1000th and 10000th hit, which separate per-frame readers from
++    // one-off configuration calls). A hash collision costs at most one shared counter and line
++    // identity. Every ten seconds the hook also logs one rate line per key that moved, with
++    // the hits since the last rate line: a mid-battle change (a control-mode flip, a battle
++    // starting or ending) then shows as a step in the rates at a known time, which threshold
++    // crossings alone cannot give.
++    std::uint64_t hash = 1469598103934665603ull;
++    for (const std::uint32_t value : {addr, index, chain[0], chain[1], chain[2]}) {
++        hash ^= value;
++        hash *= 1099511628211ull;
++    }
++    struct PadHookKey {
++        std::uint32_t addr = 0, index = 0, chain0 = 0, chain1 = 0, chain2 = 0;
++        std::uint32_t count = 0, reported = 0;
++    };
++    static std::mutex mutex;
++    static std::unordered_map<std::uint64_t, PadHookKey> hits;
++    static std::chrono::steady_clock::time_point lastRate = std::chrono::steady_clock::now();
++    std::uint32_t count = 0;
++    std::vector<PadHookKey> rateLines;
++    {
++        const std::lock_guard<std::mutex> lock(mutex);
++        PadHookKey& key = hits[hash];
++        if (key.count == 0) key = {addr, index, chain[0], chain[1], chain[2], 0, 0};
++        count = ++key.count;
++        const auto now = std::chrono::steady_clock::now();
++        if (now - lastRate >= std::chrono::seconds(10)) {
++            lastRate = now;
++            for (auto& entry : hits) {
++                PadHookKey& moved = entry.second;
++                if (moved.count == moved.reported) continue;
++                rateLines.push_back(moved);
++                moved.reported = moved.count;
++            }
++        }
++    }
++    for (const PadHookKey& line : rateLines) {
++        tox2::logInfo("PAD RATE: fn 0x{:x} index {} chain 0x{:x} 0x{:x} 0x{:x} delta {}",
++                      line.addr, line.index, line.chain0, line.chain1, line.chain2,
++                      line.count - line.reported);
++    }
++    if (count != 1 && count != 100 && count != 1000 && count != 10000) return;
++    tox2::logInfo("PAD HOOK: fn 0x{:x} index {} chain 0x{:x} 0x{:x} 0x{:x} hits {}", addr, index,
++                  chain[0], chain[1], chain[2], count);
++}
++
++// Actor watch: finds the battle control-mode field without guessing where it sits. At the
++// entry of the per-actor tick (fn_000aeb3c, r3 = the actor) it diffs the whole actor struct
++// word by word against the previous tick and logs a word's change only for its first eight
++// changes: positions, timers and the character state churn through their eight lines in the
++// first second of a battle and go quiet, while a field flipped by hand from the menu — the
++// Manual / Semi-Auto / Auto mode, if it lives on the actor — changes a handful of times and
++// is logged every time. The object at +0x74 (the AI-flavoured scanner's controller
++// candidate) gets the same diff over its first 0x100 bytes in case the mode lives there.
++// A first-sighting line per actor carries the identity fields (the controller index at
++// +0x30, the id candidates at +0x60 and +0x68, the sub-object pointers at +0x50, +0x74 and
++// +0x540), and the frame update (fn_00092280) logs one line the first time an actor reaches
++// it, naming the actors whose tick byte (+0x29) let them through.
++// PvP sandbox: the side-marker read sites (tox2PvpSide in generated/ppu/ppu_funcs.h). Jude's
++// actor while F3 holds him on the enemy side, else 0; the sites reading his marker are logged once
++// each, and the sites listed in pvp-pad-sites.txt (working directory, one site number per line,
++// reloaded at every F3 on) read 0 for him. Defined selectany here and in ppu_funcs.h, so the tests
++// (runtime only) and the link test (generated only) link.
++#define TOX2_PVP_SITES 4096u
++extern "C" {
++__declspec(selectany) volatile uint32_t tox2_pvp_pad_actor = 0;
++__declspec(selectany) volatile uint8_t tox2_pvp_site_override[TOX2_PVP_SITES] = {0};
++__declspec(selectany) volatile uint8_t tox2_pvp_site_seen[TOX2_PVP_SITES] = {0};
++__declspec(selectany) void (*volatile tox2_pvp_site_cb)(uint32_t site, uint32_t fn) = nullptr;
++// Per-caller overrides for the same-team test in fn_00065ffc (ppu_chunk_007.c).
++__declspec(selectany) volatile uint32_t tox2_pvp_pair_site[64] = {0};
++__declspec(selectany) volatile uint32_t tox2_pvp_pair_caller[64] = {0};
++__declspec(selectany) volatile uint32_t tox2_pvp_pair_count = 0;
++__declspec(selectany) void (*volatile tox2_pvp_pair_cb)(uint32_t site, uint32_t caller) = nullptr;
++}
++
++namespace {
++void pvpSiteSeen(uint32_t site, uint32_t fn) {
++    tox2::logInfo("PVP SITE: {} fn 0x{:08x} read Jude's side marker{}", site, fn,
++                  tox2_pvp_site_override[site] ? " (override 0)" : "");
++}
++
++// Set by "keepbit" in pvp-pad-sites.txt.
++bool g_pvp_keep_bit = false;
++
++void pvpPairSeen(uint32_t site, uint32_t caller) {
++    bool listed = false;
++    for (std::uint32_t i = 0; i < tox2_pvp_pair_count; i++) {
++        listed = listed || (tox2_pvp_pair_site[i] == site && tox2_pvp_pair_caller[i] == caller);
++    }
++    tox2::logInfo("PVP PAIR: {}@0x{:08x} read Jude's side marker{}", site, caller, listed ? " (override 0)" : "");
++}
++
++void loadPvpSiteOverrides() {
++    std::uint32_t pairs = 0;
++    bool keep_bit = false;
++    for (std::uint32_t i = 0; i < TOX2_PVP_SITES; i++) tox2_pvp_site_override[i] = 0;
++    std::FILE* file = std::fopen("pvp-pad-sites.txt", "r");
++    std::uint32_t count = 0;
++    if (file != nullptr) {
++        char line[64];
++        while (std::fgets(line, sizeof(line), file) != nullptr) {
++            // "all": every site reads 0 for Jude. "keepbit": F3 leaves his party bit 0x2 set.
++            if (std::strncmp(line, "all", 3) == 0) {
++                for (std::uint32_t i = 0; i < TOX2_PVP_SITES; i++) tox2_pvp_site_override[i] = 1;
++                count = TOX2_PVP_SITES;
++                continue;
++            }
++            if (std::strncmp(line, "keepbit", 7) == 0) {
++                keep_bit = true;
++                continue;
++            }
++            // "site@caller": override that site only when its function was called from caller.
++            if (const char* at = std::strchr(line, '@'); at != nullptr) {
++                const unsigned long site = std::strtoul(line, nullptr, 10);
++                const unsigned long caller = std::strtoul(at + 1, nullptr, 16);
++                if (pairs < 64u) {
++                    tox2_pvp_pair_site[pairs] = static_cast<std::uint32_t>(site);
++                    tox2_pvp_pair_caller[pairs] = static_cast<std::uint32_t>(caller);
++                    pairs++;
++                }
++                continue;
++            }
++            char* end = nullptr;
++            const unsigned long site = std::strtoul(line, &end, 10);
++            if (end != line && site < TOX2_PVP_SITES) {
++                tox2_pvp_site_override[site] = 1;
++                count++;
++            }
++        }
++        std::fclose(file);
++    }
++    tox2_pvp_pair_count = pairs;
++    tox2_pvp_pair_cb = pvpPairSeen;
++    g_pvp_keep_bit = keep_bit;
++    tox2_pvp_site_cb = pvpSiteSeen;
++    tox2::logInfo("PVP: {} side-marker sites and {} site@caller pairs read 0 for Jude, party bit {} (pvp-pad-sites.txt{})",
++                  count, pairs, keep_bit ? "kept" : "cleared", file != nullptr ? "" : " missing");
++}
++}  // namespace
++
++void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
++    constexpr std::uint32_t kActorBytes = 0x548;
++    constexpr std::uint32_t kActorWords = kActorBytes / 4;
++    constexpr std::uint32_t kSubBytes = 0x100;
++    constexpr std::uint32_t kSubWords = kSubBytes / 4;
++    constexpr std::uint32_t kLogBudget = 8;
++    struct DiffWatch {
++        std::array<std::uint32_t, kActorWords> prev{};
++        std::array<std::uint32_t, kActorWords> changes{};
++        bool seen = false;
++    };
++    struct DiffLine {
++        std::uint32_t object, offset, before, after, n;
++        bool sub;
++    };
++    const std::uint32_t actor = (std::uint32_t)ctx->gpr[3];
++    // The actor can sit in any of the guest's RAM regions (the battle heap is not in main
++    // memory), so the range check accepts all three; the first raw sightings are logged
++    // before the check so a wrong guess shows the real addresses instead of silence.
++    auto rangeOk = [](std::uint32_t p, std::uint32_t bytes) {
++        if ((p & 3u) != 0) return false;
++        const tox2::GuestRegion regions[3] = {tox2::kMainRegion, tox2::kUser1mRegion,
++                                              tox2::kUser64kRegion};
++        for (const tox2::GuestRegion& region : regions) {
++            if (p >= region.begin && p <= region.end - bytes) return true;
++        }
++        return false;
++    };
++    {
++        static std::mutex rawMutex;
++        static std::uint32_t rawSeen[2] = {};
++        const std::lock_guard<std::mutex> lock(rawMutex);
++        std::uint32_t& seen = rawSeen[addr == 0x00092280u ? 0 : 1];
++        if (seen < 4) {
++            seen++;
++            tox2::logInfo("ACTOR RAW: fn 0x{:x} r3 0x{:x}", addr, actor);
++        }
++    }
++    if (!rangeOk(actor, 4)) return;
++    static std::mutex mutex;
++    static std::unordered_map<std::uint32_t, DiffWatch> actorWatch;
++    static std::unordered_map<std::uint32_t, DiffWatch> subWatch;
++    // The watch runs at the per-actor frame update: the tick above it never reaches this
++    // hook (its generated body carries no entry macro), while the update entry is proven
++    // live and receives the same actor pointer.
++    if (addr != 0x00092280u || !rangeOk(actor, kActorBytes)) return;
++    // PvP sandbox (F3/F4). Every battle actor reaches this update and sits in one table at
++    // 0x800 strides from Ludger's actor (slot 0, controller index 0 at +0x30): Ludger, Jude,
++    // then the enemies. Design from hostile-jude-v3 (recon steps 44-46), which put Jude on the
++    // enemy side in a real run:
++    //   F3 (toggle): Jude (slot 1) gets the side marker +0x34 = 1 (0 on party, 1 on enemies; the
++    //       targeting code branches on it) and loses the party bit 0x2 of +0x278, every frame.
++    //       Side-marker reads listed in pvp-pad-sites.txt report 0 for him (see tox2PvpSide), so
++    //       the controller checks can pass while targeting and hit checks see an enemy.
++    //       Off writes +0x34 = 0 and sets the bit back once.
++    //   F4 (toggle): enemies (slots 2+, side marker 1, not Jude) are frozen by clearing the tick
++    //       byte +0x29: the per-actor tick runs the full update only while it is nonzero. They
++    //       are not killed, because the battle ends the moment the spawned enemies die. Enemies
++    //       are classified when first seen with a faction word, before F3 can make Jude look
++    //       like one; off restores each saved byte.
++    {
++        constexpr std::uint32_t kSlotStride = 0x800u;
++        constexpr std::uint32_t kSlots = 16u;
++        constexpr std::uint32_t kSideBit = 0x2u;
++        static std::mutex pvpMutex;
++        static std::uint32_t slotBase = 0;
++        static std::array<std::uint32_t, kSlots> lastFaction{};
++        static std::array<std::uint8_t, kSlots> role{};  // 0 unknown, 1 party, 2 enemy
++        static std::array<std::uint8_t, kSlots> savedTick{};
++        static std::array<bool, kSlots> frozen{};
++        static bool judeApplied = false;
++        const std::lock_guard<std::mutex> lock(pvpMutex);
++        if (tox2Read32(base, actor + 0x30u) == 0u && actor != slotBase) {
++            slotBase = actor;
++            lastFaction = {};
++            role = {};
++            frozen = {};
++            judeApplied = false;
++            tox2::logInfo("PVP: slot base 0x{:x} (Ludger)", slotBase);
++        }
++        if (actor == slotBase) {
++            const std::uint32_t jude = slotBase + kSlotStride;
++            const std::uint32_t vtable = tox2Read32(base, slotBase);
++            for (std::uint32_t k = 0; k < kSlots; k++) {
++                const std::uint32_t slot = slotBase + k * kSlotStride;
++                if (!rangeOk(slot, kActorBytes)) break;
++                const std::uint32_t faction = tox2Read32(base, slot + 0x278u);
++                if ((faction & ~1u) != (lastFaction[k] & ~1u)) {
++                    tox2::logInfo("PVP SLOT: {} 0x{:x} faction 0x{:x} -> 0x{:x} side {}", k, slot, lastFaction[k],
++                                  faction, tox2Read32(base, slot + 0x34u));
++                }
++                lastFaction[k] = faction;
++                if (role[k] == 0u && faction != 0u && tox2Read32(base, slot) == vtable) {
++                    role[k] = (k >= 2u && tox2Read32(base, slot + 0x34u) == 1u && (faction & kSideBit) == 0u) ? 2u : 1u;
++                    tox2::logInfo("PVP: slot {} 0x{:x} classified {}", k, slot, role[k] == 2u ? "enemy" : "party");
++                }
++            }
++            // F3
++            if (tox2::detail::g_pvp_jude.load(std::memory_order_relaxed)) {
++                if (!judeApplied) loadPvpSiteOverrides();
++                const std::uint32_t faction = tox2Read32(base, jude + 0x278u);
++                if (faction != 0u && !g_pvp_keep_bit && (faction & kSideBit) != 0u) {
++                    tox2Write32(base, jude + 0x278u, faction & ~kSideBit);
++                }
++                if (faction != 0u && g_pvp_keep_bit && (faction & kSideBit) == 0u) {
++                    tox2Write32(base, jude + 0x278u, faction | kSideBit);
++                }
++                if (tox2Read32(base, jude + 0x34u) != 1u) tox2Write32(base, jude + 0x34u, 1u);
++                tox2_pvp_pad_actor = jude;
++                if (!judeApplied) {
++                    judeApplied = true;
++                    tox2::logInfo("PVP: F3 on, Jude 0x{:x} side +0x34 -> 1, faction 0x{:x} -> 0x{:x}", jude, faction,
++                                  faction & ~kSideBit);
++                }
++            } else if (judeApplied) {
++                tox2_pvp_pad_actor = 0u;
++                tox2Write32(base, jude + 0x34u, 0u);
++                const std::uint32_t faction = tox2Read32(base, jude + 0x278u);
++                if (faction != 0u) tox2Write32(base, jude + 0x278u, faction | kSideBit);
++                judeApplied = false;
++                tox2::logInfo("PVP: F3 off, Jude side +0x34 -> 0, party bit set");
++            }
++            // F4
++            const bool freeze = tox2::detail::g_pvp_freeze.load(std::memory_order_relaxed);
++            for (std::uint32_t k = 2; k < kSlots; k++) {
++                if (role[k] != 2u) continue;
++                const std::uint32_t slot = slotBase + k * kSlotStride;
++                const std::uint32_t word = tox2Read32(base, slot + 0x28u);
++                if (freeze) {
++                    if (!frozen[k]) {
++                        savedTick[k] = static_cast<std::uint8_t>(word >> 16);
++                        frozen[k] = true;
++                        tox2::logInfo("PVP: F4 freeze enemy {} 0x{:x} (tick byte 0x{:x})", k, slot, savedTick[k]);
++                    }
++                    if ((word & 0x00ff0000u) != 0u) tox2Write32(base, slot + 0x28u, word & 0xff00ffffu);
++                } else if (frozen[k]) {
++                    const std::uint8_t tick = savedTick[k] != 0u ? savedTick[k] : 1u;
++                    tox2Write32(base, slot + 0x28u, (word & 0xff00ffffu) | (std::uint32_t{tick} << 16));
++                    frozen[k] = false;
++                    tox2::logInfo("PVP: F4 unfreeze enemy {} 0x{:x}", k, slot);
++                }
++            }
++        }
++    }
++    // --hostile-jude: turn the second player's character against the party. The faction
++    // word at +0x278 carries the party bit (0x2) on party actors and not on enemies, so
++    // clearing it on the pad-1 actor — and only there — re-sides him without touching
++    // Ludger (pad 0) or the enemies (bit already clear, so they never reach the write).
++    // The clear is repeated every frame because the game rewrites the word as its
++    // engagement bit (0x1) toggles; the write preserves every other bit, and only the
++    // first flip per actor is logged, so the session log proves the flip fired.
++    if (tox2::hostileJudeEnabled() && tox2Read32(base, actor + 0x30u) == 1u) {
++        const std::uint32_t faction = tox2Read32(base, actor + 0x278u);
++        if ((faction & 0x2u) != 0u) {
++            const std::uint32_t flipped = faction & ~0x2u;
++            tox2Write32(base, actor + 0x278u, flipped);
++            static std::mutex hostileMutex;
++            static std::unordered_set<std::uint32_t> hostileFlipped;
++            bool firstFlip = false;
++            {
++                const std::lock_guard<std::mutex> lock(hostileMutex);
++                firstFlip = hostileFlipped.insert(actor).second;
++            }
++            if (firstFlip) {
++                tox2::logInfo("HOSTILE: actor 0x{:x} faction 0x{:x} -> 0x{:x}", actor, faction, flipped);
++            }
++        }
++    }
++    std::vector<DiffLine> lines;
++    std::uint32_t identity[6] = {};
++    bool newActor = false;
++    std::uint32_t subObject = 0;
++    bool newSub = false;
++    {
++        const std::lock_guard<std::mutex> lock(mutex);
++        auto runDiff = [&](DiffWatch& watch, std::uint32_t object, std::uint32_t words, bool sub) {
++            for (std::uint32_t i = 0; i < words; i++) {
++                const std::uint32_t value = tox2Read32(base, object + i * 4u);
++                if (!watch.seen) {
++                    watch.prev[i] = value;
++                    continue;
++                }
++                if (watch.prev[i] == value) continue;
++                const std::uint32_t before = watch.prev[i];
++                watch.prev[i] = value;
++                const std::uint32_t n = ++watch.changes[i];
++                // The gate's flag words churn with battle state and can burn the budget
++                // before a flip happens, so they always log.
++                const bool flagWord = !sub && (i * 4u == 0x194u || i * 4u == 0x198u ||
++                                               i * 4u == 0x19cu || i * 4u == 0x1a0u);
++                if (flagWord || n <= kLogBudget) {
++                    lines.push_back({object, i * 4u, before, value, n, sub});
++                }
++            }
++            watch.seen = true;
++        };
++        DiffWatch& watch = actorWatch[actor];
++        newActor = !watch.seen;
++        if (newActor) {
++            identity[0] = tox2Read32(base, actor + 0x30u);
++            identity[1] = tox2Read32(base, actor + 0x60u);
++            identity[2] = tox2Read32(base, actor + 0x68u);
++            identity[3] = tox2Read32(base, actor + 0x50u);
++            identity[4] = tox2Read32(base, actor + 0x74u);
++            identity[5] = tox2Read32(base, actor + 0x540u);
++        }
++        runDiff(watch, actor, kActorWords, false);
++        subObject = tox2Read32(base, actor + 0x74u);
++        if (rangeOk(subObject, kSubBytes)) {
++            DiffWatch& sub = subWatch[subObject];
++            newSub = !sub.seen;
++            runDiff(sub, subObject, kSubWords, true);
++        }
++        // The control mode may live in the persistent per-character records the identity
++        // fields point at (+0x60/+0x68, 0x80 bytes each by their allocation spacing), not
++        // in the battle actor itself; diff them on the same terms.
++        const std::uint32_t recordFields[2] = {0x60u, 0x68u};
++        for (const std::uint32_t field : recordFields) {
++            const std::uint32_t record = tox2Read32(base, actor + field);
++            if (rangeOk(record, 0x80u)) {
++                runDiff(subWatch[record], record, 0x80u / 4u, true);
++            }
++        }
++    }
++    if (newActor) {
++        tox2::logInfo("ACTOR NEW: actor 0x{:x} pad {} id60 0x{:x} id68 0x{:x} p50 0x{:x} p74 "
++                      "0x{:x} p540 0x{:x}",
++                      actor, identity[0], identity[1], identity[2], identity[3], identity[4],
++                      identity[5]);
++    }
++    if (newSub) tox2::logInfo("ACTOR SUB: actor 0x{:x} obj 0x{:x}", actor, subObject);
++    for (const DiffLine& line : lines) {
++        tox2::logInfo("ACTOR DIFF: {} 0x{:x} off 0x{:x} 0x{:x} -> 0x{:x} n {}",
++                      line.sub ? "sub" : "actor", line.object, line.offset, line.before, line.after,
++                      line.n);
++    }
++}
++
+ }  // extern "C"
+diff --git a/runtime/src/core/threads.h b/runtime/src/core/threads.h
+index 24e32e1..f2dddfb 100644
+--- a/runtime/src/core/threads.h
++++ b/runtime/src/core/threads.h
+@@ -643,4 +643,28 @@ ThreadVerdict judgeThreads(const std::vector<ThreadHealth>& threads, std::int64_
+ // of live threads, and ends the process through stopProcess.
+ [[noreturn]] void runSupervisor(std::uint32_t seconds);
+ 
++// --hostile-jude: read by the actor watch on the frame update's entry (threads.cpp), so it is a
++// plain atomic set once before boot, like the lwmutex watch flag in reservation.h.
++namespace detail {
++inline std::atomic<bool> g_hostile_jude{false};
++}  // namespace detail
++
++void setHostileJudeEnabled(bool enabled);  // before boot
++inline bool hostileJudeEnabled() { return detail::g_hostile_jude.load(std::memory_order_relaxed); }
++
++// PvP sandbox hotkeys (window thread flips them, the actor watch reads them each frame).
++// F3 (toggle): Jude joins the enemy side. F4 (toggle): enemies are frozen.
++namespace detail {
++inline std::atomic<bool> g_pvp_jude{false};
++inline std::atomic<bool> g_pvp_freeze{false};
++}  // namespace detail
++// Each returns the new state; only the window thread toggles, so load-then-store is enough.
++inline bool togglePvp(std::atomic<bool>& flag) {
++    const bool now = !flag.load();
++    flag.store(now);
++    return now;
++}
++inline bool togglePvpJude() { return togglePvp(detail::g_pvp_jude); }
++inline bool togglePvpFreeze() { return togglePvp(detail::g_pvp_freeze); }
++
+ }  // namespace tox2
+diff --git a/runtime/src/game_main.cpp b/runtime/src/game_main.cpp
+index 9b37db2..cb72c17 100644
+--- a/runtime/src/game_main.cpp
++++ b/runtime/src/game_main.cpp
+@@ -332,19 +332,34 @@ std::unique_ptr<tox2::RsxExecutor> createVulkanExecutor(const tox2::GameOptions&
+         presenter_options.on_close = [] {
+             tox2::stopProcess(tox2::ExitCode::ProcessExit, "tox2: stop: window closed");
+         };
+-        if (keyboard && tox2::padUsesKeyboard(opt.pad)) {
+-            // These run on the window thread; the state is lock-free, so the guest never waits on it.
++        const bool use_keyboard = keyboard && tox2::padUsesKeyboard(opt.pad);
++        if (use_keyboard) {
+             // Focus loss releases the keyboard source only: the gamepad thread is the sole writer of its own.
+-            presenter_options.on_key = [keyboard](const tox2::KeyMessage& key) {
+-                keyboard->keyEvent(key.scan_code, key.down, key.repeat, tox2::KeyboardPadState::Clock::now());
+-                if (key.repeat) return;
+-                if (const std::optional<tox2::PadButton> button = tox2::padButtonForScanCode(key.scan_code)) {
+-                    tox2::logDebug("tox2: pad: key {:#x} {} -> {}", key.scan_code, key.down ? "down" : "up",
+-                                   tox2::padButtonName(*button));
+-                }
+-            };
+             presenter_options.on_focus_lost = [keyboard] { keyboard->releaseAll(tox2::InputSource::Keyboard); };
+         }
++        // These run on the window thread and must stay cheap: the pad feed is lock-free state, and
++        // the snapshot key only queues the dump on a worker thread.
++        presenter_options.on_key = [keyboard, use_keyboard](const tox2::KeyMessage& key) {
++            // F9 (scan code 0x43 in the set the window layer reports) is not a pad key, so the
++            // guest-memory snapshot trigger sits next to the pad feed instead of inside it and
++            // works in every pad mode.
++            if (key.down && !key.repeat && key.scan_code == 0x43) tox2::requestGuestSnapshot();
++            // PvP sandbox: F3 (0x3d) toggles Jude onto the enemy side, F4 (0x3e) toggles freezing
++            // the enemies; the actor watch applies both on the next frame.
++            if (key.down && !key.repeat && key.scan_code == 0x3d) {
++                tox2::logInfo("PVP: F3 pressed, Jude hostile {}", tox2::togglePvpJude() ? "on" : "off");
++            }
++            if (key.down && !key.repeat && key.scan_code == 0x3e) {
++                tox2::logInfo("PVP: F4 pressed, enemy freeze {}", tox2::togglePvpFreeze() ? "on" : "off");
++            }
++            if (!use_keyboard) return;
++            keyboard->keyEvent(key.scan_code, key.down, key.repeat, tox2::KeyboardPadState::Clock::now());
++            if (key.repeat) return;
++            if (const std::optional<tox2::PadButton> button = tox2::padButtonForScanCode(key.scan_code)) {
++                tox2::logDebug("tox2: pad: key {:#x} {} -> {}", key.scan_code, key.down ? "down" : "up",
++                               tox2::padButtonName(*button));
++            }
++        };
+         presenter = tox2::Presenter::create(*context, std::move(presenter_options), error);
+         if (!presenter) {
+             error = "window: " + error;
+@@ -839,6 +854,8 @@ int main(int argc, char** argv) {
+     tox2::setLwmutexFastPathEnabled(opt.lwmutex_fast_path);
+     // Before boot creates the process lwmutexes, which the watch has to register.
+     tox2::setLwmutexWatchEnabled(opt.lwmutex_watch);
++    // Before boot: the actor watch reads it on the frame update's entry.
++    tox2::setHostileJudeEnabled(opt.hostile_jude);
+     // Before any guest thread exists: the mode fixes the slot capacity and the lock rules those threads start with.
+     tox2::setPpuThreadsMode(opt.ppu_threads);
+     tox2::logInfo("tox2: ppu threads: {}", opt.ppu_threads == tox2::PpuThreadsMode::Legacy   ? "legacy"
+@@ -979,12 +996,20 @@ int main(int argc, char** argv) {
+     // thread, the script thread and the gamepad thread each write their own source of it. The executor
+     // factory below copies it, so it is created first.
+     std::shared_ptr<tox2::KeyboardPadState> keyboard;
++    // The port 1 state, created only for --multi-pad with a gamepad in the pad. Only the gamepad
++    // hub writes it; the keyboard and the script stay on port 0.
++    std::shared_ptr<tox2::KeyboardPadState> keyboard_second;
+     if (tox2::padUsesKeyboard(opt.pad) || tox2::padUsesGamepad(opt.pad)) {
+         keyboard = std::make_shared<tox2::KeyboardPadState>();
++        if (opt.multi_pad && tox2::padUsesGamepad(opt.pad)) {
++            keyboard_second = std::make_shared<tox2::KeyboardPadState>();
++        }
+         // With the keyboard in the pad, port 0 is always there; a gamepad-only pad follows the hardware.
+-        tox2::setPadProvider(tox2::makeKeyboardPadProvider(keyboard, {}, {.always_connected = opt.pad != "gamepad"}));
++        tox2::setPadProvider(tox2::makeKeyboardPadProvider(keyboard, {}, {.always_connected = opt.pad != "gamepad"},
++                                                           keyboard_second));
+         std::string where;
+         if (opt.window) where += " (window)";
++        if (keyboard_second) where += " (multi-pad)";
+         if (!opt.pad_script.empty()) {
+             where += std::format(" (script {}, {} events)", opt.pad_script.filename().string(),
+                                  opt.pad_script_data.events.size());
+@@ -1024,7 +1049,9 @@ int main(int argc, char** argv) {
+                 tox2::padUsesGamepad(opt.pad) ? keyboard : nullptr,
+                 {.is_foreground = tox2::processOwnsForegroundWindow,
+                  .detect_steam = tox2::detectSteamContext,
+-                 .probe = opt.pad_probe});
++                 .probe = opt.pad_probe,
++                 .second_state = keyboard_second,
++                 .multi_pad = opt.multi_pad});
+     }
+ #elif defined(__APPLE__)
+     // The framework reports controllers on the main queue, which runWithHostEventLoop below serves.
+@@ -1036,7 +1063,9 @@ int main(int argc, char** argv) {
+                 tox2::padUsesGamepad(opt.pad) ? keyboard : nullptr,
+                 {.is_foreground = tox2::processOwnsForegroundWindow,
+                  .detect_steam = tox2::detectSteamContext,
+-                 .probe = opt.pad_probe});
++                 .probe = opt.pad_probe,
++                 .second_state = keyboard_second,
++                 .multi_pad = opt.multi_pad});
+     }
+ #else
+     if (tox2::padUsesGamepad(opt.pad) || opt.pad_probe) tox2::logWarn("tox2: pad: no gamepad backend on this platform");
+diff --git a/runtime/src/input/gamepad_hub.cpp b/runtime/src/input/gamepad_hub.cpp
+index dfc605b..6698e3c 100644
+--- a/runtime/src/input/gamepad_hub.cpp
++++ b/runtime/src/input/gamepad_hub.cpp
+@@ -12,8 +12,9 @@
+ namespace tox2 {
+ 
+ GamepadHub::GamepadHub(std::shared_ptr<GamepadBackend> backend, std::shared_ptr<KeyboardPadState> state,
+-                       GamepadHubOptions options)
+-    : backend_(std::move(backend)), state_(std::move(state)), options_(std::move(options)) {}
++                       GamepadHubOptions options, std::shared_ptr<KeyboardPadState> second_state)
++    : backend_(std::move(backend)), state_(std::move(state)), second_state_(std::move(second_state)),
++      options_(std::move(options)) {}
+ 
+ void GamepadHub::step(KeyboardPadState::Clock::time_point now) {
+     const std::uint64_t generation = backend_->deviceGeneration();
+@@ -72,6 +73,42 @@ void GamepadHub::refreshDevices() {
+     used_ = std::move(used);
+     uses_ = std::move(uses);
+     state_->setGamepadConnected(!used_.empty());
++    if (multiPad()) updateSlots();
++}
++
++void GamepadHub::updateSlots() {
++    const auto is_used = [&](std::uint64_t id) {
++        return std::ranges::any_of(used_, [&](const Used& device) { return device.id == id; });
++    };
++    // A slot whose device is gone is released before the slot can be reused, so a button held at
++    // unplug does not carry into the next device on that port.
++    for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
++        if (!slots_[slot] || is_used(*slots_[slot])) continue;
++        KeyboardPadState& state = slot == 0 ? *state_ : *second_state_;
++        state.releaseAll(InputSource::Gamepad);
++        state.setAnalog(PadAnalog{});
++        published_buttons_[slot] = 0;
++        published_analog_[slot] = PadAnalog{};
++        slots_[slot].reset();
++    }
++    // Unassigned devices fill empty slots in enumeration order. A device already in a slot is
++    // skipped, so a device is never moved between ports while it stays connected.
++    for (const Used& device : used_) {
++        const bool slotted = std::ranges::any_of(slots_, [&](const std::optional<std::uint64_t>& slot) {
++            return slot && *slot == device.id;
++        });
++        if (slotted) continue;
++        for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
++            if (!slots_[slot]) {
++                slots_[slot] = device.id;
++                break;
++            }
++        }
++    }
++    // Connected follows the slots, not the used list: a port whose slot is empty is disconnected
++    // even while another port's device is still present.
++    state_->setGamepadConnected(slots_[0].has_value());
++    second_state_->setGamepadConnected(slots_[1].has_value());
+ }
+ 
+ void GamepadHub::updateFocus(bool foreground) {
+@@ -89,40 +126,79 @@ void GamepadHub::updateFocus(bool foreground) {
+     // player can no longer let go of.
+     state_->releaseAll(InputSource::Gamepad);
+     state_->setAnalog(PadAnalog{});
+-    published_buttons_ = 0;
+-    published_analog_ = PadAnalog{};
++    if (second_state_) {
++        second_state_->releaseAll(InputSource::Gamepad);
++        second_state_->setAnalog(PadAnalog{});
++    }
++    published_buttons_.fill(0);
++    published_analog_.fill(PadAnalog{});
+     forwardRumble(true);
+     logDebug("tox2: pad: gamepad input paused (background)");
+ }
+ 
+ void GamepadHub::publishReadings(KeyboardPadState::Clock::time_point now) {
+-    mapped_.clear();  // a member, so the 4 ms loop does not allocate
+-    for (const Used& device : used_) {
+-        // A device without a reading contributes nothing.
+-        if (const std::optional<GamepadReading> reading = backend_->read(device.id)) {
+-            mapped_.push_back(mapGamepadReading(*reading));
++    if (!multiPad()) {
++        mapped_.clear();  // a member, so the 4 ms loop does not allocate
++        for (const Used& device : used_) {
++            // A device without a reading contributes nothing.
++            if (const std::optional<GamepadReading> reading = backend_->read(device.id)) {
++                mapped_.push_back(mapGamepadReading(*reading));
++            }
+         }
++        // With no pad this is MappedPad{}: buttons are released with the normal minimum visible time.
++        publishTo(0, mergeMappedPads(mapped_), now);
++        return;
++    }
++    for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
++        if (!slots_[slot]) continue;
++        // A device without a reading publishes the neutral pad, with the same release behaviour as
++        // the merged path.
++        MappedPad mapped;
++        if (const std::optional<GamepadReading> reading = backend_->read(*slots_[slot])) {
++            mapped = mapGamepadReading(*reading);
++        }
++        publishTo(slot, mapped, now);
+     }
+-    // With no pad this is MappedPad{}: buttons are released with the normal minimum visible time.
+-    const MappedPad merged = mergeMappedPads(mapped_);
+-    if (merged.buttons != published_buttons_) {
+-        state_->setHeld(InputSource::Gamepad, merged.buttons, now);
+-        published_buttons_ = merged.buttons;
++}
++
++void GamepadHub::publishTo(std::size_t slot, const MappedPad& mapped, KeyboardPadState::Clock::time_point now) {
++    KeyboardPadState& state = slot == 0 ? *state_ : *second_state_;
++    if (mapped.buttons != published_buttons_[slot]) {
++        state.setHeld(InputSource::Gamepad, mapped.buttons, now);
++        published_buttons_[slot] = mapped.buttons;
+     }
+-    if (merged.analog != published_analog_) {
+-        state_->setAnalog(merged.analog);
+-        published_analog_ = merged.analog;
++    if (mapped.analog != published_analog_[slot]) {
++        state.setAnalog(mapped.analog);
++        published_analog_[slot] = mapped.analog;
+     }
+ }
+ 
+ void GamepadHub::forwardRumble(bool stop) {
+-    GamepadRumble wanted;
++    if (!multiPad()) {
++        GamepadRumble wanted;
++        if (!stop) {
++            const auto [small_motor, large_motor] = state_->vibration();
++            wanted = rumbleFromCellPad(small_motor, large_motor);
++        }
++        for (Used& device : used_) {
++            if (device.rumble) sendRumble(device, wanted);
++        }
++        return;
++    }
++    std::array<GamepadRumble, 2> wanted{};
+     if (!stop) {
+-        const auto [small_motor, large_motor] = state_->vibration();
+-        wanted = rumbleFromCellPad(small_motor, large_motor);
++        const auto [small0, large0] = state_->vibration();
++        wanted[0] = rumbleFromCellPad(small0, large0);
++        const auto [small1, large1] = second_state_->vibration();
++        wanted[1] = rumbleFromCellPad(small1, large1);
+     }
+     for (Used& device : used_) {
+-        if (device.rumble) sendRumble(device, wanted);
++        // A used device in no slot gets zero: it must not receive another port's rumble.
++        GamepadRumble rumble;
++        for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
++            if (slots_[slot] && *slots_[slot] == device.id) rumble = wanted[slot];
++        }
++        if (device.rumble) sendRumble(device, rumble);
+     }
+ }
+ 
+@@ -151,7 +227,11 @@ void startGamepadHub(GamepadBackendFactory make_backend, std::shared_ptr<Keyboar
+ 
+         std::optional<GamepadHub> hub;
+         if (state)
+-            hub.emplace(*backend, state, GamepadHubOptions{.is_foreground = options.is_foreground, .steam = steam});
++            hub.emplace(*backend, state,
++                        GamepadHubOptions{.is_foreground = options.is_foreground,
++                                          .steam = steam,
++                                          .multi_pad = options.multi_pad},
++                        options.second_state);
+         std::optional<GamepadProbe> probe;
+         if (options.probe) probe.emplace(*backend);
+ 
+diff --git a/runtime/src/input/gamepad_hub.h b/runtime/src/input/gamepad_hub.h
+index 3f717d0..30f0ca0 100644
+--- a/runtime/src/input/gamepad_hub.h
++++ b/runtime/src/input/gamepad_hub.h
+@@ -3,13 +3,15 @@
+ // with a fake backend and an injected clock.
+ //
+ // Every used pad drives port 0 together with the keyboard and the script; ports 1..6 stay empty (the
+-// game is single-player).
++// game is single-player). With multi_pad, the first two used pads drive ports 0 and 1 separately
++// instead, each into its own state; ports 2..6 stay empty.
+ //
+ // Threading: step() and the backend belong to one thread (the backend allows one calling thread), and
+ // that thread is the only writer of the Gamepad source of the state. Guest threads only read atomics.
+ 
+ #pragma once
+ 
++#include <array>
+ #include <chrono>
+ #include <cstddef>
+ #include <cstdint>
+@@ -35,15 +37,19 @@ struct GamepadHubOptions {
+     // released and rumble stopped while it returns false.
+     std::function<bool()> is_foreground = nullptr;
+     SteamContext steam = {};
++    // Route the first two used pads to ports 0 and 1 (the second into the hub's second state)
++    // instead of merging every used pad into port 0.
++    bool multi_pad = false;
+ };
+ 
+ class GamepadHub {
+ public:
+     GamepadHub(std::shared_ptr<GamepadBackend> backend, std::shared_ptr<KeyboardPadState> state,
+-               GamepadHubOptions options);
++               GamepadHubOptions options, std::shared_ptr<KeyboardPadState> second_state = nullptr);
+ 
+     // One pass: refreshes the device selection when the backend's generation changed, applies the
+-    // focus gate, publishes the merged reading of the used pads and forwards the vibration.
++    // focus gate, publishes the merged reading of the used pads (or, with multi_pad, each slot's
++    // reading to its own state) and forwards the vibration.
+     void step(KeyboardPadState::Clock::time_point now);
+ 
+     std::size_t usedCount() const { return used_.size(); }
+@@ -57,23 +63,30 @@ private:
+     };
+ 
+     void refreshDevices();
++    void updateSlots();
+     void updateFocus(bool foreground);
+     void publishReadings(KeyboardPadState::Clock::time_point now);
++    void publishTo(std::size_t slot, const MappedPad& mapped, KeyboardPadState::Clock::time_point now);
+     void forwardRumble(bool stop);
+     void sendRumble(Used& device, const GamepadRumble& rumble);
++    bool multiPad() const { return options_.multi_pad && second_state_ != nullptr; }
+ 
+     std::shared_ptr<GamepadBackend> backend_;
+     std::shared_ptr<KeyboardPadState> state_;
++    std::shared_ptr<KeyboardPadState> second_state_;
+     GamepadHubOptions options_;
+ 
+     std::optional<std::uint64_t> generation_;
+     std::map<std::uint64_t, GamepadUse> uses_;  // last logged use per device
+     std::vector<Used> used_;
+     std::vector<MappedPad> mapped_;  // scratch for publishReadings
++    // multi_pad only: the device assigned to each port. A device keeps its slot while it stays
++    // used; it is never moved to another slot.
++    std::array<std::optional<std::uint64_t>, 2> slots_;
+     // nullopt until the first step has recorded the focus state.
+     std::optional<bool> foreground_;
+-    PadButtons published_buttons_ = 0;
+-    PadAnalog published_analog_;
++    std::array<PadButtons, 2> published_buttons_{};
++    std::array<PadAnalog, 2> published_analog_{};
+ };
+ 
+ // Kept apart from GamepadHubOptions: the Steam context only exists once the backend has been created
+@@ -85,6 +98,9 @@ struct GamepadThreadOptions {
+     std::function<SteamContext()> detect_steam = nullptr;
+     // Also logs the content of SteamVirtualGamepadInfo and drives a GamepadProbe from the same thread.
+     bool probe = false;
++    // The port 1 state for multi_pad; null leaves port 1 without a gamepad.
++    std::shared_ptr<KeyboardPadState> second_state = nullptr;
++    bool multi_pad = false;
+ };
+ 
+ // Starts a detached host thread that creates the backend (GameInput takes about a second, which must
+diff --git a/runtime/src/input/keyboard_pad.cpp b/runtime/src/input/keyboard_pad.cpp
+index 47678cf..1c35962 100644
+--- a/runtime/src/input/keyboard_pad.cpp
++++ b/runtime/src/input/keyboard_pad.cpp
+@@ -49,30 +49,41 @@ PadAnalog unpackAnalog(std::uint64_t bits) {
+ class KeyboardPadProvider final : public PadProvider {
+ public:
+     KeyboardPadProvider(std::shared_ptr<KeyboardPadState> state,
+-                        std::function<KeyboardPadState::Clock::time_point()> clock, PadProviderOptions options)
+-        : state_(std::move(state)), clock_(std::move(clock)), options_(options) {
++                        std::function<KeyboardPadState::Clock::time_point()> clock, PadProviderOptions options,
++                        std::shared_ptr<KeyboardPadState> second_state = nullptr)
++        : state_(std::move(state)), second_state_(std::move(second_state)), clock_(std::move(clock)),
++          options_(options) {
+         if (!clock_) clock_ = [] { return KeyboardPadState::Clock::now(); };
+     }
+ 
+     PadPortState poll(std::uint32_t port) override {
+-        if (port != 0) return {};
+-        if (!options_.always_connected && !state_->gamepadConnected()) return {};
+-        const PadButtons buttons = state_->reported(clock_());
+-        // Analog pressure only where the gamepad alone holds the trigger: a key press, and the tail of a
+-        // released trigger, have no analog value and read as fully pressed.
+-        const PadButtons analog_pressure =
+-                buttons & state_->held(InputSource::Gamepad) &
+-                static_cast<PadButtons>(~(state_->held(InputSource::Keyboard) | state_->held(InputSource::Script))) &
+-                kTriggers;
+-        return padStateFromInput(buttons, state_->analog(), analog_pressure);
++        if (port == 0) return pollState(*state_, options_.always_connected);
++        // Port 1 has no always-connected mode: it is connected exactly while the hub has a second
++        // gamepad assigned to it, so a single-player setup never shows the game a second pad.
++        if (port == 1 && second_state_ && second_state_->gamepadConnected()) return pollState(*second_state_, true);
++        return {};
+     }
+ 
+     void setVibration(std::uint32_t port, std::uint8_t small_motor, std::uint8_t large_motor) override {
+         if (port == 0) state_->setVibration(small_motor, large_motor);
++        if (port == 1 && second_state_) second_state_->setVibration(small_motor, large_motor);
+     }
+ 
+ private:
++    PadPortState pollState(KeyboardPadState& state, bool always_connected) {
++        if (!always_connected && !state.gamepadConnected()) return {};
++        const PadButtons buttons = state.reported(clock_());
++        // Analog pressure only where the gamepad alone holds the trigger: a key press, and the tail of a
++        // released trigger, have no analog value and read as fully pressed.
++        const PadButtons analog_pressure =
++                buttons & state.held(InputSource::Gamepad) &
++                static_cast<PadButtons>(~(state.held(InputSource::Keyboard) | state.held(InputSource::Script))) &
++                kTriggers;
++        return padStateFromInput(buttons, state.analog(), analog_pressure);
++    }
++
+     std::shared_ptr<KeyboardPadState> state_;
++    std::shared_ptr<KeyboardPadState> second_state_;
+     std::function<KeyboardPadState::Clock::time_point()> clock_;
+     PadProviderOptions options_;
+ };
+@@ -254,8 +265,10 @@ PadButtons KeyboardPadState::reported(Clock::time_point now) const {
+ 
+ std::unique_ptr<PadProvider> makeKeyboardPadProvider(std::shared_ptr<KeyboardPadState> state,
+                                                      std::function<KeyboardPadState::Clock::time_point()> clock,
+-                                                     PadProviderOptions options) {
+-    return std::make_unique<KeyboardPadProvider>(std::move(state), std::move(clock), options);
++                                                     PadProviderOptions options,
++                                                     std::shared_ptr<KeyboardPadState> second_state) {
++    return std::make_unique<KeyboardPadProvider>(std::move(state), std::move(clock), options,
++                                                 std::move(second_state));
+ }
+ 
+ }  // namespace tox2
+diff --git a/runtime/src/input/keyboard_pad.h b/runtime/src/input/keyboard_pad.h
+index 34c7ea4..c09fcfc 100644
+--- a/runtime/src/input/keyboard_pad.h
++++ b/runtime/src/input/keyboard_pad.h
+@@ -109,9 +109,12 @@ struct PadProviderOptions {
+ // Port 0: padStateFromInput of the state's reported buttons and analog snapshot; other ports are
+ // empty. A trigger held on the gamepad alone reports its analog pressure; keyboard or script input
+ // (and the minimum-visible tail of a released trigger) report 0xFF, like a digital button.
++// With `second_state`, port 1 serves that state while a gamepad is connected on it (--multi-pad);
++// the keyboard and the script only ever write the port 0 state.
+ // `clock` defaults to steady_clock::now and is injectable for tests.
+ std::unique_ptr<PadProvider> makeKeyboardPadProvider(std::shared_ptr<KeyboardPadState> state,
+                                                      std::function<KeyboardPadState::Clock::time_point()> clock = {},
+-                                                     PadProviderOptions options = {});
++                                                     PadProviderOptions options = {},
++                                                     std::shared_ptr<KeyboardPadState> second_state = nullptr);
+ 
+ }  // namespace tox2
+diff --git a/runtime/src/ppu_stub_runtime.cpp b/runtime/src/ppu_stub_runtime.cpp
+index cf51362..34b1a57 100644
+--- a/runtime/src/ppu_stub_runtime.cpp
++++ b/runtime/src/ppu_stub_runtime.cpp
+@@ -111,6 +111,18 @@ void tox2Yield(Tox2PpuContext* ctx, uint8_t* base) {
+     ctx->preempt_budget = kTox2PreemptBudget;
+ }
+ 
++void tox2PadReadHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
++    (void)ctx;
++    (void)base;
++    (void)addr;
++}
++
++void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
++    (void)ctx;
++    (void)base;
++    (void)addr;
++}
++
+ void tox2Unhandled(Tox2PpuContext* ctx, uint8_t* base, uint32_t site, uint32_t word) {
+     (void)ctx;
+     (void)base;

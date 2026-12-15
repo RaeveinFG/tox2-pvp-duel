@@ -1,0 +1,7 @@
+*.log
+build/
+generated/
+*.bin
+*.elf
+*.PUP
+SAVE*
