@@ -33,21 +33,23 @@ SAME_TEAM_SITES = (271, 272)
 
 HEADER_HELPER = """
 // PvP trainer (added by tools/pvp_instrument.py): every read of an actor's side marker +0x34 goes
-// through tox2PvpSide with a site number. While F3 holds Jude on the enemy side the runtime stores
-// his actor in tox2_pvp_pad_actor; a site reading his marker is reported once through
+// through tox2PvpSide with a site number. While PvP puts party members on the enemy side the
+// runtime lists their actors in tox2_pvp_pad_actors; a site reading such a marker is reported once through
 // tox2_pvp_site_cb, and a site whose entry in tox2_pvp_site_override is set reads 0 (party) for
-// him. The runtime (threads.cpp) defines the same selectany objects, so programs linking either
+// them. The runtime (threads.cpp) defines the same selectany objects, so programs linking either
 // side alone still link.
 #define TOX2_PVP_SITES 4096u
-__declspec(selectany) volatile uint32_t tox2_pvp_pad_actor = 0;
+__declspec(selectany) volatile uint32_t tox2_pvp_pad_actors[4] = {0};
 __declspec(selectany) volatile uint8_t tox2_pvp_site_override[TOX2_PVP_SITES] = {0};
 __declspec(selectany) volatile uint8_t tox2_pvp_site_seen[TOX2_PVP_SITES] = {0};
 __declspec(selectany) void (*volatile tox2_pvp_site_cb)(uint32_t site, uint32_t fn) = 0;
 static inline uint64_t tox2PvpSide(uint8_t* base, uint64_t reg, uint32_t site, uint32_t fn) {
     const uint32_t actor = (uint32_t)reg;
     const uint32_t value = tox2Read32(base, actor + 0x34u);
-    const uint32_t jude = tox2_pvp_pad_actor;
-    if (jude == 0u || actor != jude) return value;
+    if (actor == 0u || (actor != tox2_pvp_pad_actors[0] && actor != tox2_pvp_pad_actors[1] &&
+                        actor != tox2_pvp_pad_actors[2] && actor != tox2_pvp_pad_actors[3])) {
+        return value;
+    }
     if (!tox2_pvp_site_seen[site]) {
         tox2_pvp_site_seen[site] = 1;
         void (*cb)(uint32_t, uint32_t) = tox2_pvp_site_cb;
@@ -72,8 +74,10 @@ static uint32_t tox2_pvp_pair_seen_count = 0;
 static uint64_t tox2PvpSideFrom(uint8_t* base, uint64_t reg, uint32_t site, uint32_t caller) {
     const uint32_t actor = (uint32_t)reg;
     const uint32_t value = tox2Read32(base, actor + 0x34u);
-    const uint32_t jude = tox2_pvp_pad_actor;
-    if (jude == 0u || actor != jude) return value;
+    if (actor == 0u || (actor != tox2_pvp_pad_actors[0] && actor != tox2_pvp_pad_actors[1] &&
+                        actor != tox2_pvp_pad_actors[2] && actor != tox2_pvp_pad_actors[3])) {
+        return value;
+    }
     uint32_t i;
     for (i = 0; i < tox2_pvp_pair_seen_count; i++) {
         if (tox2_pvp_pair_seen_site[i] == site && tox2_pvp_pair_seen_caller[i] == caller) break;

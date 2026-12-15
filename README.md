@@ -11,11 +11,15 @@ unofficial PC recompilation of *Tales of Xillia 2* (BLJS10188). In any battle:
 
 Press either key again to undo it.
 
+The same controls are in the in-game menu: press **F1** and open the **PvP** section. It can make
+party member 2, 3 or 4 hostile, toggle the enemy freeze, reload the site list, and shows every
+fighter's slot, controller, side and current target.
+
 ## What this repository contains
 
 - `patches/tox2-pvp-runtime.patch`: runtime changes against tox2-recomp commit `6b62358`. They add
-  two-controller input (`--multi-pad`), the F3/F4 keys, the actor watch the keys work through, and
-  an F9 guest snapshot used during research.
+  two-controller input (`--multi-pad`), the F3/F4 keys, the PvP section of the F1 menu, the actor
+  watch these work through, and an F9 guest snapshot used during research.
 - `tools/pvp_instrument.py`: edits the generated code **on your machine**, after tox2-recomp has
   generated it from your own copy of the game.
 - `pvp-pad-sites.txt`: the list of side-marker reads that report "party" for Jude while F3 is on.
@@ -61,7 +65,8 @@ The list was found by testing subsets in play. Some reads must stay as enemy:
 
 ## Limitations
 
-- Only Jude, in a battle where he is the second party member, has been tested.
+- Tested with Jude as party member 2. Members 3 and 4 can be made hostile from the menu, but only
+  two controllers are supported, so they stay AI-controlled.
 - Arte shortcuts on the right stick are untested.
 - The site numbers fit only the generated code of commit `6b62358`.
 

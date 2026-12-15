@@ -219,7 +219,7 @@ index 5e2a7bb..0591cb0 100644
 +
  }  // namespace tox2
 diff --git a/runtime/src/core/threads.cpp b/runtime/src/core/threads.cpp
-index 2536dbc..edf6f8b 100644
+index 2536dbc..b46d46a 100644
 --- a/runtime/src/core/threads.cpp
 +++ b/runtime/src/core/threads.cpp
 @@ -4,12 +4,17 @@
@@ -249,7 +249,7 @@ index 2536dbc..edf6f8b 100644
  void appendSpuHealth(std::vector<ThreadHealth>& out) {
      if (SpuHealthFn fn = g_spu_health.load()) fn(out);
  }
-@@ -1376,4 +1383,423 @@ void tox2Yield(Tox2PpuContext* ctx, uint8_t* base) {
+@@ -1376,4 +1383,470 @@ void tox2Yield(Tox2PpuContext* ctx, uint8_t* base) {
      tox2::yieldGuestLock();
  }
  
@@ -351,14 +351,14 @@ index 2536dbc..edf6f8b 100644
 +// +0x30, the id candidates at +0x60 and +0x68, the sub-object pointers at +0x50, +0x74 and
 +// +0x540), and the frame update (fn_00092280) logs one line the first time an actor reaches
 +// it, naming the actors whose tick byte (+0x29) let them through.
-+// PvP sandbox: the side-marker read sites (tox2PvpSide in generated/ppu/ppu_funcs.h). Jude's
-+// actor while F3 holds him on the enemy side, else 0; the sites reading his marker are logged once
-+// each, and the sites listed in pvp-pad-sites.txt (working directory, one site number per line,
-+// reloaded at every F3 on) read 0 for him. Defined selectany here and in ppu_funcs.h, so the tests
++// PvP: the side-marker read sites (tox2PvpSide in generated/ppu/ppu_funcs.h). tox2_pvp_pad_actors
++// lists the party members PvP put on the enemy side (0 = unused); the sites reading their marker are
++// logged once each, and the sites listed in pvp-pad-sites.txt (working directory, one site number per
++// line, reloaded whenever PvP starts or the menu asks) read 0 for them. Defined selectany here and in ppu_funcs.h, so the tests
 +// (runtime only) and the link test (generated only) link.
 +#define TOX2_PVP_SITES 4096u
 +extern "C" {
-+__declspec(selectany) volatile uint32_t tox2_pvp_pad_actor = 0;
++__declspec(selectany) volatile uint32_t tox2_pvp_pad_actors[4] = {0};
 +__declspec(selectany) volatile uint8_t tox2_pvp_site_override[TOX2_PVP_SITES] = {0};
 +__declspec(selectany) volatile uint8_t tox2_pvp_site_seen[TOX2_PVP_SITES] = {0};
 +__declspec(selectany) void (*volatile tox2_pvp_site_cb)(uint32_t site, uint32_t fn) = nullptr;
@@ -377,6 +377,12 @@ index 2536dbc..edf6f8b 100644
 +
 +// Set by "keepbit" in pvp-pad-sites.txt.
 +bool g_pvp_keep_bit = false;
++
++// What the PvP section of the overlay shows: the last load of pvp-pad-sites.txt and the last
++// battle frame's actors.
++std::mutex g_pvp_status_mutex;
++std::string g_pvp_site_status = "not loaded";
++std::vector<tox2::PvpActorInfo> g_pvp_snapshot;
 +
 +void pvpPairSeen(uint32_t site, uint32_t caller) {
 +    bool listed = false;
@@ -429,8 +435,13 @@ index 2536dbc..edf6f8b 100644
 +    tox2_pvp_pair_cb = pvpPairSeen;
 +    g_pvp_keep_bit = keep_bit;
 +    tox2_pvp_site_cb = pvpSiteSeen;
-+    tox2::logInfo("PVP: {} side-marker sites and {} site@caller pairs read 0 for Jude, party bit {} (pvp-pad-sites.txt{})",
-+                  count, pairs, keep_bit ? "kept" : "cleared", file != nullptr ? "" : " missing");
++    const std::string status = file != nullptr ? std::format("{} sites, {} site@caller pairs", count, pairs)
++                                                 : std::string("pvp-pad-sites.txt missing");
++    {
++        const std::lock_guard<std::mutex> lock(g_pvp_status_mutex);
++        g_pvp_site_status = status;
++    }
++    tox2::logInfo("PVP: side-marker overrides loaded: {}, party bit {}", status, keep_bit ? "kept" : "cleared");
 +}
 +}  // namespace
 +
@@ -480,20 +491,19 @@ index 2536dbc..edf6f8b 100644
 +    // hook (its generated body carries no entry macro), while the update entry is proven
 +    // live and receives the same actor pointer.
 +    if (addr != 0x00092280u || !rangeOk(actor, kActorBytes)) return;
-+    // PvP sandbox (F3/F4). Every battle actor reaches this update and sits in one table at
-+    // 0x800 strides from Ludger's actor (slot 0, controller index 0 at +0x30): Ludger, Jude,
-+    // then the enemies. Design from hostile-jude-v3 (recon steps 44-46), which put Jude on the
-+    // enemy side in a real run:
-+    //   F3 (toggle): Jude (slot 1) gets the side marker +0x34 = 1 (0 on party, 1 on enemies; the
-+    //       targeting code branches on it) and loses the party bit 0x2 of +0x278, every frame.
-+    //       Side-marker reads listed in pvp-pad-sites.txt report 0 for him (see tox2PvpSide), so
-+    //       the controller checks can pass while targeting and hit checks see an enemy.
-+    //       Off writes +0x34 = 0 and sets the bit back once.
-+    //   F4 (toggle): enemies (slots 2+, side marker 1, not Jude) are frozen by clearing the tick
-+    //       byte +0x29: the per-actor tick runs the full update only while it is nonzero. They
-+    //       are not killed, because the battle ends the moment the spawned enemies die. Enemies
-+    //       are classified when first seen with a faction word, before F3 can make Jude look
-+    //       like one; off restores each saved byte.
++    // PvP mode. Every battle actor reaches this update and sits in one table at 0x800 strides from
++    // player 1's actor (slot 0, controller index 0 at +0x30): the other party members, then the
++    // spawned enemies. Design from hostile-jude-v3 (recon steps 44-46):
++    //   Hostile (F3 for slot 1, or the overlay for slots 1-3): the party member gets the side marker
++    //       +0x34 = 1 (0 on party, 1 on enemies) and loses the party bit 0x2 of +0x278, every frame.
++    //       Side-marker reads listed in pvp-pad-sites.txt report 0 for him (see tox2PvpSide), so a
++    //       human on his controller keeps control and artes while targeting and hit checks see an
++    //       enemy. Off writes +0x34 = 0 and sets the bit back once.
++    //   Freeze (F4 or the overlay): spawned enemies are frozen by clearing the tick byte +0x29: the
++    //       per-actor tick runs the full update only while it is nonzero. They are not killed,
++    //       because the battle ends the moment the spawned enemies die. Actors are classified when
++    //       first seen with a faction word, before PvP can make a party member look like an enemy;
++    //       off restores each saved byte.
 +    {
 +        constexpr std::uint32_t kSlotStride = 0x800u;
 +        constexpr std::uint32_t kSlots = 16u;
@@ -504,18 +514,18 @@ index 2536dbc..edf6f8b 100644
 +        static std::array<std::uint8_t, kSlots> role{};  // 0 unknown, 1 party, 2 enemy
 +        static std::array<std::uint8_t, kSlots> savedTick{};
 +        static std::array<bool, kSlots> frozen{};
-+        static bool judeApplied = false;
++        static std::array<bool, tox2::kPvpPartySlots> applied{};
 +        const std::lock_guard<std::mutex> lock(pvpMutex);
 +        if (tox2Read32(base, actor + 0x30u) == 0u && actor != slotBase) {
 +            slotBase = actor;
 +            lastFaction = {};
 +            role = {};
 +            frozen = {};
-+            judeApplied = false;
-+            tox2::logInfo("PVP: slot base 0x{:x} (Ludger)", slotBase);
++            applied = {};
++            for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; k++) tox2_pvp_pad_actors[k] = 0u;
++            tox2::logInfo("PVP: slot base 0x{:x} (player 1)", slotBase);
 +        }
 +        if (actor == slotBase) {
-+            const std::uint32_t jude = slotBase + kSlotStride;
 +            const std::uint32_t vtable = tox2Read32(base, slotBase);
 +            for (std::uint32_t k = 0; k < kSlots; k++) {
 +                const std::uint32_t slot = slotBase + k * kSlotStride;
@@ -531,33 +541,41 @@ index 2536dbc..edf6f8b 100644
 +                    tox2::logInfo("PVP: slot {} 0x{:x} classified {}", k, slot, role[k] == 2u ? "enemy" : "party");
 +                }
 +            }
-+            // F3
-+            if (tox2::detail::g_pvp_jude.load(std::memory_order_relaxed)) {
-+                if (!judeApplied) loadPvpSiteOverrides();
-+                const std::uint32_t faction = tox2Read32(base, jude + 0x278u);
-+                if (faction != 0u && !g_pvp_keep_bit && (faction & kSideBit) != 0u) {
-+                    tox2Write32(base, jude + 0x278u, faction & ~kSideBit);
-+                }
-+                if (faction != 0u && g_pvp_keep_bit && (faction & kSideBit) == 0u) {
-+                    tox2Write32(base, jude + 0x278u, faction | kSideBit);
-+                }
-+                if (tox2Read32(base, jude + 0x34u) != 1u) tox2Write32(base, jude + 0x34u, 1u);
-+                tox2_pvp_pad_actor = jude;
-+                if (!judeApplied) {
-+                    judeApplied = true;
-+                    tox2::logInfo("PVP: F3 on, Jude 0x{:x} side +0x34 -> 1, faction 0x{:x} -> 0x{:x}", jude, faction,
-+                                  faction & ~kSideBit);
-+                }
-+            } else if (judeApplied) {
-+                tox2_pvp_pad_actor = 0u;
-+                tox2Write32(base, jude + 0x34u, 0u);
-+                const std::uint32_t faction = tox2Read32(base, jude + 0x278u);
-+                if (faction != 0u) tox2Write32(base, jude + 0x278u, faction | kSideBit);
-+                judeApplied = false;
-+                tox2::logInfo("PVP: F3 off, Jude side +0x34 -> 0, party bit set");
++            // Hostile party members (slots 1-3; slot 0 is player 1).
++            const bool anyApplied = applied[1] || applied[2] || applied[3];
++            bool reload = tox2::detail::g_pvp_reload_sites.exchange(false);
++            for (std::uint32_t k = 1; k < tox2::kPvpPartySlots; k++) {
++                if (tox2::pvpHostile(k) && role[k] == 1u && !anyApplied) reload = true;
 +            }
-+            // F4
-+            const bool freeze = tox2::detail::g_pvp_freeze.load(std::memory_order_relaxed);
++            if (reload) loadPvpSiteOverrides();
++            for (std::uint32_t k = 1; k < tox2::kPvpPartySlots; k++) {
++                const std::uint32_t slot = slotBase + k * kSlotStride;
++                if (tox2::pvpHostile(k) && role[k] == 1u) {
++                    const std::uint32_t faction = tox2Read32(base, slot + 0x278u);
++                    if (faction != 0u && !g_pvp_keep_bit && (faction & kSideBit) != 0u) {
++                        tox2Write32(base, slot + 0x278u, faction & ~kSideBit);
++                    }
++                    if (faction != 0u && g_pvp_keep_bit && (faction & kSideBit) == 0u) {
++                        tox2Write32(base, slot + 0x278u, faction | kSideBit);
++                    }
++                    if (tox2Read32(base, slot + 0x34u) != 1u) tox2Write32(base, slot + 0x34u, 1u);
++                    tox2_pvp_pad_actors[k] = slot;
++                    if (!applied[k]) {
++                        applied[k] = true;
++                        tox2::logInfo("PVP: slot {} 0x{:x} hostile on, side +0x34 -> 1, faction 0x{:x}", k, slot,
++                                      faction);
++                    }
++                } else if (applied[k]) {
++                    tox2_pvp_pad_actors[k] = 0u;
++                    tox2Write32(base, slot + 0x34u, 0u);
++                    const std::uint32_t faction = tox2Read32(base, slot + 0x278u);
++                    if (faction != 0u) tox2Write32(base, slot + 0x278u, faction | kSideBit);
++                    applied[k] = false;
++                    tox2::logInfo("PVP: slot {} hostile off, side +0x34 -> 0, party bit set", k);
++                }
++            }
++            // Enemy freeze.
++            const bool freeze = tox2::pvpFreeze();
 +            for (std::uint32_t k = 2; k < kSlots; k++) {
 +                if (role[k] != 2u) continue;
 +                const std::uint32_t slot = slotBase + k * kSlotStride;
@@ -566,16 +584,32 @@ index 2536dbc..edf6f8b 100644
 +                    if (!frozen[k]) {
 +                        savedTick[k] = static_cast<std::uint8_t>(word >> 16);
 +                        frozen[k] = true;
-+                        tox2::logInfo("PVP: F4 freeze enemy {} 0x{:x} (tick byte 0x{:x})", k, slot, savedTick[k]);
++                        tox2::logInfo("PVP: freeze enemy {} 0x{:x} (tick byte 0x{:x})", k, slot, savedTick[k]);
 +                    }
 +                    if ((word & 0x00ff0000u) != 0u) tox2Write32(base, slot + 0x28u, word & 0xff00ffffu);
 +                } else if (frozen[k]) {
 +                    const std::uint8_t tick = savedTick[k] != 0u ? savedTick[k] : 1u;
 +                    tox2Write32(base, slot + 0x28u, (word & 0xff00ffffu) | (std::uint32_t{tick} << 16));
 +                    frozen[k] = false;
-+                    tox2::logInfo("PVP: F4 unfreeze enemy {} 0x{:x}", k, slot);
++                    tox2::logInfo("PVP: unfreeze enemy {} 0x{:x}", k, slot);
 +                }
 +            }
++            // Snapshot for the overlay.
++            std::vector<tox2::PvpActorInfo> snapshot;
++            for (std::uint32_t k = 0; k < kSlots; k++) {
++                if (role[k] == 0u) continue;
++                const std::uint32_t slot = slotBase + k * kSlotStride;
++                snapshot.push_back(tox2::PvpActorInfo{.slot = k,
++                                                      .actor = slot,
++                                                      .pad = tox2Read32(base, slot + 0x30u),
++                                                      .side = tox2Read32(base, slot + 0x34u),
++                                                      .faction = tox2Read32(base, slot + 0x278u),
++                                                      .target = tox2Read32(base, slot + 0x260u),
++                                                      .enemy = role[k] == 2u,
++                                                      .frozen = frozen[k]});
++            }
++            const std::lock_guard<std::mutex> status_lock(g_pvp_status_mutex);
++            g_pvp_snapshot = std::move(snapshot);
 +        }
 +    }
 +    // --hostile-jude: turn the second player's character against the party. The faction
@@ -673,11 +707,24 @@ index 2536dbc..edf6f8b 100644
 +}
 +
  }  // extern "C"
++
++// The PvP section of the overlay reads these (outside the extern "C" block above).
++namespace tox2 {
++std::vector<PvpActorInfo> pvpSnapshot() {
++    const std::lock_guard<std::mutex> lock(g_pvp_status_mutex);
++    return g_pvp_snapshot;
++}
++
++std::string pvpSiteStatus() {
++    const std::lock_guard<std::mutex> lock(g_pvp_status_mutex);
++    return g_pvp_site_status;
++}
++}  // namespace tox2
 diff --git a/runtime/src/core/threads.h b/runtime/src/core/threads.h
-index 24e32e1..f2dddfb 100644
+index 24e32e1..1a8d27c 100644
 --- a/runtime/src/core/threads.h
 +++ b/runtime/src/core/threads.h
-@@ -643,4 +643,28 @@ ThreadVerdict judgeThreads(const std::vector<ThreadHealth>& threads, std::int64_
+@@ -643,4 +643,59 @@ ThreadVerdict judgeThreads(const std::vector<ThreadHealth>& threads, std::int64_
  // of live threads, and ends the process through stopProcess.
  [[noreturn]] void runSupervisor(std::uint32_t seconds);
  
@@ -690,24 +737,55 @@ index 24e32e1..f2dddfb 100644
 +void setHostileJudeEnabled(bool enabled);  // before boot
 +inline bool hostileJudeEnabled() { return detail::g_hostile_jude.load(std::memory_order_relaxed); }
 +
-+// PvP sandbox hotkeys (window thread flips them, the actor watch reads them each frame).
-+// F3 (toggle): Jude joins the enemy side. F4 (toggle): enemies are frozen.
++// PvP mode, driven by F3/F4 and the overlay's PvP section; the actor watch applies it each frame.
++// Battle actors sit in one table: slot 0 is player 1's character (controller index 0), slots 1-3
++// the other party members, then the spawned enemies.
++inline constexpr std::uint32_t kPvpPartySlots = 4;
 +namespace detail {
-+inline std::atomic<bool> g_pvp_jude{false};
++inline std::atomic<std::uint32_t> g_pvp_hostile_mask{0};  // bit k: party slot k fights on the enemy side
 +inline std::atomic<bool> g_pvp_freeze{false};
++inline std::atomic<bool> g_pvp_reload_sites{false};
 +}  // namespace detail
-+// Each returns the new state; only the window thread toggles, so load-then-store is enough.
-+inline bool togglePvp(std::atomic<bool>& flag) {
-+    const bool now = !flag.load();
-+    flag.store(now);
-+    return now;
++inline bool pvpHostile(std::uint32_t slot) { return (detail::g_pvp_hostile_mask.load() >> slot) & 1u; }
++inline void setPvpHostile(std::uint32_t slot, bool hostile) {
++    if (hostile) {
++        detail::g_pvp_hostile_mask.fetch_or(1u << slot);
++    } else {
++        detail::g_pvp_hostile_mask.fetch_and(~(1u << slot));
++    }
 +}
-+inline bool togglePvpJude() { return togglePvp(detail::g_pvp_jude); }
-+inline bool togglePvpFreeze() { return togglePvp(detail::g_pvp_freeze); }
++inline bool pvpFreeze() { return detail::g_pvp_freeze.load(); }
++inline void setPvpFreeze(bool freeze) { detail::g_pvp_freeze.store(freeze); }
++// F3: slot 1 (the second party member). F4: enemy freeze. Each returns the new state.
++inline bool togglePvpJude() {
++    setPvpHostile(1, !pvpHostile(1));
++    return pvpHostile(1);
++}
++inline bool togglePvpFreeze() {
++    setPvpFreeze(!pvpFreeze());
++    return pvpFreeze();
++}
++// Rereads pvp-pad-sites.txt on the next battle frame.
++inline void requestPvpSiteReload() { detail::g_pvp_reload_sites.store(true); }
++
++// One battle actor as the PvP section shows it, copied from the last battle frame.
++struct PvpActorInfo {
++    std::uint32_t slot = 0;
++    std::uint32_t actor = 0;
++    std::uint32_t pad = 0;      // controller index (+0x30)
++    std::uint32_t side = 0;     // side marker (+0x34): 0 party, 1 enemy
++    std::uint32_t faction = 0;  // faction word (+0x278)
++    std::uint32_t target = 0;   // current opponent (+0x260)
++    bool enemy = false;         // spawned enemy (classified when first seen)
++    bool frozen = false;
++};
++std::vector<PvpActorInfo> pvpSnapshot();
++std::string pvpSiteStatus();
++
 +
  }  // namespace tox2
 diff --git a/runtime/src/game_main.cpp b/runtime/src/game_main.cpp
-index 9b37db2..cb72c17 100644
+index 9b37db2..07b9dc4 100644
 --- a/runtime/src/game_main.cpp
 +++ b/runtime/src/game_main.cpp
 @@ -332,19 +332,34 @@ std::unique_ptr<tox2::RsxExecutor> createVulkanExecutor(const tox2::GameOptions&
@@ -739,7 +817,7 @@ index 9b37db2..cb72c17 100644
 +            // PvP sandbox: F3 (0x3d) toggles Jude onto the enemy side, F4 (0x3e) toggles freezing
 +            // the enemies; the actor watch applies both on the next frame.
 +            if (key.down && !key.repeat && key.scan_code == 0x3d) {
-+                tox2::logInfo("PVP: F3 pressed, Jude hostile {}", tox2::togglePvpJude() ? "on" : "off");
++                tox2::logInfo("PVP: F3 pressed, party member 2 hostile {}", tox2::togglePvpJude() ? "on" : "off");
 +            }
 +            if (key.down && !key.repeat && key.scan_code == 0x3e) {
 +                tox2::logInfo("PVP: F4 pressed, enemy freeze {}", tox2::togglePvpFreeze() ? "on" : "off");
@@ -1154,6 +1232,88 @@ index 34c7ea4..c09fcfc 100644
 +                                                     std::shared_ptr<KeyboardPadState> second_state = nullptr);
  
  }  // namespace tox2
+diff --git a/runtime/src/overlay/overlay_panels.cpp b/runtime/src/overlay/overlay_panels.cpp
+index bf57bd2..c42428c 100644
+--- a/runtime/src/overlay/overlay_panels.cpp
++++ b/runtime/src/overlay/overlay_panels.cpp
+@@ -7,6 +7,7 @@
+ #include <cstddef>
+ #include <cstdio>
+ #include <string>
++#include <vector>
+ 
+ #include "audio/audio_engine.h"
+ #include "audio/audio_output.h"
+@@ -382,6 +383,61 @@ void drawUnimplemented(const OverlayState& state, const OverlaySources& sources)
+     ImGui::Text("dropped (table full) %llu", asUll(state.unimplemented_dropped));
+ }
+ 
++// PvP section: which party members fight on the enemy side, the enemy freeze, and the battle
++// actors as the actor watch last saw them.
++void drawPvp() {
++    ImGui::TextUnformatted("Freeze the enemies first: the battle ends when they die.");
++    bool freeze = pvpFreeze();
++    if (ImGui::Checkbox("Freeze enemies (F4)", &freeze)) setPvpFreeze(freeze);
++    for (std::uint32_t slot = 1; slot < kPvpPartySlots; slot++) {
++        char label[64];
++        std::snprintf(label, sizeof(label), slot == 1 ? "Party member %u hostile (F3)" : "Party member %u hostile",
++                      slot + 1);
++        bool hostile = pvpHostile(slot);
++        if (ImGui::Checkbox(label, &hostile)) setPvpHostile(slot, hostile);
++    }
++    if (ImGui::Button("Reload pvp-pad-sites.txt")) requestPvpSiteReload();
++    ImGui::SameLine();
++    ImGui::TextUnformatted(pvpSiteStatus().c_str());
++
++    const std::vector<PvpActorInfo> actors = pvpSnapshot();
++    if (actors.empty()) {
++        ImGui::TextUnformatted("No battle yet.");
++        return;
++    }
++    if (!ImGui::BeginTable("##pvp_actors", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) return;
++    ImGui::TableSetupColumn("Slot");
++    ImGui::TableSetupColumn("Role");
++    ImGui::TableSetupColumn("Pad");
++    ImGui::TableSetupColumn("Side");
++    ImGui::TableSetupColumn("Faction");
++    ImGui::TableSetupColumn("Target");
++    ImGui::TableHeadersRow();
++    for (const PvpActorInfo& info : actors) {
++        ImGui::TableNextRow();
++        ImGui::TableNextColumn();
++        ImGui::Text("%u", info.slot);
++        ImGui::TableNextColumn();
++        ImGui::TextUnformatted(info.enemy ? (info.frozen ? "enemy (frozen)" : "enemy")
++                                          : (info.slot == 0 ? "player 1" : "party"));
++        ImGui::TableNextColumn();
++        ImGui::Text("%u", info.pad);
++        ImGui::TableNextColumn();
++        ImGui::TextUnformatted(info.side == 0 ? "party" : "enemy");
++        ImGui::TableNextColumn();
++        ImGui::Text("%08x", info.faction);
++        ImGui::TableNextColumn();
++        const auto target = std::find_if(actors.begin(), actors.end(),
++                                         [&](const PvpActorInfo& other) { return other.actor == info.target; });
++        if (target != actors.end()) {
++            ImGui::Text("slot %u", target->slot);
++        } else {
++            ImGui::TextUnformatted(info.target == 0 ? "-" : "?");
++        }
++    }
++    ImGui::EndTable();
++}
++
+ }  // namespace
+ 
+ void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
+@@ -396,6 +452,7 @@ void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
+     if (ImGui::Begin("tox2", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+         ImGui::SetNextItemOpen(true, ImGuiCond_FirstUseEver);
+         if (ImGui::CollapsingHeader("Stats")) drawStats(state);
++        if (ImGui::CollapsingHeader("PvP")) drawPvp();
+         if (ImGui::CollapsingHeader("Settings")) drawSettings(state, sources);
+         if (ImGui::CollapsingHeader("Capture")) drawCapture(state, sources);
+         if (ImGui::CollapsingHeader("RSX unimplemented")) drawUnimplemented(state, sources);
 diff --git a/runtime/src/ppu_stub_runtime.cpp b/runtime/src/ppu_stub_runtime.cpp
 index cf51362..34b1a57 100644
 --- a/runtime/src/ppu_stub_runtime.cpp
