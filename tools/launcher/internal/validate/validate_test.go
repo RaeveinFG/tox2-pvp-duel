@@ -297,7 +297,7 @@ func TestGameDirNotWritable(t *testing.T) {
 
 func TestExistingTox2DirIsTheWriteProbe(t *testing.T) {
 	f := newFixture(t, t.TempDir())
-	tox2 := filepath.Join(f.gameDir, "tox2")
+	tox2 := filepath.Join(f.gameDir, "tox2-pvp")
 	if err := os.MkdirAll(tox2, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func TestExistingTox2DirIsTheWriteProbe(t *testing.T) {
 
 func TestRunningGameIsRefused(t *testing.T) {
 	f := newFixture(t, t.TempDir())
-	exe := filepath.Join(f.gameDir, "tox2", "bin", "tox2_game.exe")
+	exe := filepath.Join(f.gameDir, "tox2-pvp", "bin", "tox2_game.exe")
 	writeFile(t, exe, []byte("not a real exe"))
 
 	problems, _ := f.check(t)

@@ -1,5 +1,14 @@
 # Tales of Xillia 2 / recompiled
 
+> **PvP edition.** This fork adds a two-player duel mode (press **F2** in game) and a launcher that
+> builds it: download `tox2-pvp-launcher.exe` from this fork's
+> [Releases](https://github.com/RaeveinFG/TOX2-recomp/releases). It works like the normal launcher
+> below, but places the game in `<game-dir>/tox2-pvp/` and keeps its saves in
+> `%LOCALAPPDATA%\tox2-pvp\hdd`, a copy of your normal saves made on the first run, so a normal install
+> and its saves stay untouched. The menu and rules are described at
+> [tox2-pvp-duel](https://github.com/RaeveinFG/tox2-pvp-duel). Original project:
+> [yuias/TOX2-recomp](https://github.com/yuias/TOX2-recomp).
+
 Static recompilation of the PS3 title *テイルズ オブ エクシリア2* (*Tales of Xillia 2*, title ID
 BLJS10188) for Windows and for macOS on Apple Silicon, built from your own copy of the game.
 

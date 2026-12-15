@@ -42,7 +42,7 @@ type placement struct {
 }
 
 // Place copies the built game from the work directory's checkout src into
-// <gameDir>/tox2/bin, writes config.json when it is absent and records the
+// <gameDir>/tox2-pvp/bin, writes config.json when it is absent and records the
 // placed files in .launcher-files. crtDLLs are absolute paths of the C++
 // runtime DLLs to copy next to the exe. hddDir goes into a new config.json and
 // is otherwise never touched. The returned warnings are for the final summary.
@@ -58,7 +58,7 @@ func Place(src, gameDir, hddDir string, crtDLLs []string, p ui.Progress) (warnin
 	if err != nil {
 		return nil, err
 	}
-	binDir := filepath.Join(gameDir, "tox2", "bin")
+	binDir := filepath.Join(gameDir, "tox2-pvp", "bin")
 
 	oldManifest, err := readManifest(filepath.Join(binDir, manifestName))
 	if err != nil {
@@ -84,7 +84,7 @@ func Place(src, gameDir, hddDir string, crtDLLs []string, p ui.Progress) (warnin
 		}
 	}
 
-	p.Step("Placing the game in " + filepath.Join(gameDir, "tox2"))
+	p.Step("Placing the game in " + filepath.Join(gameDir, "tox2-pvp"))
 	defer p.Done()
 
 	var total int64
@@ -192,6 +192,8 @@ func collectFiles(src string, crtDLLs []string) ([]placement, error) {
 	for _, name := range []string{"LICENSE.txt", "FFMPEG-NOTICE.txt"} {
 		files = append(files, placement{filepath.Join(buildBin, "licenses", "ffmpeg", name), "licenses/ffmpeg/" + name})
 	}
+	// The list of side-marker reads that PvP mode overrides; the game reads it next to the exe.
+	files = append(files, placement{filepath.Join(src, "tools", "pvp", "pvp-pad-sites.txt"), "pvp-pad-sites.txt"})
 	files = append(files,
 		placement{filepath.Join(src, "LICENSE"), "licenses/LICENSE"},
 		placement{filepath.Join(src, "THIRD_PARTY_NOTICES.md"), "licenses/THIRD_PARTY_NOTICES.md"})

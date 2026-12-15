@@ -59,7 +59,7 @@ func Check(gameDir, pup, hddDir string, t pins.Target, p ui.Progress) []Problem 
 		if msg := checkWritable(gameDir); msg != "" {
 			add(gameDir, "%s", msg)
 		}
-		exePath := filepath.Join(gameDir, "tox2", "bin", "tox2_game.exe")
+		exePath := filepath.Join(gameDir, "tox2-pvp", "bin", "tox2_game.exe")
 		if msg := checkNotRunning(exePath); msg != "" {
 			add(exePath, "%s", msg)
 		}
@@ -167,18 +167,18 @@ func (w *hashProgress) Write(b []byte) (int, error) {
 }
 
 // checkWritable creates and removes a temporary file where the launcher will
-// write: <gameDir>/tox2 when it exists, else gameDir itself. The read-only
+// write: <gameDir>/tox2-pvp when it exists, else gameDir itself. The read-only
 // attribute of a directory does not block file creation, so only an actual
 // create and delete detects a folder the player cannot write. It returns an
 // empty string on success.
 func checkWritable(gameDir string) string {
 	dir := gameDir
-	if info, err := os.Stat(filepath.Join(gameDir, "tox2")); err == nil && info.IsDir() {
-		dir = filepath.Join(gameDir, "tox2")
+	if info, err := os.Stat(filepath.Join(gameDir, "tox2-pvp")); err == nil && info.IsDir() {
+		dir = filepath.Join(gameDir, "tox2-pvp")
 	}
 	f, err := os.CreateTemp(dir, ".tox2-write-test-*")
 	if err != nil {
-		return fmt.Sprintf("The launcher cannot write to %s (%v). The game is placed in a tox2 folder inside the "+
+		return fmt.Sprintf("The launcher cannot write to %s (%v). The game is placed in a tox2-pvp folder inside the "+
 			"disc folder, so that folder must be writable.", dir, err)
 	}
 	name := f.Name()

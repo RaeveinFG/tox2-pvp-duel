@@ -365,6 +365,12 @@ func (f *flow) execute(ctx context.Context) error {
 	for _, w := range placeWarnings {
 		f.warn("%s", w)
 	}
+	// The PvP build keeps its own saves, started as a copy of the normal build's.
+	if msg, err := output.CopySaves(hddDir); err != nil {
+		f.warn("%v. The PvP build starts without saves; copy them into %s by hand.", err, hddDir)
+	} else if msg != "" {
+		f.say("%s", msg)
+	}
 
 	// Cleanup and summary. The log and the lock are released first,
 	// because Windows cannot delete an open file.
@@ -506,7 +512,7 @@ func (f *flow) gameInput(msi string) {
 
 func (f *flow) summary(gameDir, hddDir string) {
 	f.say("")
-	f.say("Done. Start the game with %s", filepath.Join(gameDir, "tox2", "bin", "tox2_game.exe"))
+	f.say("Done. Start the game with %s", filepath.Join(gameDir, "tox2-pvp", "bin", "tox2_game.exe"))
 	f.say("Save data: %s", hddDir)
 	if f.reboot {
 		f.say("Restarting Windows is recommended to finish the GameInput runtime install.")
