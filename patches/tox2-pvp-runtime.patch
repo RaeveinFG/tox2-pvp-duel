@@ -1,3 +1,17 @@
+diff --git a/cmake/Overlay.cmake b/cmake/Overlay.cmake
+index 3703e0f..b877e86 100644
+--- a/cmake/Overlay.cmake
++++ b/cmake/Overlay.cmake
+@@ -53,7 +53,8 @@ function(tox2_overlay_add)
+     runtime/src/overlay/overlay_panels.cpp
+     runtime/src/overlay/overlay_sources.cpp
+     runtime/src/overlay/save_dialog_overlay.cpp
+-    runtime/src/overlay/ui_font.cpp)
++    runtime/src/overlay/ui_font.cpp
++    runtime/src/pvp_menu/pvp_menu.cpp)
+   if(WIN32)
+     target_sources(tox2_overlay PRIVATE runtime/src/overlay/overlay_platform_win32.cpp)
+   elseif(APPLE)
 diff --git a/docs/runtime-options.md b/docs/runtime-options.md
 index 3d200cd..cf89b10 100644
 --- a/docs/runtime-options.md
@@ -20,19 +34,20 @@ index 3d200cd..cf89b10 100644
  | `--audio-dump FILE` | Write the mixed sound to `FILE` as a WAV file (48 kHz, stereo, 32-bit float), with either output. A file that cannot be created is a usage error. Its header is updated every second, so a run stopped by `--seconds` or by closing the window leaves a usable file. `tox2_audiotool wavstat FILE` prints its levels per second (see [`tox2_audiotool`](audio.md#tox2_audiotool)). |
  | `--dialog-answer yes\|no\|ok` | What an auto-answered Yes/No message dialog replies (default `yes`; `ok` is the same as `yes`). OK dialogs always answer OK. |
 diff --git a/runtime/include/tox2/ppu_context.h b/runtime/include/tox2/ppu_context.h
-index 95d0415..d4ff934 100644
+index 95d0415..46467c2 100644
 --- a/runtime/include/tox2/ppu_context.h
 +++ b/runtime/include/tox2/ppu_context.h
-@@ -147,6 +147,8 @@ void tox2HleCall(Tox2PpuContext* ctx, uint8_t* base, uint32_t import_index);
+@@ -147,6 +147,9 @@ void tox2HleCall(Tox2PpuContext* ctx, uint8_t* base, uint32_t import_index);
  void tox2HleCallImport(Tox2PpuContext* ctx, uint8_t* base, const Tox2ImportInfo* import);
  void tox2Syscall(Tox2PpuContext* ctx, uint8_t* base, uint32_t site);  // number read from r11
  void tox2Yield(Tox2PpuContext* ctx, uint8_t* base);
 +void tox2PadReadHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
 +void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
++void tox2StageNameHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr);
  [[noreturn]] void tox2Unhandled(Tox2PpuContext* ctx, uint8_t* base, uint32_t site, uint32_t word);
  [[noreturn]] void tox2Trap(Tox2PpuContext* ctx, uint8_t* base, uint32_t site);
  uint32_t tox2Lwarx(Tox2PpuContext* ctx, uint8_t* base, uint32_t ea);
-@@ -309,6 +311,17 @@ TOX2_FORCEINLINE void tox2Loop(Tox2PpuContext* ctx, uint8_t* base) {
+@@ -309,6 +312,21 @@ TOX2_FORCEINLINE void tox2Loop(Tox2PpuContext* ctx, uint8_t* base) {
  TOX2_FORCEINLINE void tox2Enter(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
      ctx->trace[ctx->trace_pos & (kTox2TraceSize - 1)] = addr;
      ctx->trace_pos++;
@@ -46,6 +61,10 @@ index 95d0415..d4ff934 100644
 +    // so it can never reach a hook.)
 +    if (addr == 0x00092280u) {
 +        tox2ActorWatchHook(ctx, base, addr);
++    }
++    // Stage names: the game's snprintf stub, which builds the battle arena name (BTL_%03d) and map names.
++    if (addr == 0x009b4408u) {
++        tox2StageNameHook(ctx, base, addr);
 +    }
      tox2Loop(ctx, base);
  }
@@ -97,7 +116,7 @@ index 64cb29f..27eb2b1 100644
      bool render_vulkan = false;  // settled
      bool window = false;         // settled
 diff --git a/runtime/src/core/guest_dump.cpp b/runtime/src/core/guest_dump.cpp
-index 3179aee..6179203 100644
+index 3179aee..48cbd87 100644
 --- a/runtime/src/core/guest_dump.cpp
 +++ b/runtime/src/core/guest_dump.cpp
 @@ -1,9 +1,13 @@
@@ -189,10 +208,57 @@ index 3179aee..6179203 100644
  }  // namespace
  
  std::optional<GuestDumpSpec> parseGuestDumpSpec(std::string_view text, std::string& error) {
-@@ -99,4 +171,11 @@ bool addGuestDump(GuestDumpSpec spec) {
+@@ -99,4 +171,58 @@ bool addGuestDump(GuestDumpSpec spec) {
      return true;
  }
  
++namespace {
++
++std::uint32_t readGuestId(const std::uint8_t* p) {
++    return (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16) | (std::uint32_t{p[2]} << 8) | p[3];
++}
++
++}  // namespace
++
++namespace {
++
++constexpr std::uint32_t kPartyListCopies[2] = {0x33750028u, 0x337500dcu};
++
++bool partyListValid() {
++    const GuestMemory& memory = process().memory;
++    for (const std::uint32_t list : kPartyListCopies) {
++        if (!memory.isCommitted(list, kPartyListSlots * 4)) return false;
++        for (std::uint32_t i = 0; i < kPartyListSlots; i++) {
++            if (readGuestId(memory.base() + list + i * 4) > 9) return false;
++        }
++    }
++    return true;
++}
++
++}  // namespace
++
++std::optional<std::vector<std::uint32_t>> readPartyList() {
++    if (!partyListValid()) return std::nullopt;
++    std::vector<std::uint32_t> ids;
++    for (std::uint32_t i = 0; i < kPartyListSlots; i++) {
++        ids.push_back(readGuestId(process().memory.base() + kPartyListCopies[0] + i * 4));
++    }
++    return ids;
++}
++
++bool writePartyMember(std::uint32_t position, std::uint32_t character) {
++    if (position >= kPartyListSlots || character > 9 || !partyListValid()) return false;
++    for (const std::uint32_t list : kPartyListCopies) {
++        std::uint8_t* p = process().memory.base() + list + position * 4;
++        p[0] = 0;
++        p[1] = 0;
++        p[2] = 0;
++        p[3] = static_cast<std::uint8_t>(character);
++    }
++    logInfo("PARTY: position {} set to character {}", position + 1, character);
++    return true;
++}
++
 +bool requestGuestSnapshot() {
 +    bool expected = false;
 +    if (!g_snapshot_running.compare_exchange_strong(expected, true)) return false;
@@ -202,10 +268,18 @@ index 3179aee..6179203 100644
 +
  }  // namespace tox2
 diff --git a/runtime/src/core/guest_dump.h b/runtime/src/core/guest_dump.h
-index 5e2a7bb..0591cb0 100644
+index 5e2a7bb..68a32ea 100644
 --- a/runtime/src/core/guest_dump.h
 +++ b/runtime/src/core/guest_dump.h
-@@ -23,4 +23,12 @@ std::optional<GuestDumpSpec> parseGuestDumpSpec(std::string_view text, std::stri
+@@ -4,6 +4,7 @@
+ #include <optional>
+ #include <string>
+ #include <string_view>
++#include <vector>
+ 
+ namespace tox2 {
+ 
+@@ -23,4 +24,22 @@ std::optional<GuestDumpSpec> parseGuestDumpSpec(std::string_view text, std::stri
  // census. A range that is not fully committed at the stop is logged as such and writes no file.
  bool addGuestDump(GuestDumpSpec spec);
  
@@ -217,12 +291,22 @@ index 5e2a7bb..0591cb0 100644
 +// running while the copy is made.
 +bool requestGuestSnapshot();
 +
++// The game's party list: big-endian u32 character ids (1 Jude .. 9 Ludger, 0 empty), the four battle members
++// first. The game keeps two copies 0xb4 bytes apart in the user64k heap; both follow the party menu's Swap
++// Members. Found by searching memory on the user's save; the addresses are checked before use. A battle builds
++// its fighters from the list when it starts, so a change mid-battle shows only on the HUD.
++inline constexpr std::uint32_t kPartyListSlots = 9;
++// The ids in the first copy, or nothing when either copy is not committed or holds anything but 0-9.
++std::optional<std::vector<std::uint32_t>> readPartyList();
++// Writes `character` (0-9) at `position` in both copies; false when the list is not there.
++bool writePartyMember(std::uint32_t position, std::uint32_t character);
++
  }  // namespace tox2
 diff --git a/runtime/src/core/threads.cpp b/runtime/src/core/threads.cpp
-index 2536dbc..b46d46a 100644
+index 2536dbc..1d5c15a 100644
 --- a/runtime/src/core/threads.cpp
 +++ b/runtime/src/core/threads.cpp
-@@ -4,12 +4,17 @@
+@@ -4,12 +4,18 @@
  
  #include <algorithm>
  #include <array>
@@ -233,6 +317,7 @@ index 2536dbc..b46d46a 100644
  #include <format>
  #include <memory>
 +#include <mutex>
++#include <set>
  #include <string_view>
  #include <thread>
 +#include <unordered_map>
@@ -240,7 +325,7 @@ index 2536dbc..b46d46a 100644
  #include <vector>
  
  #include "core/boot.h"
-@@ -1348,6 +1353,8 @@ void runSupervisor(std::uint32_t seconds) {
+@@ -1348,6 +1354,8 @@ void runSupervisor(std::uint32_t seconds) {
  
  void setSpuHealthProvider(SpuHealthFn fn) { g_spu_health.store(fn); }
  
@@ -249,7 +334,7 @@ index 2536dbc..b46d46a 100644
  void appendSpuHealth(std::vector<ThreadHealth>& out) {
      if (SpuHealthFn fn = g_spu_health.load()) fn(out);
  }
-@@ -1376,4 +1383,470 @@ void tox2Yield(Tox2PpuContext* ctx, uint8_t* base) {
+@@ -1376,4 +1384,851 @@ void tox2Yield(Tox2PpuContext* ctx, uint8_t* base) {
      tox2::yieldGuestLock();
  }
  
@@ -275,8 +360,7 @@ index 2536dbc..b46d46a 100644
 +    } else if ((addr >= 0x007b1f68u && addr <= 0x007b1fa0u) || addr == 0x007b2388u) {
 +        const std::uint32_t entries = tox2Read32(base, (std::uint32_t)(ctx->gpr[2] - 0x3308u));
 +        const std::uint32_t pointer = (std::uint32_t)ctx->gpr[3];
-+        if (entries == 0 || pointer < entries || pointer - entries >= 0x9d8u ||
-+            (pointer - entries) % 0x168u != 0) {
++        if (entries == 0 || pointer < entries || pointer - entries >= 0x9d8u || (pointer - entries) % 0x168u != 0) {
 +            return;
 +        }
 +        index = (pointer - entries) / 0x168u;
@@ -330,13 +414,12 @@ index 2536dbc..b46d46a 100644
 +        }
 +    }
 +    for (const PadHookKey& line : rateLines) {
-+        tox2::logInfo("PAD RATE: fn 0x{:x} index {} chain 0x{:x} 0x{:x} 0x{:x} delta {}",
-+                      line.addr, line.index, line.chain0, line.chain1, line.chain2,
-+                      line.count - line.reported);
++        tox2::logInfo("PAD RATE: fn 0x{:x} index {} chain 0x{:x} 0x{:x} 0x{:x} delta {}", line.addr, line.index,
++                      line.chain0, line.chain1, line.chain2, line.count - line.reported);
 +    }
 +    if (count != 1 && count != 100 && count != 1000 && count != 10000) return;
-+    tox2::logInfo("PAD HOOK: fn 0x{:x} index {} chain 0x{:x} 0x{:x} 0x{:x} hits {}", addr, index,
-+                  chain[0], chain[1], chain[2], count);
++    tox2::logInfo("PAD HOOK: fn 0x{:x} index {} chain 0x{:x} 0x{:x} 0x{:x} hits {}", addr, index, chain[0], chain[1],
++                  chain[2], count);
 +}
 +
 +// Actor watch: finds the battle control-mode field without guessing where it sits. At the
@@ -354,8 +437,8 @@ index 2536dbc..b46d46a 100644
 +// PvP: the side-marker read sites (tox2PvpSide in generated/ppu/ppu_funcs.h). tox2_pvp_pad_actors
 +// lists the party members PvP put on the enemy side (0 = unused); the sites reading their marker are
 +// logged once each, and the sites listed in pvp-pad-sites.txt (working directory, one site number per
-+// line, reloaded whenever PvP starts or the menu asks) read 0 for them. Defined selectany here and in ppu_funcs.h, so the tests
-+// (runtime only) and the link test (generated only) link.
++// line, reloaded whenever PvP starts or the menu asks) read 0 for them. Defined selectany here and in ppu_funcs.h, so
++// the tests (runtime only) and the link test (generated only) link.
 +#define TOX2_PVP_SITES 4096u
 +extern "C" {
 +__declspec(selectany) volatile uint32_t tox2_pvp_pad_actors[4] = {0};
@@ -436,7 +519,7 @@ index 2536dbc..b46d46a 100644
 +    g_pvp_keep_bit = keep_bit;
 +    tox2_pvp_site_cb = pvpSiteSeen;
 +    const std::string status = file != nullptr ? std::format("{} sites, {} site@caller pairs", count, pairs)
-+                                                 : std::string("pvp-pad-sites.txt missing");
++                                               : std::string("pvp-pad-sites.txt missing");
 +    {
 +        const std::lock_guard<std::mutex> lock(g_pvp_status_mutex);
 +        g_pvp_site_status = status;
@@ -444,6 +527,40 @@ index 2536dbc..b46d46a 100644
 +    tox2::logInfo("PVP: side-marker overrides loaded: {}, party bit {}", status, keep_bit ? "kept" : "cleared");
 +}
 +}  // namespace
++
++// Research for the stage loader. The game's snprintf stub (r3 buffer, r4 size, r5 format, r6.. arguments) builds
++// the battle arena name from "BTL_%03d" (format strings at 0xf26fc8 and 0xf2fc48) and map names from
++// "%s_%s_%03d" (0xf50d08, e.g. DUN_KNN_001). Each distinct call is logged once with its caller, and the arena
++// numbers turned out to be battle resource files loaded all through a fight, not the battlefield; the map names
++// are the lead for warping.
++void tox2StageNameHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
++    (void)addr;
++    const auto format = static_cast<std::uint32_t>(ctx->gpr[5]);
++    const bool arena = format == 0x00f26fc8u || format == 0x00f2fc48u;
++    const bool map = format == 0x00f50d08u;
++    if (!arena && !map) return;
++    static std::mutex mutex;
++    static std::set<std::string> seen;
++    auto guestString = [&](std::uint64_t p) {
++        std::string text;
++        for (std::uint32_t i = 0; i < 16; i++) {
++            const auto c = static_cast<char>(base[static_cast<std::uint32_t>(p) + i]);
++            if (c == 0) break;
++            text += c;
++        }
++        return text;
++    };
++    std::string line;
++    if (arena) {
++        const auto number = static_cast<std::int32_t>(ctx->gpr[6]);
++        line = std::format("STAGE: BTL_{:03} from 0x{:x}", number, static_cast<std::uint32_t>(ctx->lr));
++    } else {
++        line = std::format("STAGE: map {}_{}_{:03} from 0x{:x}", guestString(ctx->gpr[6]), guestString(ctx->gpr[7]),
++                           static_cast<std::int32_t>(ctx->gpr[8]), static_cast<std::uint32_t>(ctx->lr));
++    }
++    const std::lock_guard<std::mutex> lock(mutex);
++    if (seen.size() < 400 && seen.insert(line).second) tox2::logInfo("{}", line);
++}
 +
 +void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
 +    constexpr std::uint32_t kActorBytes = 0x548;
@@ -466,8 +583,7 @@ index 2536dbc..b46d46a 100644
 +    // before the check so a wrong guess shows the real addresses instead of silence.
 +    auto rangeOk = [](std::uint32_t p, std::uint32_t bytes) {
 +        if ((p & 3u) != 0) return false;
-+        const tox2::GuestRegion regions[3] = {tox2::kMainRegion, tox2::kUser1mRegion,
-+                                              tox2::kUser64kRegion};
++        const tox2::GuestRegion regions[3] = {tox2::kMainRegion, tox2::kUser1mRegion, tox2::kUser64kRegion};
 +        for (const tox2::GuestRegion& region : regions) {
 +            if (p >= region.begin && p <= region.end - bytes) return true;
 +        }
@@ -514,14 +630,61 @@ index 2536dbc..b46d46a 100644
 +        static std::array<std::uint8_t, kSlots> role{};  // 0 unknown, 1 party, 2 enemy
 +        static std::array<std::uint8_t, kSlots> savedTick{};
 +        static std::array<bool, kSlots> frozen{};
++        // Hide: logic position and model-node height before the move.
++        static std::array<std::array<std::uint32_t, 3>, kSlots> hiddenFrom{};
++        static std::array<std::uint32_t, kSlots> hideFrames{};  // nonzero while hidden
++        static std::array<std::uint32_t, kSlots> hiddenNode{};
++        static std::array<std::uint32_t, kSlots> hiddenNodeY{};
 +        static std::array<bool, tox2::kPvpPartySlots> applied{};
++        static std::array<bool, tox2::kPvpPartySlots> sidelined{};
++        static std::array<std::uint8_t, tox2::kPvpPartySlots> sidelineTick{};
++        // Controller index (+0x30) each party slot had when classified; 0xff until then.
++        static std::array<std::uint32_t, tox2::kPvpPartySlots> originalPad{};
++        // Balance: HP and the highest TP of each party slot on the last frame, and which status objects were logged.
++        static std::array<std::uint32_t, tox2::kPvpPartySlots> lastHp{};
++        static std::array<std::uint32_t, tox2::kPvpPartySlots> topTp{};
++        static std::array<bool, tox2::kPvpPartySlots> statusLogged{};
++        // Even stats: the status object whose stats were replaced, and its own values to put back.
++        static constexpr std::array<std::uint32_t, 12> kStatOffsets = {0x34u, 0x38u, 0x3cu, 0x40u, 0x44u, 0x48u,
++                                                                       0xacu, 0xb0u, 0xb4u, 0xb8u, 0xbcu, 0xc0u};
++        // Rounds: each player's highest HP this battle (the refill without a limit), when a knocked-out player is
++        // revived, and whether a refill frame has run.
++        static std::array<std::uint32_t, tox2::kPvpPartySlots> topHp{};
++        static std::array<std::chrono::steady_clock::time_point, tox2::kPvpPartySlots> reviveAt{};
++        static std::array<std::chrono::steady_clock::time_point, tox2::kPvpPartySlots> reviveCheck{};
++        static std::array<std::uint32_t, tox2::kPvpPartySlots> aliveState{};  // status +0x18 while standing
++        static std::array<bool, tox2::kPvpPartySlots> wasDown{};
++        static std::array<std::chrono::steady_clock::time_point, tox2::kPvpPartySlots> fallbackAt{};
++        static std::int32_t backOffPort = -1;  // pad of the winner while the back-off runs
++        static std::chrono::steady_clock::time_point backOffStart{};
++        static bool roundResetSeen = false;
++        static std::uint32_t evenStatsOwner = 0;
++        static std::array<std::uint32_t, 12> savedStats{};
 +        const std::lock_guard<std::mutex> lock(pvpMutex);
-+        if (tox2Read32(base, actor + 0x30u) == 0u && actor != slotBase) {
++        // A new battle: an actor with controller index 0 outside the current table. Inside it, index 0
++        // may sit on any party slot, because controller 1 can be moved to another member.
++        const bool inTable = slotBase != 0u && actor >= slotBase && actor < slotBase + kSlots * kSlotStride;
++        if (tox2Read32(base, actor + 0x30u) == 0u && !inTable) {
 +            slotBase = actor;
 +            lastFaction = {};
 +            role = {};
 +            frozen = {};
++            hideFrames = {};
 +            applied = {};
++            sidelined = {};
++            originalPad.fill(0xffu);
++            lastHp = {};
++            topTp = {};
++            statusLogged = {};
++            evenStatsOwner = 0;
++            topHp = {};
++            reviveAt = {};
++            reviveCheck = {};
++            aliveState = {};
++            wasDown = {};
++            fallbackAt = {};
++            backOffPort = -1;
++            tox2::detail::g_pvp_forced_port.store(-1);
 +            for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; k++) tox2_pvp_pad_actors[k] = 0u;
 +            tox2::logInfo("PVP: slot base 0x{:x} (player 1)", slotBase);
 +        }
@@ -539,18 +702,47 @@ index 2536dbc..b46d46a 100644
 +                if (role[k] == 0u && faction != 0u && tox2Read32(base, slot) == vtable) {
 +                    role[k] = (k >= 2u && tox2Read32(base, slot + 0x34u) == 1u && (faction & kSideBit) == 0u) ? 2u : 1u;
 +                    tox2::logInfo("PVP: slot {} 0x{:x} classified {}", k, slot, role[k] == 2u ? "enemy" : "party");
++                    if (role[k] == 1u && k < tox2::kPvpPartySlots) originalPad[k] = tox2Read32(base, slot + 0x30u);
 +                }
 +            }
-+            // Hostile party members (slots 1-3; slot 0 is player 1).
-+            const bool anyApplied = applied[1] || applied[2] || applied[3];
++            // Controllers: start from the indices the game gave each party slot (0-3 by slot), then
++            // swap so the slot chosen for controller 1 holds index 0 and the one for controller 2
++            // holds index 1. The game routes each port to the actor holding its index.
++            {
++                bool known = true;
++                for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; k++) {
++                    if (role[k] == 1u && originalPad[k] == 0xffu) known = false;
++                }
++                if (known && role[0] == 1u) {
++                    std::array<std::uint32_t, tox2::kPvpPartySlots> want = originalPad;
++                    auto give = [&](std::uint32_t slotIndex, std::uint32_t index) {
++                        if (role[slotIndex] != 1u) return;
++                        for (std::uint32_t j = 0; j < tox2::kPvpPartySlots; j++) {
++                            if (want[j] == index && role[j] == 1u) std::swap(want[j], want[slotIndex]);
++                        }
++                    };
++                    give(tox2::pvpPlayer1Slot(), 0u);
++                    give(tox2::pvpPlayer2Slot(), 1u);
++                    for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; k++) {
++                        if (role[k] != 1u) continue;
++                        const std::uint32_t slot = slotBase + k * kSlotStride;
++                        if (tox2Read32(base, slot + 0x30u) != want[k]) {
++                            tox2Write32(base, slot + 0x30u, want[k]);
++                            tox2::logInfo("PVP: slot {} controller index -> {}", k, want[k]);
++                        }
++                    }
++                }
++            }
++            // Hostile party members (any party slot but the one controller 1 plays).
++            const bool anyApplied = applied[0] || applied[1] || applied[2] || applied[3];
 +            bool reload = tox2::detail::g_pvp_reload_sites.exchange(false);
-+            for (std::uint32_t k = 1; k < tox2::kPvpPartySlots; k++) {
-+                if (tox2::pvpHostile(k) && role[k] == 1u && !anyApplied) reload = true;
++            for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; k++) {
++                if (tox2::pvpHostile(k) && k != tox2::pvpPlayer1Slot() && role[k] == 1u && !anyApplied) reload = true;
 +            }
 +            if (reload) loadPvpSiteOverrides();
-+            for (std::uint32_t k = 1; k < tox2::kPvpPartySlots; k++) {
++            for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; k++) {
 +                const std::uint32_t slot = slotBase + k * kSlotStride;
-+                if (tox2::pvpHostile(k) && role[k] == 1u) {
++                if (tox2::pvpHostile(k) && k != tox2::pvpPlayer1Slot() && role[k] == 1u) {
 +                    const std::uint32_t faction = tox2Read32(base, slot + 0x278u);
 +                    if (faction != 0u && !g_pvp_keep_bit && (faction & kSideBit) != 0u) {
 +                        tox2Write32(base, slot + 0x278u, faction & ~kSideBit);
@@ -574,12 +766,92 @@ index 2536dbc..b46d46a 100644
 +                    tox2::logInfo("PVP: slot {} hostile off, side +0x34 -> 0, party bit set", k);
 +                }
 +            }
-+            // Enemy freeze.
-+            const bool freeze = tox2::pvpFreeze();
++            // Sideline (1v1): while some member is hostile, every other party member except the one
++            // controller 1 plays joins the enemy side, so the hostile member cannot pick him as a target, and is frozen
++            // the same way as the enemies. He is not added to tox2_pvp_pad_actors: no human drives him.
++            const bool anyHostile = applied[0] || applied[1] || applied[2] || applied[3];
++            for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; k++) {
++                const std::uint32_t slot = slotBase + k * kSlotStride;
++                const bool want = tox2::pvpSideline() && anyHostile && !applied[k] && role[k] == 1u &&
++                                  k != tox2::pvpPlayer1Slot();
++                const std::uint32_t word = tox2Read32(base, slot + 0x28u);
++                if (want) {
++                    const std::uint32_t faction = tox2Read32(base, slot + 0x278u);
++                    if (faction != 0u && (faction & kSideBit) != 0u)
++                        tox2Write32(base, slot + 0x278u, faction & ~kSideBit);
++                    if (tox2Read32(base, slot + 0x34u) != 1u) tox2Write32(base, slot + 0x34u, 1u);
++                    if (!sidelined[k]) {
++                        sidelineTick[k] = static_cast<std::uint8_t>(word >> 16);
++                        sidelined[k] = true;
++                        tox2::logInfo("PVP: slot {} 0x{:x} sidelined (enemy side, frozen)", k, slot);
++                    }
++                    if ((word & 0x00ff0000u) != 0u) tox2Write32(base, slot + 0x28u, word & 0xff00ffffu);
++                } else if (sidelined[k]) {
++                    if (!applied[k]) {
++                        tox2Write32(base, slot + 0x34u, 0u);
++                        const std::uint32_t faction = tox2Read32(base, slot + 0x278u);
++                        if (faction != 0u) tox2Write32(base, slot + 0x278u, faction | kSideBit);
++                    }
++                    const std::uint8_t tick = sidelineTick[k] != 0u ? sidelineTick[k] : 1u;
++                    tox2Write32(base, slot + 0x28u, (word & 0xff00ffffu) | (std::uint32_t{tick} << 16));
++                    sidelined[k] = false;
++                    tox2::logInfo("PVP: slot {} back in the party", k);
++                }
++            }
++            // Enemy freeze, and hide. Hide freezes the enemy and moves it far below the arena, in two
++            // places: the logic position (+0xe8/+0xec/+0xf0, x/y/z), which lock-on and AI read, and the
++            // model's world matrix, which the renderer draws from: *(*(actor+0x50)+0x34) is the model
++            // node, a 4x4 matrix at +0x260 with the translation at +0x290 and w (1.0) at +0x29c. Both are
++            // written every frame, since a frozen enemy is not updated; turning hide off puts both back.
++            constexpr float kHideDepth = 20000.0f;
++            const bool hide = tox2::pvpHideEnemies();
++            auto modelNode = [&](std::uint32_t slot) -> std::uint32_t {
++                const std::uint32_t model = tox2Read32(base, slot + 0x50u);
++                if (!rangeOk(model, 0x40u)) return 0u;
++                const std::uint32_t node = tox2Read32(base, model + 0x34u);
++                if (!rangeOk(node, 0x2a0u) || tox2Read32(base, node + 0x29cu) != 0x3f800000u) return 0u;
++                return node;
++            };
++            auto lowered = [](std::uint32_t y_bits) {
++                float y = 0.0f;
++                std::memcpy(&y, &y_bits, sizeof y);
++                y -= kHideDepth;
++                std::uint32_t out = 0;
++                std::memcpy(&out, &y, sizeof out);
++                return out;
++            };
++            for (std::uint32_t k = 2; k < kSlots; k++) {
++                if (role[k] != 2u) continue;
++                const std::uint32_t slot = slotBase + k * kSlotStride;
++                const std::uint32_t node = modelNode(slot);
++                if (hide) {
++                    if (hideFrames[k] == 0u) {
++                        for (std::uint32_t a = 0; a < 3; a++)
++                            hiddenFrom[k][a] = tox2Read32(base, slot + 0xe8u + a * 4u);
++                        hiddenNode[k] = node;
++                        if (node != 0u) hiddenNodeY[k] = tox2Read32(base, node + 0x294u);
++                        hideFrames[k] = 1u;
++                        tox2::logInfo("PVP: hide enemy {} 0x{:x} model node 0x{:x}", k, slot, node);
++                    }
++                    tox2Write32(base, slot + 0xe8u, hiddenFrom[k][0]);
++                    tox2Write32(base, slot + 0xecu, lowered(hiddenFrom[k][1]));
++                    tox2Write32(base, slot + 0xf0u, hiddenFrom[k][2]);
++                    if (hiddenNode[k] != 0u && hiddenNode[k] == node) {
++                        tox2Write32(base, node + 0x294u, lowered(hiddenNodeY[k]));
++                    }
++                } else if (hideFrames[k] != 0u) {
++                    for (std::uint32_t a = 0; a < 3; a++) tox2Write32(base, slot + 0xe8u + a * 4u, hiddenFrom[k][a]);
++                    if (hiddenNode[k] != 0u && hiddenNode[k] == node) tox2Write32(base, node + 0x294u, hiddenNodeY[k]);
++                    hideFrames[k] = 0u;
++                    tox2::logInfo("PVP: show enemy {} 0x{:x}", k, slot);
++                }
++            }
++            const bool freezeAll = tox2::pvpFreeze();
 +            for (std::uint32_t k = 2; k < kSlots; k++) {
 +                if (role[k] != 2u) continue;
 +                const std::uint32_t slot = slotBase + k * kSlotStride;
 +                const std::uint32_t word = tox2Read32(base, slot + 0x28u);
++                const bool freeze = freezeAll || hideFrames[k] != 0u;
 +                if (freeze) {
 +                    if (!frozen[k]) {
 +                        savedTick[k] = static_cast<std::uint8_t>(word >> 16);
@@ -594,6 +866,198 @@ index 2536dbc..b46d46a 100644
 +                    tox2::logInfo("PVP: unfreeze enemy {} 0x{:x}", k, slot);
 +                }
 +            }
++            // Party HP. Each battle actor points (+0x4c) at its status object: character id at +0x08,
++            // level at +0x0c, HP at +0x10, TP at +0x14 (found by comparing snapshots with the HUD).
++            // Values above 99999 mean the pointer is not a status object.
++            std::array<std::uint32_t, tox2::kPvpPartySlots> partyHp{};
++            std::array<std::uint32_t, tox2::kPvpPartySlots> partyCharacter{};
++            std::array<std::uint32_t, tox2::kPvpPartySlots> statusOf{};  // status object of each party slot, 0 unknown
++            {
++                const std::uint32_t limit = tox2::pvpHpLimit();
++                // A refill sets HP to the limit; knocked-out members (HP 0) are left alone, since HP alone
++                // may not lift the KO state.
++                const bool refill = tox2::detail::g_pvp_hp_refill.exchange(false) && limit != 0u;
++                for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; k++) {
++                    if (role[k] != 1u) continue;
++                    const std::uint32_t status = tox2Read32(base, slotBase + k * kSlotStride + 0x4cu);
++                    if (!rangeOk(status, 0x18u)) continue;
++                    const std::uint32_t hp_addr = status + 0x10u;
++                    std::uint32_t hp = tox2Read32(base, hp_addr);
++                    if (hp > 99999u) continue;
++                    const std::uint32_t character = tox2Read32(base, status + 0x08u);
++                    if (character >= 1u && character <= 9u) partyCharacter[k] = character;
++                    // Research for even stats: the status object's first words, once per character and battle.
++                    if (!statusLogged[k]) {
++                        statusLogged[k] = true;
++                        std::string words;
++                        for (std::uint32_t o = 0; o < 0x100u; o += 4u)
++                            words += std::format(" {:x}", tox2Read32(base, status + o));
++                        tox2::logInfo("PVP STATUS: slot {} character {} at 0x{:x}:{}", k, character, status, words);
++                    }
++                    // Damage %: a drop since the last frame is rescaled. A fighter the game has knocked out (HP 0)
++                    // is left alone, since HP alone may not lift the KO state; otherwise HP stays at least 1.
++                    const std::uint32_t percent = tox2::pvpDamagePercent();
++                    if (percent != 100u && lastHp[k] != 0u && hp != 0u && hp < lastHp[k]) {
++                        const std::uint64_t scaled = std::uint64_t{lastHp[k] - hp} * percent / 100u;
++                        const std::uint32_t want =
++                                scaled >= lastHp[k] ? 1u : lastHp[k] - static_cast<std::uint32_t>(scaled);
++                        tox2Write32(base, hp_addr, want);
++                        hp = want;
++                    }
++                    // Infinite TP: TP is held at the most it has been this battle.
++                    const std::uint32_t tp = tox2Read32(base, status + 0x14u);
++                    if (tp <= 9999u) {
++                        topTp[k] = std::max(topTp[k], tp);
++                        if (tox2::pvpInfiniteTp() && tp < topTp[k]) tox2Write32(base, status + 0x14u, topTp[k]);
++                    }
++                    if (refill && hp != 0u && hp != limit) {
++                        tox2Write32(base, hp_addr, limit);
++                        hp = limit;
++                    }
++                    if (limit != 0u && hp > limit) {
++                        tox2Write32(base, hp_addr, limit);
++                        hp = limit;
++                    }
++                    statusOf[k] = status;
++                    partyHp[k] = hp;
++                    // Rounds: a player knocked out by the other gives the other a point. Below the points that win the
++                    // set the loser is revived after 3 s and both are refilled; after that the set is over until Reset.
++                    const bool player = k == tox2::pvpPlayer1Slot() || k == tox2::pvpPlayer2Slot();
++                    const bool rounds = tox2::pvpRounds() && player && tox2::pvpHostile(tox2::pvpPlayer2Slot());
++                    const auto now = std::chrono::steady_clock::now();
++                    const bool set_over =
++                            tox2::pvpScore(0) >= tox2::pvpRoundsToWin() || tox2::pvpScore(1) >= tox2::pvpRoundsToWin();
++                    // Down is the actor's KO marker (+0x198 bit 0x2000000), not HP 0: a fighter can regain HP while
++                    // still lying down (a regen skill or an ally), which would otherwise skip the revive and score
++                    // again.
++                    const std::uint32_t actor_slot = slotBase + k * kSlotStride;
++                    const bool down = (tox2Read32(base, actor_slot + 0x198u) & 0x2000000u) != 0u;
++                    if (rounds && !set_over && down && !wasDown[k]) {
++                        const int winner = k == tox2::pvpPlayer1Slot() ? 1 : 0;
++                        const std::uint32_t points = tox2::detail::g_pvp_score[winner].fetch_add(1) + 1u;
++                        tox2::logInfo("PVP: round to player {} ({} points)", winner + 1, points);
++                        if (points < tox2::pvpRoundsToWin()) {
++                            reviveAt[k] = now + std::chrono::seconds(3);
++                            if (tox2::pvpBackOff()) {
++                                const std::uint32_t winner_slot =
++                                        k == tox2::pvpPlayer1Slot() ? tox2::pvpPlayer2Slot() : tox2::pvpPlayer1Slot();
++                                backOffPort = static_cast<std::int32_t>(
++                                        tox2Read32(base, slotBase + winner_slot * kSlotStride + 0x30u));
++                                backOffStart = now;
++                                tox2::logInfo("PVP: player on pad {} backs off", backOffPort);
++                            }
++                        }
++                    }
++                    // Back off: three backsteps, each 250 ms of guard + stick back and 150 ms released.
++                    if (backOffPort >= 0) {
++                        const auto ms =
++                                std::chrono::duration_cast<std::chrono::milliseconds>(now - backOffStart).count();
++                        if (ms >= 1200) {
++                            backOffPort = -1;
++                            tox2::detail::g_pvp_forced_port.store(-1);
++                        } else {
++                            const bool held = ms % 400 < 250;
++                            tox2::detail::g_pvp_forced_buttons.store(held ? tox2::pvpGuardButton() : 0u);
++                            tox2::detail::g_pvp_forced_left_y.store(held ? 0xff : 0x80);
++                            tox2::detail::g_pvp_forced_port.store(backOffPort);
++                        }
++                    }
++                    const bool reset = tox2::detail::g_pvp_round_reset.load();
++                    const bool due = reviveAt[k] != std::chrono::steady_clock::time_point{} && now >= reviveAt[k];
++                    // Reset revives every knocked-out party member, since P2 may have moved to another fighter.
++                    wasDown[k] = down;
++                    const std::uint32_t full = limit != 0u ? limit : (topHp[k] != 0u ? topHp[k] : 9999u);
++                    // A Life Bottle already on its way is not sent twice (the round's own refill sets the reset flag
++                    // while the fighter is still down).
++                    const bool bottle_pending = fallbackAt[k] != std::chrono::steady_clock::time_point{};
++                    if ((player && due) || (reset && !bottle_pending && (player || down))) {
++                        reviveAt[k] = {};
++                        if (down) {
++                            // The game's own revive: a standing player is given the item command a Life Bottle use
++                            // leaves on the user's actor (+0x474 item 0xd, +0x478 target, start flag 0x4000000 in
++                            // +0x19c), aimed at the downed fighter, so the game plays the revive and the stand-up.
++                            const std::uint32_t other =
++                                    k == tox2::pvpPlayer1Slot() ? tox2::pvpPlayer2Slot() : tox2::pvpPlayer1Slot();
++                            const std::uint32_t user = slotBase + other * kSlotStride;
++                            tox2Write32(base, user + 0x474u, 0xdu);
++                            tox2Write32(base, user + 0x478u, actor_slot);
++                            tox2Write32(base, user + 0x19cu, tox2Read32(base, user + 0x19cu) | 0x4000000u);
++                            tox2::logInfo("PVP: slot {} uses a Life Bottle on slot {}", other, k);
++                            // The revive animation keeps the KO marker set for about 2 s, so the check waits longer.
++                            fallbackAt[k] = now + std::chrono::seconds(5);
++                        } else {
++                            tox2Write32(base, hp_addr, full);
++                            hp = full;
++                        }
++                        // The other player is refilled for the new round as well.
++                        if (due) tox2::detail::g_pvp_round_reset.store(true);
++                    }
++                    if (fallbackAt[k] != std::chrono::steady_clock::time_point{} && now >= fallbackAt[k]) {
++                        fallbackAt[k] = {};
++                        if (down) {
++                            // The item did not take: the Life Bottle's effect written directly (status state word
++                            // back to its standing value, KO marker cleared), without the stand-up animation.
++                            const std::uint32_t state = tox2Read32(base, status + 0x18u);
++                            const std::uint32_t marker = tox2Read32(base, actor_slot + 0x198u);
++                            tox2Write32(base, status + 0x18u,
++                                        aliveState[k] != 0u ? aliveState[k] : (state | 0x2u) & ~0x1u);
++                            tox2Write32(base, actor_slot + 0x198u, marker & ~0x2000000u);
++                            tox2::logInfo("PVP: Life Bottle did not take, direct revive slot {} state 0x{:x}", k,
++                                          state);
++                        } else {
++                            tox2::logInfo("PVP: Life Bottle revived slot {}", k);
++                        }
++                        tox2Write32(base, hp_addr, full);
++                        hp = full;
++                        reviveCheck[k] = now + std::chrono::seconds(1);
++                    }
++                    topHp[k] = std::max(topHp[k], hp);
++                    if (hp != 0u && !down) aliveState[k] = tox2Read32(base, status + 0x18u);
++                    // Research: what the revive left a second later.
++                    if (reviveCheck[k] != std::chrono::steady_clock::time_point{} && now >= reviveCheck[k]) {
++                        reviveCheck[k] = {};
++                        tox2::logInfo("PVP: after revive slot {} state 0x{:x} marker 0x{:x} hp {}", k,
++                                      tox2Read32(base, status + 0x18u),
++                                      tox2Read32(base, slotBase + k * kSlotStride + 0x198u), hp);
++                    }
++                    lastHp[k] = hp;
++                }
++            }
++            if (tox2::detail::g_pvp_round_reset.load() && !roundResetSeen) {
++                roundResetSeen = true;  // this frame refilled both players
++            } else if (roundResetSeen) {
++                roundResetSeen = false;
++                tox2::detail::g_pvp_round_reset.store(false);
++            }
++            // Even stats: player 2's six stats (two copies in the status object, +0x34 and +0xac, six words each;
++            // which one battle uses is not known yet) are set to player 1's, and put back when switched off.
++            {
++                const std::uint32_t p1 = tox2::pvpPlayer1Slot();
++                const std::uint32_t p2 = tox2::pvpPlayer2Slot();
++                const bool want = tox2::pvpEvenStats() && p1 < tox2::kPvpPartySlots && p2 < tox2::kPvpPartySlots &&
++                                  statusOf[p1] != 0u && statusOf[p2] != 0u;
++                if (want && evenStatsOwner != statusOf[p2]) {
++                    if (evenStatsOwner != 0u) {
++                        for (std::uint32_t i = 0; i < 12u; i++)
++                            tox2Write32(base, evenStatsOwner + kStatOffsets[i], savedStats[i]);
++                    }
++                    evenStatsOwner = statusOf[p2];
++                    for (std::uint32_t i = 0; i < 12u; i++)
++                        savedStats[i] = tox2Read32(base, evenStatsOwner + kStatOffsets[i]);
++                    tox2::logInfo("PVP: even stats on for slot {}", p2);
++                }
++                if (want) {
++                    for (std::uint32_t i = 0; i < 12u; i++) {
++                        tox2Write32(base, statusOf[p2] + kStatOffsets[i],
++                                    tox2Read32(base, statusOf[p1] + kStatOffsets[i]));
++                    }
++                } else if (evenStatsOwner != 0u) {
++                    for (std::uint32_t i = 0; i < 12u; i++)
++                        tox2Write32(base, evenStatsOwner + kStatOffsets[i], savedStats[i]);
++                    evenStatsOwner = 0u;
++                    tox2::logInfo("PVP: even stats off");
++                }
++            }
 +            // Snapshot for the overlay.
 +            std::vector<tox2::PvpActorInfo> snapshot;
 +            for (std::uint32_t k = 0; k < kSlots; k++) {
@@ -606,7 +1070,10 @@ index 2536dbc..b46d46a 100644
 +                                                      .faction = tox2Read32(base, slot + 0x278u),
 +                                                      .target = tox2Read32(base, slot + 0x260u),
 +                                                      .enemy = role[k] == 2u,
-+                                                      .frozen = frozen[k]});
++                                                      .frozen = frozen[k],
++                                                      .sidelined = k < tox2::kPvpPartySlots && sidelined[k],
++                                                      .hp = k < tox2::kPvpPartySlots ? partyHp[k] : 0u,
++                                                      .character = k < tox2::kPvpPartySlots ? partyCharacter[k] : 0u});
 +            }
 +            const std::lock_guard<std::mutex> status_lock(g_pvp_status_mutex);
 +            g_pvp_snapshot = std::move(snapshot);
@@ -656,8 +1123,8 @@ index 2536dbc..b46d46a 100644
 +                const std::uint32_t n = ++watch.changes[i];
 +                // The gate's flag words churn with battle state and can burn the budget
 +                // before a flip happens, so they always log.
-+                const bool flagWord = !sub && (i * 4u == 0x194u || i * 4u == 0x198u ||
-+                                               i * 4u == 0x19cu || i * 4u == 0x1a0u);
++                const bool flagWord =
++                        !sub && (i * 4u == 0x194u || i * 4u == 0x198u || i * 4u == 0x19cu || i * 4u == 0x1a0u);
 +                if (flagWord || n <= kLogBudget) {
 +                    lines.push_back({object, i * 4u, before, value, n, sub});
 +                }
@@ -693,16 +1160,15 @@ index 2536dbc..b46d46a 100644
 +        }
 +    }
 +    if (newActor) {
-+        tox2::logInfo("ACTOR NEW: actor 0x{:x} pad {} id60 0x{:x} id68 0x{:x} p50 0x{:x} p74 "
-+                      "0x{:x} p540 0x{:x}",
-+                      actor, identity[0], identity[1], identity[2], identity[3], identity[4],
-+                      identity[5]);
++        tox2::logInfo(
++                "ACTOR NEW: actor 0x{:x} pad {} id60 0x{:x} id68 0x{:x} p50 0x{:x} p74 "
++                "0x{:x} p540 0x{:x}",
++                actor, identity[0], identity[1], identity[2], identity[3], identity[4], identity[5]);
 +    }
 +    if (newSub) tox2::logInfo("ACTOR SUB: actor 0x{:x} obj 0x{:x}", actor, subObject);
 +    for (const DiffLine& line : lines) {
-+        tox2::logInfo("ACTOR DIFF: {} 0x{:x} off 0x{:x} 0x{:x} -> 0x{:x} n {}",
-+                      line.sub ? "sub" : "actor", line.object, line.offset, line.before, line.after,
-+                      line.n);
++        tox2::logInfo("ACTOR DIFF: {} 0x{:x} off 0x{:x} 0x{:x} -> 0x{:x} n {}", line.sub ? "sub" : "actor", line.object,
++                      line.offset, line.before, line.after, line.n);
 +    }
 +}
 +
@@ -721,10 +1187,10 @@ index 2536dbc..b46d46a 100644
 +}
 +}  // namespace tox2
 diff --git a/runtime/src/core/threads.h b/runtime/src/core/threads.h
-index 24e32e1..1a8d27c 100644
+index 24e32e1..bcefb14 100644
 --- a/runtime/src/core/threads.h
 +++ b/runtime/src/core/threads.h
-@@ -643,4 +643,59 @@ ThreadVerdict judgeThreads(const std::vector<ThreadHealth>& threads, std::int64_
+@@ -643,4 +643,152 @@ ThreadVerdict judgeThreads(const std::vector<ThreadHealth>& threads, std::int64_
  // of live threads, and ends the process through stopProcess.
  [[noreturn]] void runSupervisor(std::uint32_t seconds);
  
@@ -745,6 +1211,24 @@ index 24e32e1..1a8d27c 100644
 +inline std::atomic<std::uint32_t> g_pvp_hostile_mask{0};  // bit k: party slot k fights on the enemy side
 +inline std::atomic<bool> g_pvp_freeze{false};
 +inline std::atomic<bool> g_pvp_reload_sites{false};
++inline std::atomic<bool> g_pvp_sideline{false};
++inline std::atomic<bool> g_pvp_hide_enemies{false};
++inline std::atomic<std::uint32_t> g_pvp_hp_limit{0};
++inline std::atomic<bool> g_pvp_hp_refill{false};
++inline std::atomic<std::uint32_t> g_pvp_damage_percent{100};
++inline std::atomic<bool> g_pvp_infinite_tp{false};
++inline std::atomic<bool> g_pvp_even_stats{false};
++inline std::atomic<bool> g_pvp_rounds{false};
++inline std::atomic<bool> g_pvp_round_reset{false};
++inline std::atomic<std::uint32_t> g_pvp_rounds_to_win{2};
++inline std::atomic<bool> g_pvp_back_off{true};
++inline std::atomic<std::uint16_t> g_pvp_guard_button{1u << 15};  // PadButtons bit of guard: Square
++inline std::atomic<std::int32_t> g_pvp_forced_port{-1};          // pad port the mod presses for, -1 none
++inline std::atomic<std::uint16_t> g_pvp_forced_buttons{0};
++inline std::atomic<std::uint8_t> g_pvp_forced_left_y{0x80};
++inline std::atomic<std::uint32_t> g_pvp_score[2] = {0, 0};
++inline std::atomic<std::uint32_t> g_pvp_player1_slot{0};
++inline std::atomic<std::uint32_t> g_pvp_player2_slot{1};
 +}  // namespace detail
 +inline bool pvpHostile(std::uint32_t slot) { return (detail::g_pvp_hostile_mask.load() >> slot) & 1u; }
 +inline void setPvpHostile(std::uint32_t slot, bool hostile) {
@@ -757,14 +1241,86 @@ index 24e32e1..1a8d27c 100644
 +inline bool pvpFreeze() { return detail::g_pvp_freeze.load(); }
 +inline void setPvpFreeze(bool freeze) { detail::g_pvp_freeze.store(freeze); }
 +// F3: slot 1 (the second party member). F4: enemy freeze. Each returns the new state.
++// F3: toggles the member controller 2 plays (party member 2 unless the menu picked another).
 +inline bool togglePvpJude() {
-+    setPvpHostile(1, !pvpHostile(1));
-+    return pvpHostile(1);
++    const std::uint32_t slot = detail::g_pvp_player2_slot.load();
++    setPvpHostile(slot, !pvpHostile(slot));
++    return pvpHostile(slot);
 +}
 +inline bool togglePvpFreeze() {
 +    setPvpFreeze(!pvpFreeze());
 +    return pvpFreeze();
 +}
++// 1v1 with a bigger party: party members that are neither player 1 nor hostile move to the enemy
++// side and freeze, so the hostile member's only opponent is player 1.
++inline bool pvpSideline() { return detail::g_pvp_sideline.load(); }
++inline void setPvpSideline(bool sideline) { detail::g_pvp_sideline.store(sideline); }
++// Party slot (0-3) that controller 2 drives. Changing it moves the hostility along, so player 2 can
++// take over another member, for example after his first one is knocked out.
++inline std::uint32_t pvpPlayer2Slot() { return detail::g_pvp_player2_slot.load(); }
++inline std::uint32_t pvpPlayer1Slot() { return detail::g_pvp_player1_slot.load(); }
++inline void setPvpPlayer2Slot(std::uint32_t slot) {
++    if (slot >= kPvpPartySlots || slot == pvpPlayer1Slot()) return;
++    const std::uint32_t old = pvpPlayer2Slot();
++    if (old == slot) return;
++    if (pvpHostile(old)) {
++        setPvpHostile(old, false);
++        setPvpHostile(slot, true);
++    }
++    detail::g_pvp_player2_slot.store(slot);
++}
++// Party slot (0-3) that controller 1 drives; never the slot controller 2 plays, and never hostile.
++inline void setPvpPlayer1Slot(std::uint32_t slot) {
++    if (slot >= kPvpPartySlots || slot == pvpPlayer2Slot()) return;
++    if (pvpHostile(slot)) setPvpHostile(slot, false);
++    detail::g_pvp_player1_slot.store(slot);
++}
++// HP cap for the party members in battle, 0 for none: any HP above it is set back to it.
++inline std::uint32_t pvpHpLimit() { return detail::g_pvp_hp_limit.load(); }
++// Setting a limit also refills: on the next battle frame every fighter still standing gets HP = limit.
++inline void setPvpHpLimit(std::uint32_t limit) {
++    detail::g_pvp_hp_limit.store(limit);
++    if (limit != 0) detail::g_pvp_hp_refill.store(true);
++}
++inline void requestPvpHpRefill() { detail::g_pvp_hp_refill.store(true); }
++// Moves the enemies under the arena and freezes them there, out of sight.
++inline bool pvpHideEnemies() { return detail::g_pvp_hide_enemies.load(); }
++inline void setPvpHideEnemies(bool hide) { detail::g_pvp_hide_enemies.store(hide); }
++inline bool togglePvpHideEnemies() {
++    setPvpHideEnemies(!pvpHideEnemies());
++    return pvpHideEnemies();
++}
++// Balance. Damage %: every HP drop of a party member is scaled by it (100 = the game's damage).
++inline std::uint32_t pvpDamagePercent() { return detail::g_pvp_damage_percent.load(); }
++inline void setPvpDamagePercent(std::uint32_t percent) { detail::g_pvp_damage_percent.store(percent); }
++// Infinite TP: party members' TP never drops below the most it has been this battle.
++inline bool pvpInfiniteTp() { return detail::g_pvp_infinite_tp.load(); }
++inline void setPvpInfiniteTp(bool on) { detail::g_pvp_infinite_tp.store(on); }
++// Rounds won by each player in the running match: a point each time the other player is knocked out.
++inline std::uint32_t pvpScore(int player) { return detail::g_pvp_score[player].load(); }
++inline void resetPvpScore() {
++    detail::g_pvp_score[0].store(0);
++    detail::g_pvp_score[1].store(0);
++}
++// Rounds (best of 3 or 5): while a match runs, knocking the other player out wins a round. Below the winning points the
++// loser is revived after 3 s the way a Life Bottle does it, and both players get full HP (the HP limit, if set).
++inline bool pvpRounds() { return detail::g_pvp_rounds.load(); }
++inline void setPvpRounds(bool on) { detail::g_pvp_rounds.store(on); }
++// Points that win the set: 2 for best of 3, 3 for best of 5.
++inline std::uint32_t pvpRoundsToWin() { return detail::g_pvp_rounds_to_win.load(); }
++inline void setPvpRoundsToWin(std::uint32_t points) { detail::g_pvp_rounds_to_win.store(points); }
++// Starts the next set: on the next battle frame every knocked-out party member is revived and both players
++// refilled.
++inline void requestPvpRoundReset() { detail::g_pvp_round_reset.store(true); }
++// Back off: after a round's KO the winner backsteps (guard + stick back) three times before the Life Bottle.
++inline bool pvpBackOff() { return detail::g_pvp_back_off.load(); }
++inline void setPvpBackOff(bool on) { detail::g_pvp_back_off.store(on); }
++// PadButtons bit of the game's guard button, which the back-off presses.
++inline std::uint16_t pvpGuardButton() { return detail::g_pvp_guard_button.load(); }
++inline void setPvpGuardButton(std::uint16_t bit) { detail::g_pvp_guard_button.store(bit); }
++// Even stats: player 2's stats are set to player 1's while on.
++inline bool pvpEvenStats() { return detail::g_pvp_even_stats.load(); }
++inline void setPvpEvenStats(bool on) { detail::g_pvp_even_stats.store(on); }
 +// Rereads pvp-pad-sites.txt on the next battle frame.
 +inline void requestPvpSiteReload() { detail::g_pvp_reload_sites.store(true); }
 +
@@ -778,17 +1334,20 @@ index 24e32e1..1a8d27c 100644
 +    std::uint32_t target = 0;   // current opponent (+0x260)
 +    bool enemy = false;         // spawned enemy (classified when first seen)
 +    bool frozen = false;
++    bool sidelined = false;       // party member moved aside for a 1v1
++    std::uint32_t hp = 0;         // party members only; 0 when unknown
++    std::uint32_t character = 0;  // party members only: 1 Jude, 2 Milla, 3 Alvin, 4 Elize, 5 Rowen,
++                                  // 6 Leia, 7 Gaius, 8 Muzet, 9 Ludger; 0 when unknown
 +};
 +std::vector<PvpActorInfo> pvpSnapshot();
 +std::string pvpSiteStatus();
 +
-+
  }  // namespace tox2
 diff --git a/runtime/src/game_main.cpp b/runtime/src/game_main.cpp
-index 9b37db2..07b9dc4 100644
+index 9b37db2..d90ca6f 100644
 --- a/runtime/src/game_main.cpp
 +++ b/runtime/src/game_main.cpp
-@@ -332,19 +332,34 @@ std::unique_ptr<tox2::RsxExecutor> createVulkanExecutor(const tox2::GameOptions&
+@@ -332,19 +332,37 @@ std::unique_ptr<tox2::RsxExecutor> createVulkanExecutor(const tox2::GameOptions&
          presenter_options.on_close = [] {
              tox2::stopProcess(tox2::ExitCode::ProcessExit, "tox2: stop: window closed");
          };
@@ -814,13 +1373,16 @@ index 9b37db2..07b9dc4 100644
 +            // guest-memory snapshot trigger sits next to the pad feed instead of inside it and
 +            // works in every pad mode.
 +            if (key.down && !key.repeat && key.scan_code == 0x43) tox2::requestGuestSnapshot();
-+            // PvP sandbox: F3 (0x3d) toggles Jude onto the enemy side, F4 (0x3e) toggles freezing
-+            // the enemies; the actor watch applies both on the next frame.
++            // PvP sandbox: F3 (0x3d) toggles party member 2 onto the enemy side, F4 (0x3e) toggles
++            // freezing the enemies, F5 (0x3f) hides them; the actor watch applies these on the next frame.
 +            if (key.down && !key.repeat && key.scan_code == 0x3d) {
-+                tox2::logInfo("PVP: F3 pressed, party member 2 hostile {}", tox2::togglePvpJude() ? "on" : "off");
++                tox2::logInfo("PVP: F3 pressed, controller 2 member hostile {}", tox2::togglePvpJude() ? "on" : "off");
 +            }
 +            if (key.down && !key.repeat && key.scan_code == 0x3e) {
 +                tox2::logInfo("PVP: F4 pressed, enemy freeze {}", tox2::togglePvpFreeze() ? "on" : "off");
++            }
++            if (key.down && !key.repeat && key.scan_code == 0x3f) {
++                tox2::logInfo("PVP: F5 pressed, hide enemies {}", tox2::togglePvpHideEnemies() ? "on" : "off");
 +            }
 +            if (!use_keyboard) return;
 +            keyboard->keyEvent(key.scan_code, key.down, key.repeat, tox2::KeyboardPadState::Clock::now());
@@ -833,7 +1395,7 @@ index 9b37db2..07b9dc4 100644
          presenter = tox2::Presenter::create(*context, std::move(presenter_options), error);
          if (!presenter) {
              error = "window: " + error;
-@@ -839,6 +854,8 @@ int main(int argc, char** argv) {
+@@ -839,6 +857,8 @@ int main(int argc, char** argv) {
      tox2::setLwmutexFastPathEnabled(opt.lwmutex_fast_path);
      // Before boot creates the process lwmutexes, which the watch has to register.
      tox2::setLwmutexWatchEnabled(opt.lwmutex_watch);
@@ -842,7 +1404,7 @@ index 9b37db2..07b9dc4 100644
      // Before any guest thread exists: the mode fixes the slot capacity and the lock rules those threads start with.
      tox2::setPpuThreadsMode(opt.ppu_threads);
      tox2::logInfo("tox2: ppu threads: {}", opt.ppu_threads == tox2::PpuThreadsMode::Legacy   ? "legacy"
-@@ -979,12 +996,20 @@ int main(int argc, char** argv) {
+@@ -979,12 +999,20 @@ int main(int argc, char** argv) {
      // thread, the script thread and the gamepad thread each write their own source of it. The executor
      // factory below copies it, so it is created first.
      std::shared_ptr<tox2::KeyboardPadState> keyboard;
@@ -864,7 +1426,7 @@ index 9b37db2..07b9dc4 100644
          if (!opt.pad_script.empty()) {
              where += std::format(" (script {}, {} events)", opt.pad_script.filename().string(),
                                   opt.pad_script_data.events.size());
-@@ -1024,7 +1049,9 @@ int main(int argc, char** argv) {
+@@ -1024,7 +1052,9 @@ int main(int argc, char** argv) {
                  tox2::padUsesGamepad(opt.pad) ? keyboard : nullptr,
                  {.is_foreground = tox2::processOwnsForegroundWindow,
                   .detect_steam = tox2::detectSteamContext,
@@ -875,7 +1437,7 @@ index 9b37db2..07b9dc4 100644
      }
  #elif defined(__APPLE__)
      // The framework reports controllers on the main queue, which runWithHostEventLoop below serves.
-@@ -1036,7 +1063,9 @@ int main(int argc, char** argv) {
+@@ -1036,7 +1066,9 @@ int main(int argc, char** argv) {
                  tox2::padUsesGamepad(opt.pad) ? keyboard : nullptr,
                  {.is_foreground = tox2::processOwnsForegroundWindow,
                   .detect_steam = tox2::detectSteamContext,
@@ -886,6 +1448,118 @@ index 9b37db2..07b9dc4 100644
      }
  #else
      if (tox2::padUsesGamepad(opt.pad) || opt.pad_probe) tox2::logWarn("tox2: pad: no gamepad backend on this platform");
+diff --git a/runtime/src/hle/cell_pad.cpp b/runtime/src/hle/cell_pad.cpp
+index 3f03f58..7458a1b 100644
+--- a/runtime/src/hle/cell_pad.cpp
++++ b/runtime/src/hle/cell_pad.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <chrono>
+ #include <cstdint>
+ #include <format>
+@@ -26,6 +27,7 @@
+ #include <utility>
+ 
+ #include "core/log.h"
++#include "core/threads.h"
+ #include "tox2/ppu_context.h"
+ #include "hle/hle.h"
+ #include "input/pad_buttons.h"
+@@ -130,6 +132,14 @@ std::uint32_t portCount() { return std::min(g_pad.max_connect, kMaxPorts); }
+ // the assign-changed flag, which cellPadGetInfo2 reports once).
+ PadPortState pollPort(std::uint32_t port) {
+     PadPortState state = provider().poll(port);
++    // The PvP back-off presses buttons for the round's winner; the player's own input on that port is
++    // replaced while it runs.
++    if (state.connected && static_cast<std::int32_t>(port) == detail::g_pvp_forced_port.load()) {
++        const PadButtons forced = detail::g_pvp_forced_buttons.load();
++        const PadPortState pressed = padStateFromButtons(forced);
++        for (std::size_t i = kPadButtonDigital1; i < kPadButtonCount; i++) state.button[i] = pressed.button[i];
++        state.button[kPadButtonAnalogLeftY] = detail::g_pvp_forced_left_y.load();
++    }
+     Port& entry = g_pad.ports[port];
+     const bool reported = (entry.port_status & kStatusConnected) != 0;
+     if (state.connected != reported) {
+@@ -207,6 +217,11 @@ void padSetPortSetting(Tox2PpuContext* ctx, std::uint8_t*) {
+     ctx->gpr[3] = kCellOk;
+ }
+ 
++// Boot gate, see openPadBootGate(). The first-poll time is only touched by cellPadGetData's thread.
++std::atomic<bool> g_boot_gate_open{false};
++std::chrono::steady_clock::time_point g_boot_gate_first_poll{};
++constexpr std::chrono::seconds kBootGateTimeout{30};
++
+ // cellPadGetData(u32 port_no, CellPadData* data)
+ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
+     const std::uint32_t port = argU32(ctx, 0);
+@@ -229,6 +244,15 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
+         ctx->gpr[3] = kErrorNoDevice;  // data stays untouched
+         return;
+     }
++    if (!g_boot_gate_open.load()) {
++        const auto now = std::chrono::steady_clock::now();
++        if (g_boot_gate_first_poll == std::chrono::steady_clock::time_point{}) g_boot_gate_first_poll = now;
++        if (now - g_boot_gate_first_poll >= kBootGateTimeout) {
++            openPadBootGate();
++        } else {
++            state = neutralPadState();
++        }
++    }
+     if (g_pad.intercepted) {
+         tox2Write32(base, data, kLenNoChange);
+         ctx->gpr[3] = kCellOk;
+@@ -371,6 +395,10 @@ constexpr HleEntry kHandlers[] = {
+ 
+ std::span<const HleEntry> cellPadHandlers() { return kHandlers; }
+ 
++void openPadBootGate() {
++    if (!g_boot_gate_open.exchange(true)) logInfo("tox2: pad: boot gate open, input reaches the game");
++}
++
+ PadPortState neutralPadState() {
+     PadPortState state;
+     state.connected = true;
+diff --git a/runtime/src/hle/cell_save_data.cpp b/runtime/src/hle/cell_save_data.cpp
+index 3f5518f..c6d7375 100644
+--- a/runtime/src/hle/cell_save_data.cpp
++++ b/runtime/src/hle/cell_save_data.cpp
+@@ -50,6 +50,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <cstdint>
+ #include <cstring>
+ #include <ctime>
+@@ -1303,6 +1304,10 @@ void runOp(Tox2PpuContext* ctx, std::uint8_t* base, Op op, std::uint32_t version
+             "funcStat {:#x}, funcFile {:#x}, container {:#x}, userdata {:#x})",
+             opName(op), version, dir_name != 0 && !usesSetList(op) ? getText(base, dir_name, kDirNameSize) : "",
+             err_dialog, set_buf, func_stat, func_file, container, userdata);
++    // The game lists its saves once at boot, before the logos, and again when the title screen loads;
++    // the second call opens the pad boot gate.
++    static std::atomic<std::uint32_t> calls{0};
++    if (calls.fetch_add(1) + 1 >= 2) openPadBootGate();
+ 
+     if (const int error =
+                 checkArgs(base, op, version, dir_name, err_dialog, set_list, set_buf, func_select, func_stat)) {
+diff --git a/runtime/src/hle/hle.h b/runtime/src/hle/hle.h
+index 9488f59..c8e21d9 100644
+--- a/runtime/src/hle/hle.h
++++ b/runtime/src/hle/hle.h
+@@ -162,6 +162,10 @@ public:
+ // Neutral standard pad: sticks centred, no button pressed, sensors at rest.
+ inline constexpr std::uint32_t kPadCapabilityStandard = 0x1f;  // conformity, pressure, sensor, HP stick, actuator
+ PadPortState neutralPadState();
++// Lets controller input reach the game. Until then cellPadGetData reports no buttons held: input during
++// the boot logos freezes the game. The second save data call (the title screen's save list) opens it,
++// and so does a timeout counted from the first pad poll.
++void openPadBootGate();
+ 
+ // Replaces the pad input source (null: no pad connected on any port). Call before the guest runs
+ // or under the kernel lock.
 diff --git a/runtime/src/input/gamepad_hub.cpp b/runtime/src/input/gamepad_hub.cpp
 index dfc605b..6698e3c 100644
 --- a/runtime/src/input/gamepad_hub.cpp
@@ -1232,47 +1906,156 @@ index 34c7ea4..c09fcfc 100644
 +                                                     std::shared_ptr<KeyboardPadState> second_state = nullptr);
  
  }  // namespace tox2
+diff --git a/runtime/src/overlay/debug_overlay.cpp b/runtime/src/overlay/debug_overlay.cpp
+index f58795a..2f2901d 100644
+--- a/runtime/src/overlay/debug_overlay.cpp
++++ b/runtime/src/overlay/debug_overlay.cpp
+@@ -46,14 +46,26 @@ DebugOverlay::~DebugOverlay() {
+ void DebugOverlay::attachWindow(void* native_window) { native_window_.store(native_window, std::memory_order_release); }
+ 
+ void DebugOverlay::setVisible(bool visible) {
+-    if (visible_.exchange(visible) == visible || !initialized_.load(std::memory_order_acquire)) return;
++    const bool before = anyVisible();
++    if (visible_.exchange(visible) == visible) return;
++    if (anyVisible() != before) focusChanged(anyVisible());
++}
++
++void DebugOverlay::setPvpVisible(bool visible) {
++    const bool before = anyVisible();
++    if (pvp_visible_.exchange(visible) == visible) return;
++    if (anyVisible() != before) focusChanged(anyVisible());
++}
++
++void DebugOverlay::focusChanged(bool any_visible) {
++    if (!initialized_.load(std::memory_order_acquire)) return;
+     // ImGui keeps the focus state of the last focus event. Hiding drops held keys and mouse buttons;
+     // showing has to restore the focus, or ImGui would clear its input every frame.
+     // initialized_ is re-checked under the lock: shutdown() may have destroyed the context since the test above.
+     std::lock_guard lock(imguiMutex());
+     if (!initialized_.load(std::memory_order_relaxed)) return;
+     ImGuiContextScope scope(imgui_);
+-    ImGui::GetIO().AddFocusEvent(visible);
++    ImGui::GetIO().AddFocusEvent(any_visible);
+ }
+ 
+ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
+@@ -64,8 +76,13 @@ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
+         route.withhold_key = true;
+         return route;
+     }
++    if (key && key->scan_code == kPvpWindowToggleScanCode) {
++        if (key->down && !key->repeat) setPvpVisible(!pvpVisible());
++        route.withhold_key = true;
++        return route;
++    }
+ 
+-    if (!visible() || !initialized_.load(std::memory_order_acquire) ||
++    if (!anyVisible() || !initialized_.load(std::memory_order_acquire) ||
+         native_window_.load(std::memory_order_acquire) == nullptr) {
+         return route;
+     }
+@@ -256,7 +273,8 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target)
+ 
+     ImGui_ImplVulkan_NewFrame();
+     ImGui::NewFrame();
+-    drawOverlayWindow(state_, sources_);
++    if (visible()) drawOverlayWindow(state_, sources_);
++    if (pvpVisible()) drawPvpWindow();
+     ImGui::Render();
+ 
+     VkRenderingAttachmentInfo color{};
+diff --git a/runtime/src/overlay/debug_overlay.h b/runtime/src/overlay/debug_overlay.h
+index 4a4c6cf..4c36147 100644
+--- a/runtime/src/overlay/debug_overlay.h
++++ b/runtime/src/overlay/debug_overlay.h
+@@ -19,6 +19,7 @@ struct ImGuiContext;
+ namespace tox2 {
+ 
+ inline constexpr std::uint32_t kOverlayToggleScanCode = 0x3B;  // F1; not in the keyboard pad map
++inline constexpr std::uint32_t kPvpWindowToggleScanCode = 0x3C;  // F2: the PvP window, apart from the F1 one
+ 
+ class DebugOverlay final : public PresentOverlay {
+ public:
+@@ -36,8 +37,14 @@ public:
+     // NSView on macOS (Presenter::nativeWindowHandle). Null means no window input (tests).
+     void attachWindow(void* native_window);
+ 
+-    bool visible() const { return visible_.load(std::memory_order_relaxed); }  // any thread
+-    void setVisible(bool visible);                                             // any thread
++    // The F1 window. Any thread.
++    bool visible() const { return visible_.load(std::memory_order_relaxed); }
++    void setVisible(bool visible);
++    // The F2 PvP window. Any thread.
++    bool pvpVisible() const { return pvp_visible_.load(std::memory_order_relaxed); }
++    void setPvpVisible(bool visible);
++    // Either window is up, so the overlay draws and takes input.
++    bool anyVisible() const { return visible() || pvpVisible(); }
+     // Initialisation failed; the overlay stays off for the rest of the run.
+     bool failed() const { return failed_.load(std::memory_order_relaxed); }
+     // The overlay's context; null before the first record() and again after fail() or shutdown(). Renderer's
+@@ -45,7 +52,7 @@ public:
+     ImGuiContext* imguiContext() const { return imgui_; }
+ 
+     PresentOverlayRequests onFlip(const PresentFrameInfo& info) override;
+-    bool wantsDraw() const override { return visible() && !failed(); }
++    bool wantsDraw() const override { return anyVisible() && !failed(); }
+     void record(VkCommandBuffer cmd, const Presenter::Target& target) override;
+ 
+ private:
+@@ -54,12 +61,15 @@ private:
+     void fail(const char* what);
+     // Creates the context and the backends under the ImGui lock; returns what failed, or null.
+     const char* setUpContext();
++    // Sends ImGui the focus event for a change of anyVisible().
++    void focusChanged(bool any_visible);
+ 
+     VkContext& context_;
+     OverlaySources sources_;
+     OverlayState state_;  // renderer's thread only
+ 
+     std::atomic<bool> visible_{false};
++    std::atomic<bool> pvp_visible_{false};
+     std::atomic<bool> failed_{false};
+     std::atomic<bool> initialized_{false};  // set and cleared under imguiMutex(); true once the backends are up
+     std::atomic<void*> native_window_{nullptr};
 diff --git a/runtime/src/overlay/overlay_panels.cpp b/runtime/src/overlay/overlay_panels.cpp
-index bf57bd2..c42428c 100644
+index bf57bd2..236144d 100644
 --- a/runtime/src/overlay/overlay_panels.cpp
 +++ b/runtime/src/overlay/overlay_panels.cpp
-@@ -7,6 +7,7 @@
+@@ -7,11 +7,17 @@
  #include <cstddef>
  #include <cstdio>
  #include <string>
++#include <format>
++#include <iterator>
++#include <utility>
 +#include <vector>
  
  #include "audio/audio_engine.h"
  #include "audio/audio_output.h"
-@@ -382,6 +383,61 @@ void drawUnimplemented(const OverlayState& state, const OverlaySources& sources)
++#include "core/guest_dump.h"
+ #include "core/threads.h"
+ #include "imgui.h"
++#include "pvp_menu/pvp_menu.h"
+ #include "render/render_scale.h"
+ 
+ namespace tox2 {
+@@ -382,6 +388,223 @@ void drawUnimplemented(const OverlayState& state, const OverlaySources& sources)
      ImGui::Text("dropped (table full) %llu", asUll(state.unimplemented_dropped));
  }
  
-+// PvP section: which party members fight on the enemy side, the enemy freeze, and the battle
-+// actors as the actor watch last saw them.
-+void drawPvp() {
-+    ImGui::TextUnformatted("Freeze the enemies first: the battle ends when they die.");
-+    bool freeze = pvpFreeze();
-+    if (ImGui::Checkbox("Freeze enemies (F4)", &freeze)) setPvpFreeze(freeze);
-+    for (std::uint32_t slot = 1; slot < kPvpPartySlots; slot++) {
-+        char label[64];
-+        std::snprintf(label, sizeof(label), slot == 1 ? "Party member %u hostile (F3)" : "Party member %u hostile",
-+                      slot + 1);
-+        bool hostile = pvpHostile(slot);
-+        if (ImGui::Checkbox(label, &hostile)) setPvpHostile(slot, hostile);
-+    }
-+    if (ImGui::Button("Reload pvp-pad-sites.txt")) requestPvpSiteReload();
-+    ImGui::SameLine();
-+    ImGui::TextUnformatted(pvpSiteStatus().c_str());
++// Names by the game's character id (status object +0x08), the US spellings.
++const char* pvpCharacterName(std::uint32_t character) {
++    static constexpr std::array<const char*, 10> kNames = {"?",     "Jude", "Milla", "Alvin", "Elize",
++                                                           "Rowen", "Leia", "Gaius", "Muzet", "Ludger"};
++    return character < kNames.size() ? kNames[character] : "?";
++}
 +
-+    const std::vector<PvpActorInfo> actors = pvpSnapshot();
-+    if (actors.empty()) {
-+        ImGui::TextUnformatted("No battle yet.");
-+        return;
-+    }
-+    if (!ImGui::BeginTable("##pvp_actors", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) return;
++void drawPvpActorTable(const std::vector<PvpActorInfo>& actors) {
++    if (!ImGui::BeginTable("##pvp_actors", 7, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) return;
 +    ImGui::TableSetupColumn("Slot");
 +    ImGui::TableSetupColumn("Role");
++    ImGui::TableSetupColumn("HP");
 +    ImGui::TableSetupColumn("Pad");
 +    ImGui::TableSetupColumn("Side");
 +    ImGui::TableSetupColumn("Faction");
@@ -1283,8 +2066,17 @@ index bf57bd2..c42428c 100644
 +        ImGui::TableNextColumn();
 +        ImGui::Text("%u", info.slot);
 +        ImGui::TableNextColumn();
-+        ImGui::TextUnformatted(info.enemy ? (info.frozen ? "enemy (frozen)" : "enemy")
-+                                          : (info.slot == 0 ? "player 1" : "party"));
++        ImGui::TextUnformatted(info.enemy       ? (info.frozen ? "enemy (frozen)" : "enemy")
++                               : info.sidelined ? "party (sidelined)"
++                               : info.pad == 0  ? "player 1"
++                               : info.pad == 1  ? "player 2"
++                                                : "party");
++        ImGui::TableNextColumn();
++        if (info.hp != 0) {
++            ImGui::Text("%u", info.hp);
++        } else {
++            ImGui::TextUnformatted("-");
++        }
 +        ImGui::TableNextColumn();
 +        ImGui::Text("%u", info.pad);
 +        ImGui::TableNextColumn();
@@ -1303,22 +2095,204 @@ index bf57bd2..c42428c 100644
 +    ImGui::EndTable();
 +}
 +
++// One picker per battle position, written straight into the game's party list. Picking someone already in the
++// party trades the two positions, so nobody is listed twice.
++void drawPartyList() {
++    // Experimental mirror matches: the same character in two positions, which the game's own menu never allows.
++    static bool allow_twice = false;
++    const std::optional<std::vector<std::uint32_t>> list = readPartyList();
++    if (!list) {
++        ImGui::TextUnformatted("Party: list not found");
++        return;
++    }
++    ImGui::TextUnformatted("Party (takes effect from the next battle):");
++    for (std::uint32_t position = 0; position < 4; position++) {
++        const std::uint32_t current = (*list)[position];
++        const std::string label = std::format("Position {}##party{}", position + 1, position);
++        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 8.0f);
++        if (!ImGui::BeginCombo(label.c_str(), current != 0 ? pvpCharacterName(current) : "(empty)")) continue;
++        for (std::uint32_t character = 1; character <= 9; character++) {
++            if (!ImGui::Selectable(pvpCharacterName(character), character == current) || character == current) {
++                continue;
++            }
++            const auto other = std::find(list->begin(), list->end(), character);
++            if (other != list->end() && !allow_twice) {
++                writePartyMember(static_cast<std::uint32_t>(other - list->begin()), current);
++            }
++            writePartyMember(position, character);
++        }
++        ImGui::EndCombo();
++    }
++    ImGui::Checkbox("Allow the same character twice (experimental mirror match)", &allow_twice);
++}
++
++// The shared PvP menu's view of this game: the actor watch's snapshot and the PvP switches in core/threads.h.
++class Tox2PvpBackend final : public pvp::Backend {
++public:
++    const char* windowTitle() const override { return "Tales of Xillia 2 PvP"; }
++    const char* banner() const override { return "XILLIA 2"; }
++    bool inBattle() const override { return !pvpSnapshot().empty(); }
++    std::vector<pvp::Fighter> fighters() const override {
++        std::vector<pvp::Fighter> out;
++        for (const PvpActorInfo& info : pvpSnapshot()) {
++            if (info.enemy || info.slot >= kPvpPartySlots) continue;
++            out.push_back(pvp::Fighter{.slot = info.slot,
++                                       .name = info.character != 0 ? pvpCharacterName(info.character)
++                                                                   : std::format("Member {}", info.slot + 1),
++                                       .hp = info.hp,
++                                       .hp_known = info.character != 0});
++        }
++        return out;
++    }
++    std::uint32_t playerSlot(int player) const override { return player == 0 ? pvpPlayer1Slot() : pvpPlayer2Slot(); }
++    void setPlayerSlot(int player, std::uint32_t slot) override {
++        if (player == 0) {
++            setPvpPlayer1Slot(slot);
++        } else {
++            setPvpPlayer2Slot(slot);
++        }
++    }
++    bool matchRunning() const override { return pvpHostile(pvpPlayer2Slot()); }
++    void startMatch() override {
++        setPvpFreeze(true);
++        setPvpSideline(true);
++        for (std::uint32_t slot = 0; slot < kPvpPartySlots; slot++) setPvpHostile(slot, slot == pvpPlayer2Slot());
++        requestPvpHpRefill();
++        resetPvpScore();
++        setPvpRounds(true);
++        requestPvpRoundReset();
++    }
++    void endMatch() override {
++        for (std::uint32_t slot = 0; slot < kPvpPartySlots; slot++) setPvpHostile(slot, false);
++        setPvpSideline(false);
++        setPvpFreeze(false);
++        setPvpRounds(false);
++        setPvpHideEnemies(false);
++    }
++    bool anythingActive() const override {
++        bool hostile = false;
++        for (std::uint32_t slot = 0; slot < kPvpPartySlots; slot++) hostile = hostile || pvpHostile(slot);
++        return hostile || pvpSideline() || pvpFreeze() || pvpHideEnemies();
++    }
++    std::uint32_t hpLimit() const override { return pvpHpLimit(); }
++    void setHpLimit(std::uint32_t limit) override { setPvpHpLimit(limit); }
++    void refillHp() override { requestPvpHpRefill(); }
++    bool freezeEnemies() const override { return pvpFreeze(); }
++    void setFreezeEnemies(bool freeze) override { setPvpFreeze(freeze); }
++    bool sideline() const override { return pvpSideline(); }
++    void setSideline(bool sideline) override { setPvpSideline(sideline); }
++    void drawRules(const pvp::Theme& theme) override {
++        pvp::rowLabel("Damage");
++        for (const std::uint32_t percent : {50u, 100u, 150u, 200u}) {
++            if (percent != 50u) ImGui::SameLine();
++            const bool chosen = pvpDamagePercent() == percent;
++            if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
++            const std::string label = std::format("{}%##damage", percent);
++            if (ImGui::SmallButton(label.c_str())) setPvpDamagePercent(percent);
++            if (chosen) ImGui::PopStyleColor();
++        }
++        pvp::rowLabel("Even Stats");
++        if (pvp::toggle(theme, "stats", pvpEvenStats())) setPvpEvenStats(!pvpEvenStats());
++        ImGui::SameLine();
++        ImGui::TextDisabled("P2 gets P1's stats");
++        pvp::rowLabel("Infinite TP");
++        if (pvp::toggle(theme, "tp", pvpInfiniteTp())) setPvpInfiniteTp(!pvpInfiniteTp());
++        pvp::rowLabel("Rounds");
++        if (pvp::toggle(theme, "rounds", pvpRounds())) setPvpRounds(!pvpRounds());
++        for (const std::uint32_t best : {3u, 5u}) {
++            ImGui::SameLine();
++            const bool chosen = pvpRoundsToWin() == best / 2u + 1u;
++            if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
++            const std::string label = std::format("Best of {}##best", best);
++            if (ImGui::SmallButton(label.c_str())) setPvpRoundsToWin(best / 2u + 1u);
++            if (chosen) ImGui::PopStyleColor();
++        }
++        pvp::rowLabel("Score");
++        const std::uint32_t p1 = pvpScore(0);
++        const std::uint32_t p2 = pvpScore(1);
++        const std::uint32_t to_win = pvpRoundsToWin();
++        ImGui::TextColored(ImVec4(theme.players[0].r, theme.players[0].g, theme.players[0].b, 1.0f), "P1 %u", p1);
++        ImGui::SameLine();
++        ImGui::TextUnformatted("-");
++        ImGui::SameLine();
++        ImGui::TextColored(ImVec4(theme.players[1].r, theme.players[1].g, theme.players[1].b, 1.0f), "%u P2", p2);
++        ImGui::SameLine();
++        if (p1 >= to_win || p2 >= to_win) {
++            ImGui::TextColored(ImVec4(theme.accent.r, theme.accent.g, theme.accent.b, 1.0f), "P%d wins!",
++                               p1 >= to_win ? 1 : 2);
++            ImGui::SameLine();
++        }
++        // Reset starts the next set: the score goes to 0, knocked-out members are revived and both players refilled.
++        if (ImGui::SmallButton("Reset##score")) {
++            resetPvpScore();
++            requestPvpRoundReset();
++        }
++        pvp::rowLabel("Back Off");
++        if (pvp::toggle(theme, "backoff", pvpBackOff())) setPvpBackOff(!pvpBackOff());
++        ImGui::SameLine();
++        ImGui::TextUnformatted("guard:");
++        for (const auto& [name, bit] :
++             {std::pair{"Square", std::uint16_t{1u << 15}}, std::pair{"L1", std::uint16_t{1u << 10}}}) {
++            ImGui::SameLine();
++            const bool chosen = pvpGuardButton() == bit;
++            if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
++            if (ImGui::SmallButton(std::format("{}##guard", name).c_str())) setPvpGuardButton(bit);
++            if (chosen) ImGui::PopStyleColor();
++        }
++    }
++    void drawAdvanced() override {
++        const std::vector<PvpActorInfo> actors = pvpSnapshot();
++        bool hide = pvpHideEnemies();
++        if (ImGui::Checkbox("Hide enemies (F5, experimental: only freezes so far)", &hide)) setPvpHideEnemies(hide);
++        for (std::uint32_t slot = 0; slot < kPvpPartySlots; slot++) {
++            std::string name = std::format("Member {}", slot + 1);
++            for (const PvpActorInfo& info : actors) {
++                if (!info.enemy && info.slot == slot && info.character != 0) name = pvpCharacterName(info.character);
++            }
++            const std::string label = std::format("{} hostile##h{}", name, slot);
++            bool hostile = pvpHostile(slot);
++            if (ImGui::Checkbox(label.c_str(), &hostile)) setPvpHostile(slot, hostile);
++        }
++        if (ImGui::Button("Reload pvp-pad-sites.txt")) requestPvpSiteReload();
++        ImGui::SameLine();
++        ImGui::TextUnformatted(pvpSiteStatus().c_str());
++        drawPartyList();
++        if (!actors.empty()) drawPvpActorTable(actors);
++    }
++};
++
  }  // namespace
  
  void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
-@@ -396,6 +452,7 @@ void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
-     if (ImGui::Begin("tox2", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-         ImGui::SetNextItemOpen(true, ImGuiCond_FirstUseEver);
-         if (ImGui::CollapsingHeader("Stats")) drawStats(state);
-+        if (ImGui::CollapsingHeader("PvP")) drawPvp();
-         if (ImGui::CollapsingHeader("Settings")) drawSettings(state, sources);
-         if (ImGui::CollapsingHeader("Capture")) drawCapture(state, sources);
-         if (ImGui::CollapsingHeader("RSX unimplemented")) drawUnimplemented(state, sources);
+@@ -403,4 +626,11 @@ void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
+     ImGui::End();
+ }
+ 
++void drawPvpWindow() {
++    static Tox2PvpBackend backend;
++    const float scale = ImGui::GetFontSize() / kBaseFontSize;
++    // Opens to the right of where the F1 window opens, so both can be up at once.
++    pvp::drawWindow(backend, scale, (kWindowOffset + kMaxWindowWidth + kWindowOffset) * scale, kWindowOffset * scale);
++}
++
+ }  // namespace tox2
+diff --git a/runtime/src/overlay/overlay_panels.h b/runtime/src/overlay/overlay_panels.h
+index 538a362..2ab4e9d 100644
+--- a/runtime/src/overlay/overlay_panels.h
++++ b/runtime/src/overlay/overlay_panels.h
+@@ -9,5 +9,7 @@ namespace tox2 {
+ // `state`. User actions go through the provider callbacks in `sources` (a missing provider disables the
+ // control) and `state.dump_requested`; the cached values in `state` are refreshed by OverlayState::refresh.
+ void drawOverlayWindow(OverlayState& state, const OverlaySources& sources);
++// The PvP window (F2).
++void drawPvpWindow();
+ 
+ }  // namespace tox2
 diff --git a/runtime/src/ppu_stub_runtime.cpp b/runtime/src/ppu_stub_runtime.cpp
-index cf51362..34b1a57 100644
+index cf51362..a53616d 100644
 --- a/runtime/src/ppu_stub_runtime.cpp
 +++ b/runtime/src/ppu_stub_runtime.cpp
-@@ -111,6 +111,18 @@ void tox2Yield(Tox2PpuContext* ctx, uint8_t* base) {
+@@ -111,6 +111,24 @@ void tox2Yield(Tox2PpuContext* ctx, uint8_t* base) {
      ctx->preempt_budget = kTox2PreemptBudget;
  }
  
@@ -1334,6 +2308,407 @@ index cf51362..34b1a57 100644
 +    (void)addr;
 +}
 +
++void tox2StageNameHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
++    (void)ctx;
++    (void)base;
++    (void)addr;
++}
++
  void tox2Unhandled(Tox2PpuContext* ctx, uint8_t* base, uint32_t site, uint32_t word) {
      (void)ctx;
      (void)base;
+diff --git a/runtime/src/pvp_menu/pvp_menu.cpp b/runtime/src/pvp_menu/pvp_menu.cpp
+new file mode 100644
+index 0000000..cc50fa7
+--- /dev/null
++++ b/runtime/src/pvp_menu/pvp_menu.cpp
+@@ -0,0 +1,264 @@
++#include "pvp_menu/pvp_menu.h"
++
++#include <algorithm>
++#include <cstdio>
++#include <iterator>
++#include <utility>
++
++#include "imgui.h"
++
++namespace pvp {
++namespace {
++
++ImVec4 toImVec4(const Color& color) { return ImVec4(color.r, color.g, color.b, color.a); }
++
++const Fighter* findFighter(const std::vector<Fighter>& fighters, std::uint32_t slot) {
++    for (const Fighter& fighter : fighters) {
++        if (fighter.slot == slot) return &fighter;
++    }
++    return nullptr;
++}
++
++std::string fighterName(const std::vector<Fighter>& fighters, std::uint32_t slot) {
++    const Fighter* fighter = findFighter(fighters, slot);
++    if (fighter != nullptr) return fighter->name;
++    char text[24];
++    std::snprintf(text, sizeof(text), "Member %u", slot + 1);
++    return text;
++}
++
++// Fighter picker for one player: every fighter but the other player's.
++void fighterCombo(Backend& backend, const std::vector<Fighter>& fighters, int player) {
++    const std::uint32_t current = backend.playerSlot(player);
++    const std::uint32_t other = backend.playerSlot(1 - player);
++    const std::string preview = fighterName(fighters, current);
++    char id[16];
++    std::snprintf(id, sizeof(id), "##player%d", player);
++    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.0f);
++    if (!ImGui::BeginCombo(id, preview.c_str())) return;
++    for (const Fighter& fighter : fighters) {
++        if (fighter.slot == other) continue;
++        if (ImGui::Selectable(fighter.name.c_str(), fighter.slot == current))
++            backend.setPlayerSlot(player, fighter.slot);
++    }
++    ImGui::EndCombo();
++}
++
++// One player's line: tag, name, HP bar, and a KO note. The bar is full at the HP limit, or at maxHp without one.
++void playerLine(Backend& backend, const std::vector<Fighter>& fighters, int player) {
++    const ImVec4 color = toImVec4(backend.theme().players[player]);
++    const std::uint32_t slot = backend.playerSlot(player);
++    ImGui::TextColored(color, "P%d", player + 1);
++    ImGui::SameLine();
++    ImGui::TextUnformatted(fighterName(fighters, slot).c_str());
++    const Fighter* fighter = findFighter(fighters, slot);
++    if (fighter == nullptr || !fighter->hp_known) return;
++    const std::uint32_t full = backend.hpLimit() != 0 ? backend.hpLimit() : backend.maxHp();
++    const float fraction = std::min(1.0f, static_cast<float>(fighter->hp) / static_cast<float>(full));
++    char text[32];
++    std::snprintf(text, sizeof(text), "%u HP", fighter->hp);
++    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, color);
++    ImGui::ProgressBar(fraction, ImVec2(ImGui::GetFontSize() * 16.0f, 0.0f), text);
++    ImGui::PopStyleColor();
++    if (fighter->hp == 0) {
++        ImGui::SameLine();
++        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "KO - pick another fighter");
++    }
++}
++
++// Text centred on the current line, optionally with a halo: the text drawn a few times around its place in a
++// faint copy of its color first.
++void centredText(const char* text, const ImVec4& color, bool glow) {
++    const float x = ImGui::GetCursorPosX() +
++                    std::max(0.0f, (ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(text).x) * 0.5f);
++    if (glow) {
++        const ImVec2 at(ImGui::GetWindowPos().x + x - ImGui::GetScrollX(), ImGui::GetCursorScreenPos().y);
++        const float r = ImGui::GetFontSize() * 0.08f;
++        const ImU32 halo = ImGui::GetColorU32(ImVec4(color.x, color.y, color.z, 0.18f));
++        ImDrawList* draw = ImGui::GetWindowDrawList();
++        for (const ImVec2 d : {ImVec2(-r, 0), ImVec2(r, 0), ImVec2(0, -r), ImVec2(0, r), ImVec2(-r, -r), ImVec2(r, r),
++                               ImVec2(-r, r), ImVec2(r, -r)}) {
++            draw->AddText(ImVec2(at.x + d.x * 2.0f, at.y + d.y * 2.0f), halo, text);
++        }
++    }
++    ImGui::SetCursorPosX(x);
++    ImGui::TextColored(color, "%s", text);
++}
++
++void drawContents(Backend& backend) {
++    const Theme theme = backend.theme();
++    const bool in_battle = backend.inBattle();
++    const bool running = backend.matchRunning();
++    const std::vector<Fighter> fighters = in_battle ? backend.fighters() : std::vector<Fighter>{};
++
++    // Background gradient, under everything drawn after it.
++    {
++        const ImVec2 from = ImGui::GetWindowPos();
++        const ImVec2 to(from.x + ImGui::GetWindowSize().x, from.y + ImGui::GetWindowSize().y);
++        const ImU32 start = ImGui::GetColorU32(toImVec4(theme.window_bg));
++        const ImU32 end = ImGui::GetColorU32(toImVec4(theme.window_bg_end));
++        const ImVec4 mid4(
++                (theme.window_bg.r + theme.window_bg_end.r) * 0.5f, (theme.window_bg.g + theme.window_bg_end.g) * 0.5f,
++                (theme.window_bg.b + theme.window_bg_end.b) * 0.5f, (theme.window_bg.a + theme.window_bg_end.a) * 0.5f);
++        const ImU32 mid = ImGui::GetColorU32(mid4);
++        ImGui::GetWindowDrawList()->AddRectFilledMultiColor(from, to, start, mid, end, mid);
++    }
++
++    // Banner and subtitle.
++    ImGui::SetWindowFontScale(1.7f);
++    centredText(backend.banner(), toImVec4(theme.accent), theme.banner_glow);
++    ImGui::SetWindowFontScale(0.85f);
++    centredText(backend.subtitle(), toImVec4(theme.subtitle), false);
++    ImGui::SetWindowFontScale(1.0f);
++    ImGui::Separator();
++
++    // Fighters.
++    const std::vector<Fighter> roster = backend.roster();
++    for (int player = 0; player < 2; player++) {
++        rowLabel(player == 0 ? "P1 Fighter" : "P2 Fighter");
++        fighterCombo(backend, roster, player);
++    }
++
++    // Match.
++    const bool match_supported = backend.matchSupported();
++    ImGui::BeginDisabled(!match_supported || (!in_battle && !running));
++    rowLabel("1v1 Match");
++    if (toggle(theme, "match", running)) {
++        if (running) {
++            backend.endMatch();
++        } else {
++            backend.startMatch();
++        }
++    }
++    ImGui::EndDisabled();
++    ImGui::SameLine();
++    if (!match_supported) {
++        ImGui::TextDisabled("%s", backend.matchUnsupportedReason());
++    } else if (!in_battle) {
++        ImGui::TextDisabled("start a battle first");
++    } else if (running) {
++        ImGui::TextColored(toImVec4(theme.accent), "Fighting");
++    } else {
++        ImGui::TextDisabled("ready");
++    }
++    if (in_battle) {
++        ImGui::Spacing();
++        playerLine(backend, fighters, 0);
++        playerLine(backend, fighters, 1);
++    }
++
++    // Rules.
++    ImGui::SeparatorText("Rules");
++    int hp_limit = static_cast<int>(backend.hpLimit());
++    rowLabel("HP Limit");
++    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
++    if (ImGui::SliderInt("##hp", &hp_limit, 0, static_cast<int>(backend.maxHp()), hp_limit == 0 ? "off" : "%d",
++                         ImGuiSliderFlags_AlwaysClamp)) {
++        backend.setHpLimit(static_cast<std::uint32_t>(hp_limit));
++    }
++    ImGui::SetCursorPosX(ImGui::GetFontSize() * 10.0f + ImGui::GetStyle().WindowPadding.x);
++    for (const std::uint32_t preset : {0u, 1000u, 3000u, 5000u}) {
++        char label[16];
++        std::snprintf(label, sizeof(label), preset == 0 ? "Off##hp" : "%u##hp", preset);
++        if (preset != 0) ImGui::SameLine();
++        if (ImGui::SmallButton(label)) backend.setHpLimit(preset);
++    }
++    ImGui::SameLine();
++    ImGui::BeginDisabled(backend.hpLimit() == 0);
++    if (ImGui::SmallButton("Refill")) backend.refillHp();
++    ImGui::EndDisabled();
++    ImGui::BeginDisabled(!match_supported);
++    rowLabel("Freeze Enemies");
++    if (toggle(theme, "freeze", backend.freezeEnemies())) backend.setFreezeEnemies(!backend.freezeEnemies());
++    rowLabel("Solo Duel");
++    if (toggle(theme, "solo", backend.sideline())) backend.setSideline(!backend.sideline());
++    ImGui::SameLine();
++    ImGui::TextDisabled("others step aside");
++    ImGui::EndDisabled();
++    backend.drawRules(theme);
++
++    ImGui::Spacing();
++    if (ImGui::CollapsingHeader("Advanced")) backend.drawAdvanced();
++}
++
++}  // namespace
++
++// The label of a row; the row's control follows on the same line at a fixed column.
++void rowLabel(const char* label) {
++    ImGui::AlignTextToFramePadding();
++    ImGui::TextUnformatted(label);
++    ImGui::SameLine(ImGui::GetFontSize() * 10.0f);
++}
++
++// An ON/OFF button; returns true when clicked.
++bool toggle(const Theme& theme, const char* id, bool on) {
++    if (on) {
++        ImGui::PushStyleColor(ImGuiCol_Button, toImVec4(theme.toggle_on));
++        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, toImVec4(theme.toggle_on));
++        ImGui::PushStyleColor(ImGuiCol_ButtonActive, toImVec4(theme.toggle_on));
++        ImGui::PushStyleColor(ImGuiCol_Text, toImVec4(theme.toggle_on_text));
++    } else {
++        ImGui::PushStyleColor(ImGuiCol_Text, toImVec4(theme.button_text));
++    }
++    char label[48];
++    std::snprintf(label, sizeof(label), "%s##%s", on ? "ON" : "OFF", id);
++    const bool clicked = ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 3.5f, 0.0f));
++    ImGui::PopStyleColor(on ? 4 : 1);
++    return clicked;
++}
++
++void drawWindow(Backend& backend, float scale, float x, float y) {
++    ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_FirstUseEver);
++    // The game's look, pushed around this window alone so the host's other windows keep their style.
++    const Theme theme = backend.theme();
++    const Color title_collapsed{theme.title.r, theme.title.g, theme.title.b, 0.8f};
++    const Color separator{theme.border.r, theme.border.g, theme.border.b, 0.45f};
++    const Color slider_grab{theme.accent.r * 0.92f, theme.accent.g * 0.88f, theme.accent.b * 0.85f, 1.0f};
++    const std::pair<ImGuiCol, ImVec4> colors[] = {
++            {ImGuiCol_Text, toImVec4(theme.text)},
++            {ImGuiCol_TextDisabled, toImVec4(theme.text_disabled)},
++            {ImGuiCol_WindowBg, toImVec4(theme.window_bg)},  // under the gradient drawn in drawContents
++            {ImGuiCol_PopupBg, toImVec4(theme.popup_bg)},
++            {ImGuiCol_Border, toImVec4(theme.border)},
++            {ImGuiCol_TitleBg, toImVec4(theme.title)},
++            {ImGuiCol_TitleBgActive, toImVec4(theme.title_active)},
++            {ImGuiCol_TitleBgCollapsed, toImVec4(title_collapsed)},
++            {ImGuiCol_FrameBg, toImVec4(theme.frame)},
++            {ImGuiCol_FrameBgHovered, toImVec4(theme.frame_hovered)},
++            {ImGuiCol_FrameBgActive, toImVec4(theme.frame_active)},
++            {ImGuiCol_Button, toImVec4(theme.button)},
++            {ImGuiCol_ButtonHovered, toImVec4(theme.button_hovered)},
++            {ImGuiCol_ButtonActive, toImVec4(theme.button_active)},
++            {ImGuiCol_Header, toImVec4(theme.header)},
++            {ImGuiCol_HeaderHovered, toImVec4(theme.header_hovered)},
++            {ImGuiCol_HeaderActive, toImVec4(theme.header_active)},
++            {ImGuiCol_CheckMark, toImVec4(theme.accent)},
++            {ImGuiCol_SliderGrab, toImVec4(slider_grab)},
++            {ImGuiCol_SliderGrabActive, toImVec4(theme.accent)},
++            {ImGuiCol_Separator, toImVec4(separator)},
++            {ImGuiCol_TableHeaderBg, toImVec4(theme.table_header)},
++            {ImGuiCol_TableRowBgAlt, ImVec4(1.0f, 1.0f, 1.0f, 0.04f)},
++    };
++    for (const auto& [index, color] : colors) ImGui::PushStyleColor(index, color);
++    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f * scale);
++    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f * scale);
++    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f * scale);
++    ImGui::PushStyleVar(ImGuiStyleVar_GrabRounding, 5.0f * scale);
++    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, 5.0f * scale);
++    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5f * scale);
++    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * scale, 10.0f * scale));
++    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f * scale, 6.0f * scale));
++    constexpr int kStyleVars = 8;
++    const bool open = ImGui::Begin(backend.windowTitle(), nullptr, ImGuiWindowFlags_AlwaysAutoResize);
++    // The window frame is drawn by Begin in the gold border color; the controls inside get the frame border color,
++    // and buttons their own text color.
++    ImGui::PushStyleColor(ImGuiCol_Border, toImVec4(theme.frame_border));
++    ImGui::PushStyleColor(ImGuiCol_Text, toImVec4(theme.text));
++    if (open) drawContents(backend);
++    ImGui::PopStyleColor(2);
++    ImGui::End();
++    ImGui::PopStyleVar(kStyleVars);
++    ImGui::PopStyleColor(static_cast<int>(std::size(colors)));
++}
++
++}  // namespace pvp
+diff --git a/runtime/src/pvp_menu/pvp_menu.h b/runtime/src/pvp_menu/pvp_menu.h
+new file mode 100644
+index 0000000..dd422b4
+--- /dev/null
++++ b/runtime/src/pvp_menu/pvp_menu.h
+@@ -0,0 +1,119 @@
++// The PvP menu shared between games: the themed window, the fighter pickers, Start/End, the player HP bars and
++// the rules. It knows nothing about any game; each game supplies a Backend that reads and changes its own
++// battle state. Depends on Dear ImGui only, so a game's mod can compile it into its own module.
++#pragma once
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++namespace pvp {
++
++// A fighter a player can be given: a member of the player's party in battle.
++struct Fighter {
++    std::uint32_t slot = 0;  // the backend's own id for the member, passed back to it unchanged
++    std::string name;        // "Ludger"; the backend chooses a fallback when the character is unknown
++    std::uint32_t hp = 0;
++    bool hp_known = false;
++};
++
++// RGBA, 0..1.
++struct Color {
++    float r, g, b, a;
++};
++
++// The menu's colors. The defaults are the Xillia 2 look from the player's mockup: a near-black to deep violet
++// gradient, a gold frame and title, violet buttons with gold text, and gold ON toggles.
++struct Theme {
++    Color text{0.91f, 0.86f, 1.00f, 1.0f};
++    Color text_disabled{0.58f, 0.50f, 0.70f, 1.0f};
++    Color window_bg{0.02f, 0.01f, 0.03f, 0.96f};      // gradient start, top left
++    Color window_bg_end{0.12f, 0.04f, 0.22f, 0.96f};  // gradient end, bottom right
++    Color popup_bg{0.08f, 0.03f, 0.14f, 0.98f};
++    Color border{1.00f, 0.82f, 0.12f, 0.90f};       // window frame
++    Color frame_border{0.48f, 0.18f, 0.75f, 1.0f};  // buttons, pickers and sliders
++    Color title{0.07f, 0.03f, 0.12f, 1.0f};
++    Color title_active{0.16f, 0.04f, 0.29f, 1.0f};
++    Color frame{0.16f, 0.04f, 0.29f, 1.0f};
++    Color frame_hovered{0.24f, 0.08f, 0.44f, 1.0f};
++    Color frame_active{0.31f, 0.11f, 0.54f, 1.0f};
++    Color button{0.16f, 0.04f, 0.29f, 1.0f};
++    Color button_hovered{0.24f, 0.08f, 0.44f, 1.0f};
++    Color button_active{0.31f, 0.11f, 0.54f, 1.0f};
++    Color button_text{1.00f, 0.82f, 0.12f, 1.0f};
++    Color header{0.22f, 0.07f, 0.40f, 1.0f};
++    Color header_hovered{0.30f, 0.11f, 0.52f, 1.0f};
++    Color header_active{0.38f, 0.15f, 0.62f, 1.0f};
++    Color table_header{0.16f, 0.04f, 0.29f, 1.0f};
++    Color accent{1.00f, 0.82f, 0.12f, 1.0f};  // banner, check marks, slider grab
++    Color subtitle{0.70f, 0.53f, 1.00f, 1.0f};
++    Color toggle_on{1.00f, 0.82f, 0.12f, 1.0f};
++    Color toggle_on_text{0.07f, 0.03f, 0.12f, 1.0f};
++    bool banner_glow = true;  // a soft halo in the accent color behind the banner
++    Color players[2] = {{0.30f, 0.72f, 0.98f, 1.0f}, {0.96f, 0.36f, 0.62f, 1.0f}};
++};
++
++class Backend {
++public:
++    virtual ~Backend() = default;
++
++    virtual const char* windowTitle() const = 0;  // title bar, e.g. "Tales of Xillia 2 PvP"
++    virtual const char* banner() const = 0;       // large heading in the accent color, e.g. "XILLIA 2"
++    virtual const char* subtitle() const { return "-  VERSUS  -"; }
++    virtual Theme theme() const { return Theme{}; }
++
++    // A battle is running, so there are fighters to pick.
++    virtual bool inBattle() const = 0;
++    // The party members in battle, in slot order.
++    virtual std::vector<Fighter> fighters() const = 0;
++    // Fighters the controller pickers offer. Defaults to the battle's fighters; a game that can assign characters
++    // outside battle lists its whole party here.
++    virtual std::vector<Fighter> roster() const { return inBattle() ? fighters() : std::vector<Fighter>{}; }
++
++    // player is 0 or 1. Setting the slot the other player has is ignored by the menu before it gets here.
++    virtual std::uint32_t playerSlot(int player) const = 0;
++    virtual void setPlayerSlot(int player, std::uint32_t slot) = 0;
++
++    // Player 2's fighter is on the other side.
++    virtual bool matchRunning() const = 0;
++    // Start: enemies out of the way, the other members sidelined, player 2's fighter hostile, HP refilled.
++    virtual void startMatch() = 0;
++    // End: everything back as the game had it.
++    virtual void endMatch() = 0;
++    // Something End would undo is on.
++    virtual bool anythingActive() const = 0;
++
++    // HP limit; 0 for none. Setting one refills every fighter still standing to it.
++    virtual std::uint32_t hpLimit() const = 0;
++    virtual void setHpLimit(std::uint32_t limit) = 0;
++    virtual void refillHp() = 0;
++    // Upper end of the HP slider and the bar's full mark without a limit.
++    virtual std::uint32_t maxHp() const { return 9999; }
++
++    virtual bool freezeEnemies() const = 0;
++    virtual void setFreezeEnemies(bool freeze) = 0;
++    virtual bool sideline() const = 0;
++    virtual void setSideline(bool sideline) = 0;
++
++    // The match controls (Start/End, freeze, sideline) work in this game. A backend still being researched
++    // returns false: they are drawn disabled with the reason below.
++    virtual bool matchSupported() const { return true; }
++    virtual const char* matchUnsupportedReason() const { return ""; }
++
++    // Game-specific rules, drawn as more rows at the end of the Rules section (use rowLabel and toggle).
++    virtual void drawRules(const Theme& theme) { (void)theme; }
++
++    // Game-specific switches and debug views, drawn inside the menu's collapsed "Advanced" section.
++    virtual void drawAdvanced() {}
++};
++
++// A row's label; the row's control follows on the same line at a fixed column. For Backend::drawRules.
++void rowLabel(const char* label);
++// An ON/OFF button in the theme's toggle colors; returns true when clicked. `id` must be unique in the window.
++bool toggle(const Theme& theme, const char* id, bool on);
++
++// Draws the menu window in its own style. `scale` is the UI scale (font size / base size); the window opens at
++// (x, y) the first time.
++void drawWindow(Backend& backend, float scale, float x, float y);
++
++}  // namespace pvp

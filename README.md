@@ -1,28 +1,53 @@
 # Tales of Xillia 2 — PvP Duel Mode for TOX2-recomp
 
-Two-player Ludger vs Jude duels for TOX2-recomp. Tools only, no game data.
+Two-player duels for TOX2-recomp, with a PvP menu, rounds and balance options. Tools only, no game data.
 
 A two-player duel mode for [tox2-recomp](https://github.com/yuias/TOX2-recomp), the
-unofficial PC recompilation of *Tales of Xillia 2* (BLJS10188). In any battle:
+unofficial PC recompilation of *Tales of Xillia 2* (BLJS10188). Any party member can fight any
+other, each player on their own controller, in any battle.
 
-- **F4** freezes the spawned enemies (they stay alive, because the battle ends when they die).
-- **F3** puts Jude on the enemy side. A second controller keeps controlling him, and both
-  characters can lock on, deal damage and use artes against each other.
+## The PvP menu (F2)
 
-Press either key again to undo it.
+Press **F2** in game to open the PvP menu:
 
-The same controls are in the in-game menu: press **F1** and open the **PvP** section. It can make
-party member 2, 3 or 4 hostile, toggle the enemy freeze, reload the site list, and shows every
-fighter's slot, controller, side and current target.
+- **P1 Fighter / P2 Fighter**: pick who each player controls.
+- **1v1 Match**: starts the duel. P2 turns hostile, the enemies freeze, the other party members
+  step aside, and rounds start. Turn it off to go back to a normal battle.
+- **Player HP bars** for both fighters.
+- **Rules**:
+  - **HP Limit**: both players fight with the same HP (1000, 3000, 5000 or a slider). **Refill**
+    restores it.
+  - **Freeze Enemies** and **Solo Duel** (others step aside), switched on by 1v1 Match.
+  - **Damage**: 50%, 100%, 150% or 200%.
+  - **Even Stats**: P2 gets P1's stats (experimental).
+  - **Infinite TP**.
+  - **Rounds**: **Best of 3** or **Best of 5**. A knocked-out player gives the other a point. The
+    winner then uses a Life Bottle on them and both start the next round at full HP. When the set
+    is won, the loser stays down until **Reset**, which starts a new set.
+  - **Back Off**: after a KO the winner backsteps (guard + stick back) before the Life Bottle.
+    The stick follows the camera, so the steps don't always go away from the loser yet.
+- **Advanced**: make any party member hostile, reload the site list, change the party (takes
+  effect from the next battle), and a table of every fighter's slot, controller, side and target.
+
+Older keys still work: **F3** turns party member 2 hostile, **F4** freezes the enemies and **F5**
+hides them (experimental: only freezes so far). The **F1** menu has the same controls under PvP.
+
+## Saves
+
+No save file is included, and none will be provided: saves are game data and carry the account
+and console they were made on. Use your own save. Any point in the story works once the
+characters you want are in the party; the Party list in the menu can swap in any member who has
+joined. Make a copy of your save folder before playing with a modded build.
 
 ## What this repository contains
 
 - `patches/tox2-pvp-runtime.patch`: runtime changes against tox2-recomp commit `6b62358`. They add
-  two-controller input (`--multi-pad`), the F3/F4 keys, the PvP section of the F1 menu, the actor
-  watch these work through, and an F9 guest snapshot used during research.
+  two-controller input (`--multi-pad`), the F2 PvP menu, the F3/F4/F5 keys, the PvP section of the
+  F1 menu, the actor watch these work through, and an F9 guest snapshot used during research.
 - `tools/pvp_instrument.py`: edits the generated code **on your machine**, after tox2-recomp has
   generated it from your own copy of the game.
-- `pvp-pad-sites.txt`: the list of side-marker reads that report "party" for Jude while F3 is on.
+- `pvp-pad-sites.txt`: the list of side-marker reads that report "party" for the hostile player
+  while PvP is on.
 
 No game code, game files, keys, saves or other copyrighted game data are included here, and none
 will be provided.
@@ -41,21 +66,29 @@ will be provided.
 3. Build again (every generated file recompiles, so this takes a while).
 4. Copy `pvp-pad-sites.txt` next to `tox2_game.exe` (`build/release/bin`).
 
+If you applied an earlier version of the patch, undo it first (`git apply -R` with the old patch,
+or `git checkout -- runtime cmake docs` and delete `runtime/src/pvp_menu`), then apply this one.
+
 ## Playing
 
 1. Connect player 1's controller first, then player 2's. Ports follow connection order.
 2. Run `tox2_game.exe --multi-pad` (plus your usual options).
 3. Let the splash screens finish without pressing anything.
-4. In a battle with Jude in the party and set to controller 2, press **F4**, then **F3**.
+4. Start any battle, press **F2**, pick the fighters and turn on **1v1 Match**.
 
 ## How it works
 
-The game marks each battle actor's side with a word at `+0x34` (0 = party, 1 = enemy). F3 sets
-Jude's marker to 1 and clears the party bit `0x2` of his faction word `+0x278`. Over 2,000 places
-in the game read that marker. `pvp_instrument.py` routes each read through a helper. While F3 is
-on, the reads listed in `pvp-pad-sites.txt` see Jude as party: those decide "player-controlled,
-not AI", pass his buttons through, and handle artes. Every other read sees him as an enemy, so
-lock-on and hit checks work. The list is reread each time F3 turns on.
+The game marks each battle actor's side with a word at `+0x34` (0 = party, 1 = enemy). Making a
+player hostile (1v1 Match, F3 or the menu) sets their marker to 1 and clears the party bit `0x2` of
+their faction word `+0x278`. Over 2,000 places in the game read that marker.
+`pvp_instrument.py` routes each read through a helper. While PvP is on, the reads listed in
+`pvp-pad-sites.txt` see that player as party: those decide "player-controlled, not AI", pass their
+buttons through, and handle artes. Every other read sees them as an enemy, so lock-on and hit
+checks work. The list is reread each time PvP turns on.
+
+Rounds use the game's own KO and revive: a KO sets bit `0x2000000` of actor word `+0x198`, and the
+revive gives the standing player the item command a Life Bottle use leaves on its user (`+0x474`
+item, `+0x478` target, start bit `0x4000000` in `+0x19c`).
 
 The list was found by testing subsets in play. Some reads must stay as enemy:
 
@@ -65,8 +98,10 @@ The list was found by testing subsets in play. Some reads must stay as enemy:
 
 ## Limitations
 
-- Tested with Jude as party member 2. Members 3 and 4 can be made hostile from the menu, but only
-  two controllers are supported, so they stay AI-controlled.
+- Only two controllers are supported. Members made hostile beyond P2 stay AI-controlled.
+- The same character on both sides (a mirror match) doesn't work: both share one character record.
+- Party changes take effect from the next battle, not mid-battle.
+- Even Stats and Back Off are experimental.
 - Arte shortcuts on the right stick are untested.
 - The site numbers fit only the generated code of commit `6b62358`.
 
