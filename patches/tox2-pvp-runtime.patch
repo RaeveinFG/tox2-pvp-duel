@@ -303,7 +303,7 @@ index 5e2a7bb..68a32ea 100644
 +
  }  // namespace tox2
 diff --git a/runtime/src/core/threads.cpp b/runtime/src/core/threads.cpp
-index 2536dbc..1d5c15a 100644
+index 2536dbc..625ee0e 100644
 --- a/runtime/src/core/threads.cpp
 +++ b/runtime/src/core/threads.cpp
 @@ -4,12 +4,18 @@
@@ -334,7 +334,7 @@ index 2536dbc..1d5c15a 100644
  void appendSpuHealth(std::vector<ThreadHealth>& out) {
      if (SpuHealthFn fn = g_spu_health.load()) fn(out);
  }
-@@ -1376,4 +1384,851 @@ void tox2Yield(Tox2PpuContext* ctx, uint8_t* base) {
+@@ -1376,4 +1384,864 @@ void tox2Yield(Tox2PpuContext* ctx, uint8_t* base) {
      tox2::yieldGuestLock();
  }
  
@@ -480,6 +480,19 @@ index 2536dbc..1d5c15a 100644
 +    bool keep_bit = false;
 +    for (std::uint32_t i = 0; i < TOX2_PVP_SITES; i++) tox2_pvp_site_override[i] = 0;
 +    std::FILE* file = std::fopen("pvp-pad-sites.txt", "r");
++#if defined(_WIN32)
++    // A game started from a shortcut can have another working directory; the launcher places the list
++    // next to tox2_game.exe.
++    if (file == nullptr) {
++        char exe[MAX_PATH];
++        const DWORD length = GetModuleFileNameA(nullptr, exe, MAX_PATH);
++        if (length != 0 && length < MAX_PATH) {
++            std::string path(exe, length);
++            path.erase(path.find_last_of("\\/") + 1);
++            file = std::fopen((path + "pvp-pad-sites.txt").c_str(), "r");
++        }
++    }
++#endif
 +    std::uint32_t count = 0;
 +    if (file != nullptr) {
 +        char line[64];
@@ -1187,7 +1200,7 @@ index 2536dbc..1d5c15a 100644
 +}
 +}  // namespace tox2
 diff --git a/runtime/src/core/threads.h b/runtime/src/core/threads.h
-index 24e32e1..bcefb14 100644
+index 24e32e1..157d75a 100644
 --- a/runtime/src/core/threads.h
 +++ b/runtime/src/core/threads.h
 @@ -643,4 +643,152 @@ ThreadVerdict judgeThreads(const std::vector<ThreadHealth>& threads, std::int64_
@@ -1221,7 +1234,7 @@ index 24e32e1..bcefb14 100644
 +inline std::atomic<bool> g_pvp_rounds{false};
 +inline std::atomic<bool> g_pvp_round_reset{false};
 +inline std::atomic<std::uint32_t> g_pvp_rounds_to_win{2};
-+inline std::atomic<bool> g_pvp_back_off{true};
++inline std::atomic<bool> g_pvp_back_off{false};                  // off until the step direction follows the opponent
 +inline std::atomic<std::uint16_t> g_pvp_guard_button{1u << 15};  // PadButtons bit of guard: Square
 +inline std::atomic<std::int32_t> g_pvp_forced_port{-1};          // pad port the mod presses for, -1 none
 +inline std::atomic<std::uint16_t> g_pvp_forced_buttons{0};
@@ -2019,7 +2032,7 @@ index 4a4c6cf..4c36147 100644
      std::atomic<bool> initialized_{false};  // set and cleared under imguiMutex(); true once the backends are up
      std::atomic<void*> native_window_{nullptr};
 diff --git a/runtime/src/overlay/overlay_panels.cpp b/runtime/src/overlay/overlay_panels.cpp
-index bf57bd2..236144d 100644
+index bf57bd2..7b4e769 100644
 --- a/runtime/src/overlay/overlay_panels.cpp
 +++ b/runtime/src/overlay/overlay_panels.cpp
 @@ -7,11 +7,17 @@
@@ -2040,7 +2053,7 @@ index bf57bd2..236144d 100644
  #include "render/render_scale.h"
  
  namespace tox2 {
-@@ -382,6 +388,223 @@ void drawUnimplemented(const OverlayState& state, const OverlaySources& sources)
+@@ -382,6 +388,216 @@ void drawUnimplemented(const OverlayState& state, const OverlaySources& sources)
      ImGui::Text("dropped (table full) %llu", asUll(state.unimplemented_dropped));
  }
  
@@ -2185,11 +2198,8 @@ index bf57bd2..236144d 100644
 +        pvp::rowLabel("Damage");
 +        for (const std::uint32_t percent : {50u, 100u, 150u, 200u}) {
 +            if (percent != 50u) ImGui::SameLine();
-+            const bool chosen = pvpDamagePercent() == percent;
-+            if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
 +            const std::string label = std::format("{}%##damage", percent);
-+            if (ImGui::SmallButton(label.c_str())) setPvpDamagePercent(percent);
-+            if (chosen) ImGui::PopStyleColor();
++            if (pvp::choice(theme, label.c_str(), pvpDamagePercent() == percent)) setPvpDamagePercent(percent);
 +        }
 +        pvp::rowLabel("Even Stats");
 +        if (pvp::toggle(theme, "stats", pvpEvenStats())) setPvpEvenStats(!pvpEvenStats());
@@ -2201,11 +2211,9 @@ index bf57bd2..236144d 100644
 +        if (pvp::toggle(theme, "rounds", pvpRounds())) setPvpRounds(!pvpRounds());
 +        for (const std::uint32_t best : {3u, 5u}) {
 +            ImGui::SameLine();
-+            const bool chosen = pvpRoundsToWin() == best / 2u + 1u;
-+            if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
 +            const std::string label = std::format("Best of {}##best", best);
-+            if (ImGui::SmallButton(label.c_str())) setPvpRoundsToWin(best / 2u + 1u);
-+            if (chosen) ImGui::PopStyleColor();
++            if (pvp::choice(theme, label.c_str(), pvpRoundsToWin() == best / 2u + 1u))
++                setPvpRoundsToWin(best / 2u + 1u);
 +        }
 +        pvp::rowLabel("Score");
 +        const std::uint32_t p1 = pvpScore(0);
@@ -2234,10 +2242,8 @@ index bf57bd2..236144d 100644
 +        for (const auto& [name, bit] :
 +             {std::pair{"Square", std::uint16_t{1u << 15}}, std::pair{"L1", std::uint16_t{1u << 10}}}) {
 +            ImGui::SameLine();
-+            const bool chosen = pvpGuardButton() == bit;
-+            if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-+            if (ImGui::SmallButton(std::format("{}##guard", name).c_str())) setPvpGuardButton(bit);
-+            if (chosen) ImGui::PopStyleColor();
++            if (pvp::choice(theme, std::format("{}##guard", name).c_str(), pvpGuardButton() == bit))
++                setPvpGuardButton(bit);
 +        }
 +    }
 +    void drawAdvanced() override {
@@ -2264,7 +2270,7 @@ index bf57bd2..236144d 100644
  }  // namespace
  
  void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
-@@ -403,4 +626,11 @@ void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
+@@ -403,4 +619,11 @@ void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
      ImGui::End();
  }
  
@@ -2319,10 +2325,10 @@ index cf51362..a53616d 100644
      (void)base;
 diff --git a/runtime/src/pvp_menu/pvp_menu.cpp b/runtime/src/pvp_menu/pvp_menu.cpp
 new file mode 100644
-index 0000000..cc50fa7
+index 0000000..6a45155
 --- /dev/null
 +++ b/runtime/src/pvp_menu/pvp_menu.cpp
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,276 @@
 +#include "pvp_menu/pvp_menu.h"
 +
 +#include <algorithm>
@@ -2532,6 +2538,18 @@ index 0000000..cc50fa7
 +    return clicked;
 +}
 +
++bool choice(const Theme& theme, const char* label, bool chosen) {
++    if (chosen) {
++        ImGui::PushStyleColor(ImGuiCol_Button, toImVec4(theme.toggle_on));
++        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, toImVec4(theme.toggle_on));
++        ImGui::PushStyleColor(ImGuiCol_ButtonActive, toImVec4(theme.toggle_on));
++        ImGui::PushStyleColor(ImGuiCol_Text, toImVec4(theme.toggle_on_text));
++    }
++    const bool clicked = ImGui::SmallButton(label);
++    if (chosen) ImGui::PopStyleColor(4);
++    return clicked;
++}
++
 +void drawWindow(Backend& backend, float scale, float x, float y) {
 +    ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_FirstUseEver);
 +    // The game's look, pushed around this window alone so the host's other windows keep their style.
@@ -2589,10 +2607,10 @@ index 0000000..cc50fa7
 +}  // namespace pvp
 diff --git a/runtime/src/pvp_menu/pvp_menu.h b/runtime/src/pvp_menu/pvp_menu.h
 new file mode 100644
-index 0000000..dd422b4
+index 0000000..b9bac70
 --- /dev/null
 +++ b/runtime/src/pvp_menu/pvp_menu.h
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,121 @@
 +// The PvP menu shared between games: the themed window, the fighter pickers, Start/End, the player HP bars and
 +// the rules. It knows nothing about any game; each game supplies a Backend that reads and changes its own
 +// battle state. Depends on Dear ImGui only, so a game's mod can compile it into its own module.
@@ -2706,6 +2724,8 @@ index 0000000..dd422b4
 +void rowLabel(const char* label);
 +// An ON/OFF button in the theme's toggle colors; returns true when clicked. `id` must be unique in the window.
 +bool toggle(const Theme& theme, const char* id, bool on);
++// A small button of a row of options, drawn like an ON toggle when it is the chosen one; returns true when clicked.
++bool choice(const Theme& theme, const char* label, bool chosen);
 +
 +// Draws the menu window in its own style. `scale` is the UI scale (font size / base size); the window opens at
 +// (x, y) the first time.

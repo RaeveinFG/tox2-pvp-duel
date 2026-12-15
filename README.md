@@ -35,7 +35,7 @@ Press **F2** in game to open the PvP menu:
   - **Rounds**: **Best of 3** or **Best of 5**. A knocked-out player gives the other a point. The
     winner then uses a Life Bottle on them and both start the next round at full HP. When the set
     is won, the loser stays down until **Reset**, which starts a new set.
-  - **Back Off**: after a KO the winner backsteps (guard + stick back) before the Life Bottle.
+  - **Back Off**: after a KO the winner backsteps (guard + stick back) before the Life Bottle. Off by default: the step follows the camera, not the opponent, so it often only guards in place.
     The stick follows the camera, so the steps don't always go away from the loser yet.
 - **Advanced**: make any party member hostile, reload the site list, change the party (takes
   effect from the next battle), and a table of every fighter's slot, controller, side and target.

@@ -113,6 +113,10 @@ def main():
     if not os.path.exists(header):
         sys.exit("generated/ppu/ppu_funcs.h not found: run from the repository root after a normal build")
     if "tox2PvpSide" in read(header):
+        # --if-needed (the launcher): an earlier run finished; its site map shows it got to the end.
+        if "--if-needed" in sys.argv[1:] and os.path.exists("pvp-sites.tsv"):
+            print("generated code is already instrumented")
+            return
         sys.exit("generated code is already instrumented; regenerate it before running again")
 
     site = 0
