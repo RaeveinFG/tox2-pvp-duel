@@ -2,6 +2,17 @@
 
 Two-player duels for TOX2-recomp, with a PvP menu, rounds and balance options. Tools only, no game data.
 
+## Download
+
+**[tox2-pvp-launcher.exe](https://github.com/RaeveinFG/tox2-pvp-duel/releases/latest)** builds the game with
+PvP from your own copy of *Tales of Xillia 2* (the decrypted BLJS10188 disc folder and the PS3 4.93
+`PS3UPDAT.PUP`), like the normal tox2-launcher. Double-click it and pick the two files. The game goes to
+`<game-dir>\tox2-pvp\`, next to a normal install, which is left alone. Saves live in
+`%LOCALAPPDATA%\tox2-pvp\hdd`, a copy of your normal saves made on the first run. The launcher builds the
+source on the [`launcher` branch](https://github.com/RaeveinFG/tox2-pvp-duel/tree/launcher).
+
+The patch and steps below are for people who build tox2-recomp themselves.
+
 A two-player duel mode for [tox2-recomp](https://github.com/yuias/TOX2-recomp), the
 unofficial PC recompilation of *Tales of Xillia 2* (BLJS10188). Any party member can fight any
 other, each player on their own controller, in any battle.
