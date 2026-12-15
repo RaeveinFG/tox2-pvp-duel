@@ -207,6 +207,18 @@ bool toggle(const Theme& theme, const char* id, bool on) {
     return clicked;
 }
 
+bool choice(const Theme& theme, const char* label, bool chosen) {
+    if (chosen) {
+        ImGui::PushStyleColor(ImGuiCol_Button, toImVec4(theme.toggle_on));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, toImVec4(theme.toggle_on));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, toImVec4(theme.toggle_on));
+        ImGui::PushStyleColor(ImGuiCol_Text, toImVec4(theme.toggle_on_text));
+    }
+    const bool clicked = ImGui::SmallButton(label);
+    if (chosen) ImGui::PopStyleColor(4);
+    return clicked;
+}
+
 void drawWindow(Backend& backend, float scale, float x, float y) {
     ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_FirstUseEver);
     // The game's look, pushed around this window alone so the host's other windows keep their style.

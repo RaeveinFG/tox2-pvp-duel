@@ -529,11 +529,8 @@ public:
         pvp::rowLabel("Damage");
         for (const std::uint32_t percent : {50u, 100u, 150u, 200u}) {
             if (percent != 50u) ImGui::SameLine();
-            const bool chosen = pvpDamagePercent() == percent;
-            if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
             const std::string label = std::format("{}%##damage", percent);
-            if (ImGui::SmallButton(label.c_str())) setPvpDamagePercent(percent);
-            if (chosen) ImGui::PopStyleColor();
+            if (pvp::choice(theme, label.c_str(), pvpDamagePercent() == percent)) setPvpDamagePercent(percent);
         }
         pvp::rowLabel("Even Stats");
         if (pvp::toggle(theme, "stats", pvpEvenStats())) setPvpEvenStats(!pvpEvenStats());
@@ -545,11 +542,9 @@ public:
         if (pvp::toggle(theme, "rounds", pvpRounds())) setPvpRounds(!pvpRounds());
         for (const std::uint32_t best : {3u, 5u}) {
             ImGui::SameLine();
-            const bool chosen = pvpRoundsToWin() == best / 2u + 1u;
-            if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
             const std::string label = std::format("Best of {}##best", best);
-            if (ImGui::SmallButton(label.c_str())) setPvpRoundsToWin(best / 2u + 1u);
-            if (chosen) ImGui::PopStyleColor();
+            if (pvp::choice(theme, label.c_str(), pvpRoundsToWin() == best / 2u + 1u))
+                setPvpRoundsToWin(best / 2u + 1u);
         }
         pvp::rowLabel("Score");
         const std::uint32_t p1 = pvpScore(0);
@@ -578,10 +573,8 @@ public:
         for (const auto& [name, bit] :
              {std::pair{"Square", std::uint16_t{1u << 15}}, std::pair{"L1", std::uint16_t{1u << 10}}}) {
             ImGui::SameLine();
-            const bool chosen = pvpGuardButton() == bit;
-            if (chosen) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-            if (ImGui::SmallButton(std::format("{}##guard", name).c_str())) setPvpGuardButton(bit);
-            if (chosen) ImGui::PopStyleColor();
+            if (pvp::choice(theme, std::format("{}##guard", name).c_str(), pvpGuardButton() == bit))
+                setPvpGuardButton(bit);
         }
     }
     void drawAdvanced() override {

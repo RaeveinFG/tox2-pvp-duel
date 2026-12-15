@@ -670,7 +670,7 @@ inline std::atomic<bool> g_pvp_even_stats{false};
 inline std::atomic<bool> g_pvp_rounds{false};
 inline std::atomic<bool> g_pvp_round_reset{false};
 inline std::atomic<std::uint32_t> g_pvp_rounds_to_win{2};
-inline std::atomic<bool> g_pvp_back_off{true};
+inline std::atomic<bool> g_pvp_back_off{false};                  // off until the step direction follows the opponent
 inline std::atomic<std::uint16_t> g_pvp_guard_button{1u << 15};  // PadButtons bit of guard: Square
 inline std::atomic<std::int32_t> g_pvp_forced_port{-1};          // pad port the mod presses for, -1 none
 inline std::atomic<std::uint16_t> g_pvp_forced_buttons{0};

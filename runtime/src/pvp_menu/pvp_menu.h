@@ -111,6 +111,8 @@ public:
 void rowLabel(const char* label);
 // An ON/OFF button in the theme's toggle colors; returns true when clicked. `id` must be unique in the window.
 bool toggle(const Theme& theme, const char* id, bool on);
+// A small button of a row of options, drawn like an ON toggle when it is the chosen one; returns true when clicked.
+bool choice(const Theme& theme, const char* label, bool chosen);
 
 // Draws the menu window in its own style. `scale` is the UI scale (font size / base size); the window opens at
 // (x, y) the first time.
