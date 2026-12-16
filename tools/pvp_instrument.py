@@ -10,6 +10,9 @@ What it does:
    tox2PvpSide with a site number, and writes pvp-sites.tsv (site number -> function).
 3. Makes the same-team test in fn_00065ffc (sites 271/272) caller-aware via tox2PvpSideFrom, so
    pvp-pad-sites.txt can list it as "site@caller".
+4. 1v1 AC rules: guarding gives no AC while tox2_pvp_guard_ac_off is set (both add-AC calls in
+   fn_0005d2dc), and critical hits keep adding bonus AC past the game's 3 while
+   tox2_pvp_crit_ac_uncapped is set (the per-type limit in fn_00249bb8, type 1 = critical hit).
 
 The site numbers in pvp-pad-sites.txt depend on the generated code being exactly what ps3tool emits
 for BLJS10188 at the tox2-recomp commit named in the README. The script checks that site 271 lands
@@ -30,6 +33,16 @@ FUNC = re.compile(r"TOX2_PPU_FUNC\(fn_([0-9a-f]+)\) \{")
 CALL = re.compile(r"TOX2_CALL\(fn_([0-9a-f]+)")
 SAME_TEAM_FUNCTION = 0x00065FFC
 SAME_TEAM_SITES = (271, 272)
+# 1v1 AC rules: each line must occur exactly once in the generated code.
+AC_EDITS = [
+    ("    TOX2_CALL(fn_0005d1c4, 0x0005d4a4u);\n",
+     "    if (!tox2_pvp_guard_ac_off) { TOX2_CALL(fn_0005d1c4, 0x0005d4a4u); }\n"),
+    ("    TOX2_CALL(fn_0005d1c4, 0x0005d50cu);\n",
+     "    if (!tox2_pvp_guard_ac_off) { TOX2_CALL(fn_0005d1c4, 0x0005d50cu); }\n"),
+    ("L_00249d50:\n    tox2CmpS(ctx, 0, (int32_t)ctx->gpr[7], 2);\n",
+     "L_00249d50:\n    tox2CmpS(ctx, 0, (int32_t)ctx->gpr[7], "
+     "(tox2_pvp_crit_ac_uncapped && (int32_t)ctx->gpr[30] == 1) ? 0x7fffffff : 2);\n"),
+]
 
 HEADER_HELPER = """
 // PvP trainer (added by tools/pvp_instrument.py): every read of an actor's side marker +0x34 goes
@@ -43,6 +56,9 @@ __declspec(selectany) volatile uint32_t tox2_pvp_pad_actors[4] = {0};
 __declspec(selectany) volatile uint8_t tox2_pvp_site_override[TOX2_PVP_SITES] = {0};
 __declspec(selectany) volatile uint8_t tox2_pvp_site_seen[TOX2_PVP_SITES] = {0};
 __declspec(selectany) void (*volatile tox2_pvp_site_cb)(uint32_t site, uint32_t fn) = 0;
+// 1v1 AC rules, set by the runtime while the AC limit is on.
+__declspec(selectany) volatile uint32_t tox2_pvp_guard_ac_off = 0;
+__declspec(selectany) volatile uint32_t tox2_pvp_crit_ac_uncapped = 0;
 static inline uint64_t tox2PvpSide(uint8_t* base, uint64_t reg, uint32_t site, uint32_t fn) {
     const uint32_t actor = (uint32_t)reg;
     const uint32_t value = tox2Read32(base, actor + 0x34u);
@@ -122,6 +138,7 @@ def main():
     site = 0
     rows = []
     outputs = {}
+    ac_found = {}
     for path in sorted(glob.glob(GENERATED + "/ppu_chunk_*.c")):
         text = read(path)
         starts = list(FUNC.finditer(text))
@@ -156,6 +173,10 @@ def main():
         if "tox2PvpSideFrom" in result:
             includes = [m.end() for m in re.finditer(r"#include[^\n]*\n", result)]
             result = result[:includes[-1]] + CALLER_HELPER + result[includes[-1]:]
+        for old, new in AC_EDITS:
+            if old in result:
+                ac_found[old] = ac_found.get(old, 0) + result.count(old)
+                result = result.replace(old, new)
         if result != text:
             outputs[path] = result
 
@@ -163,6 +184,9 @@ def main():
     if any(by_site.get(number) != SAME_TEAM_FUNCTION for number in SAME_TEAM_SITES):
         sys.exit("site numbers do not match this trainer's pvp-pad-sites.txt (different generated code); "
                  "nothing written")
+
+    if any(ac_found.get(old) != 1 for old, _ in AC_EDITS):
+        sys.exit("the AC rule lines are missing or repeated (different generated code); nothing written")
 
     for path, text in outputs.items():
         write(path, text)
