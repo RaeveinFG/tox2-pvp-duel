@@ -138,6 +138,7 @@ PadPortState pollPort(std::uint32_t port) {
         const PadButtons forced = detail::g_pvp_forced_buttons.load();
         const PadPortState pressed = padStateFromButtons(forced);
         for (std::size_t i = kPadButtonDigital1; i < kPadButtonCount; i++) state.button[i] = pressed.button[i];
+        state.button[kPadButtonAnalogLeftX] = detail::g_pvp_forced_left_x.load();
         state.button[kPadButtonAnalogLeftY] = detail::g_pvp_forced_left_y.load();
     }
     Port& entry = g_pad.ports[port];

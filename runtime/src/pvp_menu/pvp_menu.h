@@ -1,4 +1,4 @@
-// The PvP menu shared between games: the themed window, the fighter pickers, Start/End, the player HP bars and
+// The PvP menu shared between games: the themed window, the fighter pickers, Start/End and
 // the rules. It knows nothing about any game; each game supplies a Backend that reads and changes its own
 // battle state. Depends on Dear ImGui only, so a game's mod can compile it into its own module.
 #pragma once
@@ -89,6 +89,10 @@ public:
     virtual void refillHp() = 0;
     // Upper end of the HP slider and the bar's full mark without a limit.
     virtual std::uint32_t maxHp() const { return 9999; }
+    // The Rules section draws the HP limit row. A game that shows it somewhere else (an in-battle HUD) returns false.
+    virtual bool hpLimitInMenu() const { return true; }
+    // The menu draws the 1v1 Match row. A game that starts the match elsewhere (a key, a HUD) returns false.
+    virtual bool matchInMenu() const { return true; }
 
     virtual bool freezeEnemies() const = 0;
     virtual void setFreezeEnemies(bool freeze) = 0;

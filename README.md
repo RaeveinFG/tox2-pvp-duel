@@ -1,7 +1,7 @@
 # Tales of Xillia 2 / recompiled
 
 > **PvP edition.** This branch of [tox2-pvp-duel](https://github.com/RaeveinFG/tox2-pvp-duel) is
-> TOX2-recomp with a two-player duel mode (press **F2** in game) and a launcher that builds it:
+> TOX2-recomp with a two-player duel mode (press **F3** in a battle, **F2** for the menu) and a launcher that builds it:
 > download `tox2-pvp-launcher.exe` from the
 > [Releases](https://github.com/RaeveinFG/tox2-pvp-duel/releases). It works like the normal launcher
 > below, but places the game in `<game-dir>/tox2-pvp/` and keeps its saves in

@@ -42,4 +42,71 @@ std::optional<std::vector<std::uint32_t>> readPartyList();
 // Writes `character` (0-9) at `position` in both copies; false when the list is not there.
 bool writePartyMember(std::uint32_t position, std::uint32_t character);
 
+// Character records: one block of kCharacterRecordBytes per character id 1-9, kCharacterRecordStride apart from
+// kCharacterRecordFirst (Jude). Each holds the character's level, HP/TP, stats and equipment (weapon at +0xf0); a
+// battle fighter's +0x4c points at its record. Found by comparing the records battles log, on the user's saves.
+inline constexpr std::uint32_t kCharacterRecordFirst = 0x33750160u;
+inline constexpr std::uint32_t kCharacterRecordStride = 0x6fe0u;
+inline constexpr std::uint32_t kCharacterRecordBytes = 0x6fe0u;
+// Writes the nine records to `path`; false when a record is missing or does not carry its id at +0x08.
+bool saveCharacterRecords(const std::string& path);
+// Writes the records from `path` into the loaded save's memory (not to disk); false when the file or the
+// records do not check out.
+bool loadCharacterRecords(const std::string& path);
+// PvP characters: on, the loaded save's records are kept in memory and the records from `path` loaded; off, the
+// kept records are put back. They are put back only if the records still hold what was loaded (level and weapon
+// of each), since another save loaded in between has its own. False when switching on failed.
+bool setPvpCharacters(bool on, const std::string& path);
+bool pvpCharactersOn();
+
+// The item table: 2 bytes per item id (count, then a byte not understood yet) from kItemTable, found by using
+// Apple Gels between snapshots (ids 1 Apple Gel, 2 Orange Gel, 7 Life Bottle). It moves a little between runs and
+// is found near kItemTable by its header (begin and end pointers, then 0x3970); past about id 0xc00 the block holds
+// other data.
+inline constexpr std::uint32_t kItemTable = 0x33829160u;
+inline constexpr std::uint32_t kItemIds = 0xc00u;
+// The count of `id`, or nothing when the table is not there.
+std::optional<std::uint32_t> itemCount(std::uint32_t id);
+// Sets the count of `id`; the first change keeps a copy of the table and blocks saving until restoreItems().
+bool setItemCount(std::uint32_t id, std::uint32_t count);
+// Item id blocks found so far: 0x0xx consumables, 0x1xx weapons (0x148 First Love), 0x2xx armor (0x20c Leather
+// Coat), 0x100-0x3ff all gear, 0x4xx fashion, 0x5xx valuables, 0x7xx materials; empty ids show nowhere in the menus.
+bool restoreItems();
+// The All Gear switch: nine of every weapon, headgear, armor and accessory (ids 0x100-0x3ff) for custom builds. It
+// does not block saving. removeAllGear() empties every gear id holding exactly nine, so it also clears the gear from
+// a save made with it; pieces already equipped stay on.
+int giveAllGear();
+int removeAllGear();
+bool allGearGiven();
+// Round revives use the game's Life Bottle command, which needs a bottle in the bag. lendLifeBottle() puts one there
+// when the bag has none; returnLifeBottle() takes it back if the revive did not use it.
+bool lendLifeBottle();
+void returnLifeBottle();
+bool itemsChanged();
+// Research toward fair PvP levels: the status screen's NEXT value is worked out by the game from the level field,
+// so setting the field shows the EXP total of any level; giving that much EXP then lets the game's own level-up
+// set the stats after the next battle. Either change blocks saving until a save is loaded.
+struct CharacterProgress {
+    std::uint32_t level = 0;
+    std::uint32_t exp = 0;
+};
+std::optional<CharacterProgress> characterProgress(std::uint32_t character);
+bool setCharacterLevelField(std::uint32_t character, std::uint32_t level);
+// Only raises EXP: the game adds growth for each level crossed and never removes it.
+bool setCharacterExp(std::uint32_t character, std::uint32_t exp);
+// Total EXP at which `character` reaches `level`; known for the PvP levels 30, 50 and 100.
+std::optional<std::uint32_t> pvpLevelExp(std::uint32_t character, std::uint32_t level);
+// Raises the EXP of every character on the party list below `level` to that level's start, so the game's own level-up
+// gives them the real stats after the next battle. Characters at or above it are left alone. Returns how many were
+// raised.
+int levelCharactersTo(std::uint32_t level);
+// The AC limit changes the max AC in the players' records during 1v1: saving is blocked while it does, and a save
+// loaded meanwhile means the old values are not put back (takeMaxAcForgotten() reports that once).
+void setMaxAcChanged(bool changed);
+bool takeMaxAcForgotten();
+// True while memory holds characters or items the loaded save does not have, so the game must not save.
+bool savingBlocked();
+// Called when the game loads a save: memory holds that save's own characters and items again.
+void saveLoaded();
+
 }  // namespace tox2

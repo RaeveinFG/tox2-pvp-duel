@@ -3,6 +3,8 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -217,6 +219,76 @@ bool writePartyMember(std::uint32_t position, std::uint32_t character) {
     logInfo("PARTY: position {} set to character {}", position + 1, character);
     return true;
 }
+namespace {
+
+constexpr std::uint32_t kCharacterCount = 9;
+constexpr std::array<char, 4> kRecordsMagic = {'X', '2', 'C', 'R'};
+// Bytes copied on load: everything before the record's trailing container.
+constexpr std::uint32_t kCharacterRecordCopyBytes = 0x6fa0u;
+
+std::uint32_t characterRecord(std::uint32_t character) {
+    return kCharacterRecordFirst + (character - 1u) * kCharacterRecordStride;
+}
+
+// A record is used only when it is committed and carries its own id at +0x08.
+bool characterRecordValid(std::uint32_t character) {
+    const GuestMemory& memory = process().memory;
+    const std::uint32_t record = characterRecord(character);
+    return memory.isCommitted(record, kCharacterRecordBytes) &&
+           readGuestId(memory.base() + record + 0x08u) == character;
+}
+
+}  // namespace
+
+bool saveCharacterRecords(const std::string& path) {
+    for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+        if (!characterRecordValid(c)) {
+            logInfo("CHARACTERS: record {} not found, nothing saved", c);
+            return false;
+        }
+    }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(kRecordsMagic.data(), kRecordsMagic.size());
+    for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+        const std::uint8_t* p = process().memory.base() + characterRecord(c);
+        out.write(reinterpret_cast<const char*>(p), kCharacterRecordBytes);
+        logInfo("CHARACTERS: saved {} level {} weapon 0x{:x}", c, readGuestId(p + 0x0cu), readGuestId(p + 0xf0u));
+    }
+    if (!out) {
+        logInfo("CHARACTERS: writing {} failed", path);
+        return false;
+    }
+    logInfo("CHARACTERS: saved 9 records to {}", path);
+    return true;
+}
+
+bool loadCharacterRecords(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::array<char, 4> magic{};
+    std::vector<std::uint8_t> bytes(std::size_t{kCharacterCount} * kCharacterRecordBytes);
+    in.read(magic.data(), magic.size());
+    in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    if (!in || magic != kRecordsMagic) {
+        logInfo("CHARACTERS: {} missing or not a record file", path);
+        return false;
+    }
+    for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+        const std::uint8_t* stored = bytes.data() + std::size_t{c - 1u} * kCharacterRecordBytes;
+        if (readGuestId(stored + 0x08u) != c || !characterRecordValid(c)) {
+            logInfo("CHARACTERS: record {} does not check out, nothing loaded", c);
+            return false;
+        }
+    }
+    for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+        const std::uint8_t* stored = bytes.data() + std::size_t{c - 1u} * kCharacterRecordBytes;
+        // The record ends in a container (+0x6fac: type word, count, then begin/end pointers into the game's heap)
+        // whose pointers belong to the save that is loaded; copying another save's pointers crashed the game.
+        std::memcpy(process().memory.base() + characterRecord(c), stored, kCharacterRecordCopyBytes);
+        logInfo("CHARACTERS: loaded {} level {} weapon 0x{:x}", c, readGuestId(stored + 0x0cu),
+                readGuestId(stored + 0xf0u));
+    }
+    return true;
+}
 
 bool requestGuestSnapshot() {
     bool expected = false;
@@ -225,4 +297,350 @@ bool requestGuestSnapshot() {
     return true;
 }
 
+namespace {
+
+std::atomic<bool> g_pvp_characters{false};
+// Set when switching off could not put the save's own records back: memory still holds the loaded ones, so saving
+// stays blocked until the game loads a save (pvp80 saved level-200 characters into slot 1 this way).
+std::atomic<bool> g_records_unrestored{false};
+std::vector<std::uint8_t> g_kept_records;    // the save's own records while PvP characters are on
+std::vector<std::uint8_t> g_loaded_records;  // what was loaded, to see whether the save changed since
+
+std::vector<std::uint8_t> copyRecords() {
+    std::vector<std::uint8_t> out(std::size_t{kCharacterCount} * kCharacterRecordCopyBytes);
+    for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+        std::memcpy(out.data() + std::size_t{c - 1u} * kCharacterRecordCopyBytes,
+                    process().memory.base() + characterRecord(c), kCharacterRecordCopyBytes);
+    }
+    return out;
+}
+
+}  // namespace
+
+bool pvpCharactersOn() { return g_pvp_characters.load(); }
+
+bool setPvpCharacters(bool on, const std::string& path) {
+    if (on == g_pvp_characters.load()) return true;
+    if (on) {
+        for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+            if (!characterRecordValid(c)) {
+                logInfo("CHARACTERS: record {} not found, PvP characters stay off", c);
+                return false;
+            }
+        }
+        std::vector<std::uint8_t> kept = copyRecords();
+        if (!loadCharacterRecords(path)) return false;
+        g_kept_records = std::move(kept);
+        g_loaded_records = copyRecords();
+        g_pvp_characters.store(true);
+        logInfo("CHARACTERS: PvP characters on");
+        return true;
+    }
+    g_pvp_characters.store(false);
+    bool same = true;
+    for (std::uint32_t c = 1; c <= kCharacterCount && same; c++) {
+        const std::uint8_t* now = process().memory.base() + characterRecord(c);
+        const std::uint8_t* loaded = g_loaded_records.data() + std::size_t{c - 1u} * kCharacterRecordCopyBytes;
+        same = characterRecordValid(c) && readGuestId(now + 0x0cu) == readGuestId(loaded + 0x0cu) &&
+               readGuestId(now + 0xf0u) == readGuestId(loaded + 0xf0u);
+    }
+    if (!same) {
+        logInfo("CHARACTERS: records changed since loading (another save?), the kept ones are not put back; saving stays blocked until a save is loaded");
+        g_records_unrestored.store(true);
+    } else {
+        for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+            std::memcpy(process().memory.base() + characterRecord(c),
+                        g_kept_records.data() + std::size_t{c - 1u} * kCharacterRecordCopyBytes,
+                        kCharacterRecordCopyBytes);
+        }
+        logInfo("CHARACTERS: PvP characters off, the save's own characters put back");
+    }
+    g_kept_records.clear();
+    g_loaded_records.clear();
+    return true;
+}
+namespace {
+
+std::vector<std::uint8_t> g_kept_items;  // the table before the first change, empty when unchanged
+// Set by any item change and cleared only by loading a save: putting the table back does not take off gear a
+// character equipped from the given items (pvp87: Atropos stayed on Ludger after the undo).
+bool g_items_touched = false;
+
+std::uint32_t g_item_table = 0;  // where the table was last found
+std::chrono::steady_clock::time_point g_item_search_at{};
+
+// The table's header: begin and end pointers around the table, then the size word 0x3970.
+bool itemTableAt(std::uint32_t table) {
+    const GuestMemory& memory = process().memory;
+    if (table < 0x10u || !memory.isCommitted(table - 0x10u, kItemIds * 2u + 0x10u)) return false;
+    const std::uint8_t* p = memory.base() + table;
+    const std::uint32_t begin = readGuestId(p - 0x10u);
+    const std::uint32_t end = readGuestId(p - 0x0cu);
+    return readGuestId(p - 0x08u) == 0x3970u && begin < table && table < end;
+}
+
+// The table moves between runs (0x33829160 in one, 0x33829190 in the next), so it is searched for near there,
+// at most once a second while it is not found.
+std::uint32_t itemTable() {
+    if (g_item_table != 0 && itemTableAt(g_item_table)) return g_item_table;
+    g_item_table = 0;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < g_item_search_at) return 0;
+    g_item_search_at = now + std::chrono::seconds(1);
+    for (std::uint32_t table = kItemTable - 0x10000u; table < kItemTable + 0x10000u; table += 0x10u) {
+        if (itemTableAt(table)) {
+            g_item_table = table;
+            logInfo("ITEMS: table at 0x{:x}", table);
+            break;
+        }
+    }
+    return g_item_table;
+}
+
+}  // namespace
+
+std::optional<std::uint32_t> itemCount(std::uint32_t id) {
+    const std::uint32_t table = itemTable();
+    if (id >= kItemIds || table == 0) return std::nullopt;
+    return process().memory.base()[table + id * 2u];
+}
+
+bool setItemCount(std::uint32_t id, std::uint32_t count) {
+    const std::uint32_t at = itemTable();
+    if (id >= kItemIds || count > 99u || at == 0) return false;
+    std::uint8_t* table = process().memory.base() + at;
+    if (g_kept_items.empty()) g_kept_items.assign(table, table + kItemIds * 2u);
+    g_items_touched = true;
+    table[id * 2u] = static_cast<std::uint8_t>(count);
+    logInfo("ITEMS: id 0x{:x} count {}", id, count);
+    return true;
+}
+
+namespace {
+
+constexpr std::uint32_t kLifeBottle = 0x7u;
+std::atomic<bool> g_bottle_lent{false};
+
+}  // namespace
+
+bool lendLifeBottle() {
+    const std::uint32_t at = itemTable();
+    if (at == 0) {
+        logInfo("ITEMS: no item table, no Life Bottle lent");
+        return false;
+    }
+    std::uint8_t& count = process().memory.base()[at + kLifeBottle * 2u];
+    if (count != 0) return true;
+    // Not marked as an item change: the revive uses the bottle up, and returnLifeBottle() takes back an unused one,
+    // so the bag ends as it was.
+    count = 1;
+    g_bottle_lent.store(true);
+    logInfo("ITEMS: Life Bottle lent for a round revive");
+    return true;
+}
+
+void returnLifeBottle() {
+    if (!g_bottle_lent.exchange(false)) return;
+    const std::uint32_t at = itemTable();
+    if (at == 0) return;
+    std::uint8_t& count = process().memory.base()[at + kLifeBottle * 2u];
+    if (count == 1) {
+        count = 0;
+        logInfo("ITEMS: lent Life Bottle not used, taken back");
+    }
+}
+
+namespace {
+
+constexpr std::uint32_t kGearFirst = 0x100u;
+constexpr std::uint32_t kGearLast = 0x3ffu;
+// Nine of each piece: one per character.
+constexpr std::uint8_t kGearCount = 9u;
+std::atomic<bool> g_all_gear{false};
+
+}  // namespace
+
+int giveAllGear() {
+    const std::uint32_t at = itemTable();
+    if (at == 0) return 0;
+    std::uint8_t* table = process().memory.base() + at;
+    int given = 0;
+    for (std::uint32_t id = kGearFirst; id <= kGearLast; ++id) {
+        if (table[id * 2u] != 0) continue;
+        table[id * 2u] = kGearCount;
+        ++given;
+    }
+    g_all_gear.store(true);
+    logInfo("ITEMS: all gear given, {} ids changed", given);
+    return given;
+}
+
+int removeAllGear() {
+    const std::uint32_t at = itemTable();
+    if (at == 0) return 0;
+    std::uint8_t* table = process().memory.base() + at;
+    int removed = 0;
+    for (std::uint32_t id = kGearFirst; id <= kGearLast; ++id) {
+        if (table[id * 2u] != kGearCount) continue;
+        table[id * 2u] = 0;
+        ++removed;
+    }
+    g_all_gear.store(false);
+    logInfo("ITEMS: all gear removed, {} ids changed", removed);
+    return removed;
+}
+
+bool allGearGiven() { return g_all_gear.load(); }
+
+bool restoreItems() {
+    if (g_kept_items.empty()) return true;
+    const std::uint32_t at = itemTable();
+    if (at == 0) return false;
+    std::memcpy(process().memory.base() + at, g_kept_items.data(), g_kept_items.size());
+    g_kept_items.clear();
+    logInfo("ITEMS: table put back");
+    return true;
+}
+
+bool itemsChanged() { return !g_kept_items.empty(); }
+
+namespace {
+
+// Set by a level or EXP change and cleared only by loading a save, like g_items_touched.
+bool g_records_touched = false;
+
+std::uint8_t* recordPointer(std::uint32_t character) {
+    if (character < 1u || character > 9u) return nullptr;
+    const std::uint32_t at = kCharacterRecordFirst + (character - 1u) * kCharacterRecordStride;
+    GuestMemory& memory = process().memory;
+    if (!memory.isCommitted(at, 0x30u)) return nullptr;
+    std::uint8_t* record = memory.base() + at;
+    return readGuestId(record + 0x08u) == character ? record : nullptr;
+}
+
+void writeGuestWord(std::uint8_t* p, std::uint32_t value) {
+    p[0] = static_cast<std::uint8_t>(value >> 24);
+    p[1] = static_cast<std::uint8_t>(value >> 16);
+    p[2] = static_cast<std::uint8_t>(value >> 8);
+    p[3] = static_cast<std::uint8_t>(value);
+}
+
+}  // namespace
+
+std::optional<CharacterProgress> characterProgress(std::uint32_t character) {
+    const std::uint8_t* record = recordPointer(character);
+    if (record == nullptr) return std::nullopt;
+    return CharacterProgress{readGuestId(record + 0x0cu), readGuestId(record + 0x20u)};
+}
+
+bool setCharacterLevelField(std::uint32_t character, std::uint32_t level) {
+    std::uint8_t* record = recordPointer(character);
+    if (record == nullptr || level < 1u || level > 200u) return false;
+    writeGuestWord(record + 0x0cu, level);
+    g_records_touched = true;
+    logInfo("CHARACTERS: {} level field set to {}", character, level);
+    return true;
+}
+
+bool setCharacterExp(std::uint32_t character, std::uint32_t exp) {
+    std::uint8_t* record = recordPointer(character);
+    if (record == nullptr) return false;
+    // The game adds each level's growth when the EXP crosses it and never takes growth away, so lowering EXP and
+    // crossing the same levels again would add their growth twice.
+    const std::uint32_t current = readGuestId(record + 0x20u);
+    if (exp <= current) {
+        logInfo("CHARACTERS: {} total EXP {} not lowered to {}", character, current, exp);
+        return false;
+    }
+    writeGuestWord(record + 0x20u, exp);
+    g_records_touched = true;
+    logInfo("CHARACTERS: {} total EXP set to {}", character, exp);
+    return true;
+}
+
+namespace {
+
+// Every character's EXP curve is Ludger's plus `per_level` for each level plus `offset`, read from each one's status
+// screen. Indexed by character id; 0 is unused.
+struct ExpCurve {
+    std::uint32_t per_level;
+    std::uint32_t offset;
+};
+constexpr std::array<ExpCurve, 10> kExpCurves = {{
+        {0u, 0u},
+        {10u, 80u},   // 1 Jude
+        {12u, 226u},  // 2 Milla
+        {15u, 170u},  // 3 Alvin
+        {5u, 290u},   // 4 Elize
+        {30u, 290u},  // 5 Rowen
+        {18u, 114u},  // 6 Leia
+        {8u, 34u},    // 7 Gaius
+        {24u, 402u},  // 8 Muzet
+        {0u, 0u},     // 9 Ludger
+}};
+
+// Total EXP at which Ludger reaches each PvP level.
+std::optional<std::uint32_t> ludgerLevelStart(std::uint32_t level) {
+    switch (level) {
+        case 30u: return 27831u;
+        case 50u: return 178902u;
+        case 100u: return 3938361u;
+        default: return std::nullopt;
+    }
+}
+
+}  // namespace
+
+std::optional<std::uint32_t> pvpLevelExp(std::uint32_t character, std::uint32_t level) {
+    if (character < 1u || character > 9u) return std::nullopt;
+    const std::optional<std::uint32_t> ludger = ludgerLevelStart(level);
+    if (!ludger) return std::nullopt;
+    const ExpCurve& curve = kExpCurves[character];
+    return *ludger + curve.per_level * level + curve.offset;
+}
+
+int levelCharactersTo(std::uint32_t level) {
+    // Only characters on the party list: giving EXP to one who has not joined yet crashed the game at the end of
+    // the next battle (pvp90), while the same jump for party members levels them normally (pvp91).
+    const std::optional<std::vector<std::uint32_t>> party = readPartyList();
+    if (!party) return 0;
+    int raised = 0;
+    for (const std::uint32_t character : *party) {
+        if (character == 0u) continue;
+        const std::optional<CharacterProgress> progress = characterProgress(character);
+        const std::optional<std::uint32_t> target = pvpLevelExp(character, level);
+        if (!progress || !target) continue;
+        if (progress->level >= level || progress->exp >= *target) continue;
+        if (setCharacterExp(character, *target)) ++raised;
+    }
+    logInfo("CHARACTERS: EXP raised to level {} for {} characters; they level up after the next battle", level, raised);
+    return raised;
+}
+
+namespace {
+
+std::atomic<bool> g_max_ac_changed{false};
+std::atomic<bool> g_max_ac_forgotten{false};
+
+}  // namespace
+
+void setMaxAcChanged(bool changed) { g_max_ac_changed.store(changed); }
+
+bool takeMaxAcForgotten() { return g_max_ac_forgotten.exchange(false); }
+
+bool savingBlocked() {
+    return g_pvp_characters.load() || g_records_unrestored.load() || g_items_touched || g_records_touched ||
+           g_max_ac_changed.load();
+}
+
+void saveLoaded() {
+    if (g_pvp_characters.load()) return;  // a load while on is caught by the level and weapon check when switching off
+    g_records_unrestored.store(false);
+    g_kept_items.clear();
+    g_items_touched = false;
+    g_records_touched = false;
+    g_all_gear.store(false);  // the loaded bag is the save's own
+    g_max_ac_changed.store(false);
+    g_max_ac_forgotten.store(true);
+}
 }  // namespace tox2

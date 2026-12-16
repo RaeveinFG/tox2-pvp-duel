@@ -667,13 +667,14 @@ inline std::atomic<bool> g_pvp_hp_refill{false};
 inline std::atomic<std::uint32_t> g_pvp_damage_percent{100};
 inline std::atomic<bool> g_pvp_infinite_tp{false};
 inline std::atomic<bool> g_pvp_even_stats{false};
+inline std::atomic<bool> g_pvp_ac_limit{true};  // on by default; it only acts during 1v1
 inline std::atomic<bool> g_pvp_rounds{false};
 inline std::atomic<bool> g_pvp_round_reset{false};
 inline std::atomic<std::uint32_t> g_pvp_rounds_to_win{2};
-inline std::atomic<bool> g_pvp_back_off{false};                  // off until the step direction follows the opponent
-inline std::atomic<std::uint16_t> g_pvp_guard_button{1u << 15};  // PadButtons bit of guard: Square
-inline std::atomic<std::int32_t> g_pvp_forced_port{-1};          // pad port the mod presses for, -1 none
+inline std::atomic<bool> g_pvp_back_off{false};
+inline std::atomic<std::int32_t> g_pvp_forced_port{-1};  // pad port the mod presses for, -1 none
 inline std::atomic<std::uint16_t> g_pvp_forced_buttons{0};
+inline std::atomic<std::uint8_t> g_pvp_forced_left_x{0x80};
 inline std::atomic<std::uint8_t> g_pvp_forced_left_y{0x80};
 inline std::atomic<std::uint32_t> g_pvp_score[2] = {0, 0};
 inline std::atomic<std::uint32_t> g_pvp_player1_slot{0};
@@ -688,7 +689,15 @@ inline void setPvpHostile(std::uint32_t slot, bool hostile) {
     }
 }
 inline bool pvpFreeze() { return detail::g_pvp_freeze.load(); }
-inline void setPvpFreeze(bool freeze) { detail::g_pvp_freeze.store(freeze); }
+// Unfreezing lets the battle end, and the game crashes at the results while a party member is on the enemy side
+// (pvp80, pvp81), so unfreezing also puts every member back on the party side.
+inline void setPvpFreeze(bool freeze) {
+    if (!freeze) {
+        detail::g_pvp_hostile_mask.store(0);
+        detail::g_pvp_sideline.store(false);
+    }
+    detail::g_pvp_freeze.store(freeze);
+}
 // F3: slot 1 (the second party member). F4: enemy freeze. Each returns the new state.
 // F3: toggles the member controller 2 plays (party member 2 unless the menu picked another).
 inline bool togglePvpJude() {
@@ -761,15 +770,16 @@ inline void setPvpRoundsToWin(std::uint32_t points) { detail::g_pvp_rounds_to_wi
 // Starts the next set: on the next battle frame every knocked-out party member is revived and both players
 // refilled.
 inline void requestPvpRoundReset() { detail::g_pvp_round_reset.store(true); }
-// Back off: after a round's KO the winner backsteps (guard + stick back) three times before the Life Bottle.
+// Back off: after a round's KO the winner free-runs (L2 + left stick) away from the loser before the Life Bottle.
 inline bool pvpBackOff() { return detail::g_pvp_back_off.load(); }
 inline void setPvpBackOff(bool on) { detail::g_pvp_back_off.store(on); }
-// PadButtons bit of the game's guard button, which the back-off presses.
-inline std::uint16_t pvpGuardButton() { return detail::g_pvp_guard_button.load(); }
-inline void setPvpGuardButton(std::uint16_t bit) { detail::g_pvp_guard_button.store(bit); }
 // Even stats: player 2's stats are set to player 1's while on.
 inline bool pvpEvenStats() { return detail::g_pvp_even_stats.load(); }
 inline void setPvpEvenStats(bool on) { detail::g_pvp_even_stats.store(on); }
+// AC limit: in 1v1 both players' max AC is kPvpMaxAc, guarding earns no AC and critical hits stack past the game's 3.
+inline constexpr std::uint32_t kPvpMaxAc = 5;
+inline bool pvpAcLimit() { return detail::g_pvp_ac_limit.load(); }
+inline void setPvpAcLimit(bool on) { detail::g_pvp_ac_limit.store(on); }
 // Rereads pvp-pad-sites.txt on the next battle frame.
 inline void requestPvpSiteReload() { detail::g_pvp_reload_sites.store(true); }
 

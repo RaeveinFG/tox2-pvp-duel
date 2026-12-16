@@ -18,8 +18,10 @@ struct ImGuiContext;
 
 namespace tox2 {
 
-inline constexpr std::uint32_t kOverlayToggleScanCode = 0x3B;  // F1; not in the keyboard pad map
+inline constexpr std::uint32_t kOverlayToggleScanCode = 0x3B;    // F1; not in the keyboard pad map
 inline constexpr std::uint32_t kPvpWindowToggleScanCode = 0x3C;  // F2: the PvP window, apart from the F1 one
+inline constexpr std::uint32_t kPvpMatchToggleScanCode = 0x3D;   // F3: starts or ends the 1v1 match, opens the HUD
+inline constexpr std::uint32_t kPvpHudToggleScanCode = 0x3F;     // F5: the PvP HUD (FPS, who is hostile)
 
 class DebugOverlay final : public PresentOverlay {
 public:
@@ -45,6 +47,8 @@ public:
     void setPvpVisible(bool visible);
     // Either window is up, so the overlay draws and takes input.
     bool anyVisible() const { return visible() || pvpVisible(); }
+    // The F5 PvP HUD. It only shows text, so it draws without taking input and the battle keeps the controls.
+    bool hudVisible() const { return hud_visible_.load(std::memory_order_relaxed); }
     // Initialisation failed; the overlay stays off for the rest of the run.
     bool failed() const { return failed_.load(std::memory_order_relaxed); }
     // The overlay's context; null before the first record() and again after fail() or shutdown(). Renderer's
@@ -52,7 +56,7 @@ public:
     ImGuiContext* imguiContext() const { return imgui_; }
 
     PresentOverlayRequests onFlip(const PresentFrameInfo& info) override;
-    bool wantsDraw() const override { return anyVisible() && !failed(); }
+    bool wantsDraw() const override { return (anyVisible() || hudVisible()) && !failed(); }
     void record(VkCommandBuffer cmd, const Presenter::Target& target) override;
 
 private:
@@ -70,6 +74,10 @@ private:
 
     std::atomic<bool> visible_{false};
     std::atomic<bool> pvp_visible_{false};
+    std::atomic<bool> hud_visible_{false};
+    std::atomic<bool> match_toggle_{false};
+    bool hud_focus_ = false;  // focus last given to ImGui from record(); renderer thread only  // F3 pressed; the
+                              // renderer's thread toggles the 1v1
     std::atomic<bool> failed_{false};
     std::atomic<bool> initialized_{false};  // set and cleared under imguiMutex(); true once the backends are up
     std::atomic<void*> native_window_{nullptr};

@@ -69,6 +69,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/guest_dump.h"
 #include "core/guest_memory.h"
 #include "core/log.h"
 #include "core/param_sfo.h"
@@ -1315,6 +1316,13 @@ void runOp(Tox2PpuContext* ctx, std::uint8_t* base, Op op, std::uint32_t version
         ctx->gpr[3] = kErrorParam;
         return;
     }
+    // PvP characters or probed items are loaded over the save's own: saving now would write them into the save.
+    const bool writes_save = op == Op::AutoSave || op == Op::ListSave || op == Op::FixedSave;
+    if (writes_save && savingBlocked()) {
+        logInfo("tox2: savedata: {} refused while PvP characters or test items are loaded", opName(op));
+        ctx->gpr[3] = kErrorAccess;
+        return;
+    }
     if (g_busy) {
         ctx->gpr[3] = kErrorBusy;
         return;
@@ -1345,6 +1353,8 @@ void runOp(Tox2PpuContext* ctx, std::uint8_t* base, Op op, std::uint32_t version
             savedataOp(state, op, err_dialog, dir_name, set_list, set_buf, func_select, func_stat, func_file, userdata);
     g_busy = false;
     logInfo("tox2: savedata: {} returns {:#x}", opName(op), code);
+    // A game loaded from disk replaces the characters and items in memory, so saving is safe again.
+    if (code == 0 && (op == Op::ListLoad || op == Op::FixedLoad || op == Op::AutoLoad)) saveLoaded();
     ctx->gpr[3] = code;
 }
 

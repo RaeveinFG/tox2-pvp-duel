@@ -44,28 +44,6 @@ void fighterCombo(Backend& backend, const std::vector<Fighter>& fighters, int pl
     ImGui::EndCombo();
 }
 
-// One player's line: tag, name, HP bar, and a KO note. The bar is full at the HP limit, or at maxHp without one.
-void playerLine(Backend& backend, const std::vector<Fighter>& fighters, int player) {
-    const ImVec4 color = toImVec4(backend.theme().players[player]);
-    const std::uint32_t slot = backend.playerSlot(player);
-    ImGui::TextColored(color, "P%d", player + 1);
-    ImGui::SameLine();
-    ImGui::TextUnformatted(fighterName(fighters, slot).c_str());
-    const Fighter* fighter = findFighter(fighters, slot);
-    if (fighter == nullptr || !fighter->hp_known) return;
-    const std::uint32_t full = backend.hpLimit() != 0 ? backend.hpLimit() : backend.maxHp();
-    const float fraction = std::min(1.0f, static_cast<float>(fighter->hp) / static_cast<float>(full));
-    char text[32];
-    std::snprintf(text, sizeof(text), "%u HP", fighter->hp);
-    ImGui::PushStyleColor(ImGuiCol_PlotHistogram, color);
-    ImGui::ProgressBar(fraction, ImVec2(ImGui::GetFontSize() * 16.0f, 0.0f), text);
-    ImGui::PopStyleColor();
-    if (fighter->hp == 0) {
-        ImGui::SameLine();
-        ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "KO - pick another fighter");
-    }
-}
-
 // Text centred on the current line, optionally with a halo: the text drawn a few times around its place in a
 // faint copy of its color first.
 void centredText(const char* text, const ImVec4& color, bool glow) {
@@ -89,7 +67,6 @@ void drawContents(Backend& backend) {
     const Theme theme = backend.theme();
     const bool in_battle = backend.inBattle();
     const bool running = backend.matchRunning();
-    const std::vector<Fighter> fighters = in_battle ? backend.fighters() : std::vector<Fighter>{};
 
     // Background gradient, under everything drawn after it.
     {
@@ -121,52 +98,51 @@ void drawContents(Backend& backend) {
 
     // Match.
     const bool match_supported = backend.matchSupported();
-    ImGui::BeginDisabled(!match_supported || (!in_battle && !running));
-    rowLabel("1v1 Match");
-    if (toggle(theme, "match", running)) {
-        if (running) {
-            backend.endMatch();
-        } else {
-            backend.startMatch();
+    if (backend.matchInMenu()) {
+        ImGui::BeginDisabled(!match_supported || (!in_battle && !running));
+        rowLabel("1v1 Match");
+        if (toggle(theme, "match", running)) {
+            if (running) {
+                backend.endMatch();
+            } else {
+                backend.startMatch();
+            }
         }
-    }
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (!match_supported) {
-        ImGui::TextDisabled("%s", backend.matchUnsupportedReason());
-    } else if (!in_battle) {
-        ImGui::TextDisabled("start a battle first");
-    } else if (running) {
-        ImGui::TextColored(toImVec4(theme.accent), "Fighting");
-    } else {
-        ImGui::TextDisabled("ready");
-    }
-    if (in_battle) {
-        ImGui::Spacing();
-        playerLine(backend, fighters, 0);
-        playerLine(backend, fighters, 1);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (!match_supported) {
+            ImGui::TextDisabled("%s", backend.matchUnsupportedReason());
+        } else if (!in_battle) {
+            ImGui::TextDisabled("start a battle first");
+        } else if (running) {
+            ImGui::TextColored(toImVec4(theme.accent), "Fighting");
+        } else {
+            ImGui::TextDisabled("ready");
+        }
     }
 
     // Rules.
     ImGui::SeparatorText("Rules");
-    int hp_limit = static_cast<int>(backend.hpLimit());
-    rowLabel("HP Limit");
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
-    if (ImGui::SliderInt("##hp", &hp_limit, 0, static_cast<int>(backend.maxHp()), hp_limit == 0 ? "off" : "%d",
-                         ImGuiSliderFlags_AlwaysClamp)) {
-        backend.setHpLimit(static_cast<std::uint32_t>(hp_limit));
+    if (backend.hpLimitInMenu()) {
+        int hp_limit = static_cast<int>(backend.hpLimit());
+        rowLabel("HP Limit");
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
+        if (ImGui::SliderInt("##hp", &hp_limit, 0, static_cast<int>(backend.maxHp()), hp_limit == 0 ? "off" : "%d",
+                             ImGuiSliderFlags_AlwaysClamp)) {
+            backend.setHpLimit(static_cast<std::uint32_t>(hp_limit));
+        }
+        ImGui::SetCursorPosX(ImGui::GetFontSize() * 10.0f + ImGui::GetStyle().WindowPadding.x);
+        for (const std::uint32_t preset : {0u, 1000u, 3000u, 5000u}) {
+            char label[16];
+            std::snprintf(label, sizeof(label), preset == 0 ? "Off##hp" : "%u##hp", preset);
+            if (preset != 0) ImGui::SameLine();
+            if (ImGui::SmallButton(label)) backend.setHpLimit(preset);
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(backend.hpLimit() == 0);
+        if (ImGui::SmallButton("Refill")) backend.refillHp();
+        ImGui::EndDisabled();
     }
-    ImGui::SetCursorPosX(ImGui::GetFontSize() * 10.0f + ImGui::GetStyle().WindowPadding.x);
-    for (const std::uint32_t preset : {0u, 1000u, 3000u, 5000u}) {
-        char label[16];
-        std::snprintf(label, sizeof(label), preset == 0 ? "Off##hp" : "%u##hp", preset);
-        if (preset != 0) ImGui::SameLine();
-        if (ImGui::SmallButton(label)) backend.setHpLimit(preset);
-    }
-    ImGui::SameLine();
-    ImGui::BeginDisabled(backend.hpLimit() == 0);
-    if (ImGui::SmallButton("Refill")) backend.refillHp();
-    ImGui::EndDisabled();
     ImGui::BeginDisabled(!match_supported);
     rowLabel("Freeze Enemies");
     if (toggle(theme, "freeze", backend.freezeEnemies())) backend.setFreezeEnemies(!backend.freezeEnemies());

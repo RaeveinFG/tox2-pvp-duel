@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cctype>
 #include <cfloat>
 #include <cstddef>
 #include <cstdio>
+#include <filesystem>
 #include <string>
+#include <system_error>
 #include <format>
 #include <iterator>
 #include <utility>
@@ -468,7 +471,37 @@ void drawPartyList() {
         ImGui::EndCombo();
     }
     ImGui::Checkbox("Allow the same character twice (experimental mirror match)", &allow_twice);
+    // Writes all nine characters (level, stats, equipment) of the loaded save to the file PvP Characters loads.
+    static std::string records_status;
+    if (ImGui::Button("Save characters for PvP")) {
+        records_status =
+                saveCharacterRecords("pvp-characters.bin") ? "saved to pvp-characters.bin" : "not saved, see log";
+    }
+    ImGui::SameLine();
+    ImGui::TextUnformatted(records_status.c_str());
+    // Brings every party member to the same PvP level through the game's own level-up, so the stats are the real ones.
+    static int levelled_to = 0;
+    static int levelled_count = 0;
+    ImGui::TextUnformatted("Level party to");
+    for (const int level : {30, 50, 100}) {
+        ImGui::SameLine();
+        if (ImGui::Button(std::format("{}##pvplevel", level).c_str())) {
+            levelled_to = level;
+            levelled_count = levelCharactersTo(static_cast<std::uint32_t>(level));
+        }
+    }
+    if (levelled_to != 0) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%d raised to %d: win one battle", levelled_count, levelled_to);
+    }
+    if (savingBlocked()) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("saving blocked until you load a save");
+    }
 }
+
+// Set when a 1v1 starts, so the overlay opens the HUD with it.
+std::atomic<bool> g_hud_wanted{false};
 
 // The shared PvP menu's view of this game: the actor watch's snapshot and the PvP switches in core/threads.h.
 class Tox2PvpBackend final : public pvp::Backend {
@@ -504,7 +537,12 @@ public:
         requestPvpHpRefill();
         resetPvpScore();
         setPvpRounds(true);
+        setPvpRoundsToWin(2);  // every match starts as best of 3; Bo5 is picked in the HUD after
         requestPvpRoundReset();
+        // Both players fight with the characters from pvp-characters.bin. They stay on after the match: switching them
+        // off during a battle broke the fighter's sounds and crashed the game when the battle ended.
+        if (!pvpCharactersOn()) setPvpCharacters(true, "pvp-characters.bin");
+        g_hud_wanted.store(true);
     }
     void endMatch() override {
         for (std::uint32_t slot = 0; slot < kPvpPartySlots; slot++) setPvpHostile(slot, false);
@@ -521,66 +559,57 @@ public:
     std::uint32_t hpLimit() const override { return pvpHpLimit(); }
     void setHpLimit(std::uint32_t limit) override { setPvpHpLimit(limit); }
     void refillHp() override { requestPvpHpRefill(); }
+    bool hpLimitInMenu() const override { return false; }  // set in the PvP HUD (F3/F5)
+    bool matchInMenu() const override { return false; }    // started with F3 or from the PvP HUD
     bool freezeEnemies() const override { return pvpFreeze(); }
     void setFreezeEnemies(bool freeze) override { setPvpFreeze(freeze); }
     bool sideline() const override { return pvpSideline(); }
     void setSideline(bool sideline) override { setPvpSideline(sideline); }
     void drawRules(const pvp::Theme& theme) override {
-        pvp::rowLabel("Damage");
-        for (const std::uint32_t percent : {50u, 100u, 150u, 200u}) {
-            if (percent != 50u) ImGui::SameLine();
-            const std::string label = std::format("{}%##damage", percent);
-            if (pvp::choice(theme, label.c_str(), pvpDamagePercent() == percent)) setPvpDamagePercent(percent);
+        // Everyone fights with the characters from pvp-characters.bin; the save's own come back when switched off.
+        static bool characters_failed = false;
+        pvp::rowLabel("PvP Characters");
+        // Off is refused during a battle (see startMatch).
+        const bool off_refused = pvpCharactersOn() && inBattle();
+        ImGui::BeginDisabled(off_refused);
+        const bool clicked = pvp::toggle(theme, "characters", pvpCharactersOn());
+        ImGui::EndDisabled();
+        if (clicked && !off_refused) {
+            characters_failed = !setPvpCharacters(!pvpCharactersOn(), "pvp-characters.bin");
         }
-        pvp::rowLabel("Even Stats");
-        if (pvp::toggle(theme, "stats", pvpEvenStats())) setPvpEvenStats(!pvpEvenStats());
         ImGui::SameLine();
-        ImGui::TextDisabled("P2 gets P1's stats");
-        pvp::rowLabel("Infinite TP");
-        if (pvp::toggle(theme, "tp", pvpInfiniteTp())) setPvpInfiniteTp(!pvpInfiniteTp());
-        pvp::rowLabel("Rounds");
-        if (pvp::toggle(theme, "rounds", pvpRounds())) setPvpRounds(!pvpRounds());
-        for (const std::uint32_t best : {3u, 5u}) {
-            ImGui::SameLine();
-            const std::string label = std::format("Best of {}##best", best);
-            if (pvp::choice(theme, label.c_str(), pvpRoundsToWin() == best / 2u + 1u))
-                setPvpRoundsToWin(best / 2u + 1u);
+        // No build ships with the mod: the file exists only once a player saves their own characters.
+        std::error_code exists_error;
+        const bool has_build = std::filesystem::exists("pvp-characters.bin", exists_error);
+        if (!has_build && !pvpCharactersOn()) {
+            characters_failed = false;
+            ImGui::TextDisabled("no build yet: Save characters for PvP first");
+        } else if (characters_failed) {
+            ImGui::TextDisabled("not loaded, see log");
+        } else if (pvpCharactersOn()) {
+            ImGui::TextDisabled(off_refused ? "saving blocked, off after the battle"
+                                            : "saving blocked, off before quitting");
+        } else if (savingBlocked()) {
+            ImGui::TextDisabled("saving blocked until you load a save");
+        } else {
+            ImGui::TextDisabled("load on the field, before a battle");
         }
-        pvp::rowLabel("Score");
-        const std::uint32_t p1 = pvpScore(0);
-        const std::uint32_t p2 = pvpScore(1);
-        const std::uint32_t to_win = pvpRoundsToWin();
-        ImGui::TextColored(ImVec4(theme.players[0].r, theme.players[0].g, theme.players[0].b, 1.0f), "P1 %u", p1);
-        ImGui::SameLine();
-        ImGui::TextUnformatted("-");
-        ImGui::SameLine();
-        ImGui::TextColored(ImVec4(theme.players[1].r, theme.players[1].g, theme.players[1].b, 1.0f), "%u P2", p2);
-        ImGui::SameLine();
-        if (p1 >= to_win || p2 >= to_win) {
-            ImGui::TextColored(ImVec4(theme.accent.r, theme.accent.g, theme.accent.b, 1.0f), "P%d wins!",
-                               p1 >= to_win ? 1 : 2);
-            ImGui::SameLine();
+        // Every weapon, headgear, armor and accessory (item ids 0x100-0x3ff), so players can make their own builds.
+        // Saving stays allowed. On a save that already holds the gear the switch shows off: switching it on and off
+        // again removes the gear.
+        pvp::rowLabel("All Gear");
+        if (pvp::toggle(theme, "allgear", allGearGiven())) {
+            if (allGearGiven()) {
+                removeAllGear();
+            } else {
+                giveAllGear();
+            }
         }
-        // Reset starts the next set: the score goes to 0, knocked-out members are revived and both players refilled.
-        if (ImGui::SmallButton("Reset##score")) {
-            resetPvpScore();
-            requestPvpRoundReset();
-        }
-        pvp::rowLabel("Back Off");
-        if (pvp::toggle(theme, "backoff", pvpBackOff())) setPvpBackOff(!pvpBackOff());
         ImGui::SameLine();
-        ImGui::TextUnformatted("guard:");
-        for (const auto& [name, bit] :
-             {std::pair{"Square", std::uint16_t{1u << 15}}, std::pair{"L1", std::uint16_t{1u << 10}}}) {
-            ImGui::SameLine();
-            if (pvp::choice(theme, std::format("{}##guard", name).c_str(), pvpGuardButton() == bit))
-                setPvpGuardButton(bit);
-        }
+        ImGui::TextDisabled(allGearGiven() ? "off removes it, also from a save" : "for custom builds");
     }
     void drawAdvanced() override {
         const std::vector<PvpActorInfo> actors = pvpSnapshot();
-        bool hide = pvpHideEnemies();
-        if (ImGui::Checkbox("Hide enemies (F5, experimental: only freezes so far)", &hide)) setPvpHideEnemies(hide);
         for (std::uint32_t slot = 0; slot < kPvpPartySlots; slot++) {
             std::string name = std::format("Member {}", slot + 1);
             for (const PvpActorInfo& info : actors) {
@@ -598,7 +627,25 @@ public:
     }
 };
 
+Tox2PvpBackend& pvpBackend() {
+    static Tox2PvpBackend backend;
+    return backend;
+}
+
 }  // namespace
+
+void togglePvpMatch() {
+    Tox2PvpBackend& backend = pvpBackend();
+    if (backend.matchRunning()) {
+        backend.endMatch();
+        logInfo("PVP: F3, 1v1 match off");
+    } else if (backend.inBattle()) {
+        backend.startMatch();
+        logInfo("PVP: F3, 1v1 match on");
+    }
+}
+
+bool takePvpHudWanted() { return g_hud_wanted.exchange(false); }
 
 void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
     // The font is sized for the monitor DPI when the overlay starts, so its size doubles as the scale.
@@ -620,10 +667,236 @@ void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
 }
 
 void drawPvpWindow() {
-    static Tox2PvpBackend backend;
+    Tox2PvpBackend& backend = pvpBackend();
     const float scale = ImGui::GetFontSize() / kBaseFontSize;
     // Opens to the right of where the F1 window opens, so both can be up at once.
     pvp::drawWindow(backend, scale, (kWindowOffset + kMaxWindowWidth + kWindowOffset) * scale, kWindowOffset * scale);
+}
+
+namespace {
+
+ImVec4 rgb(int hex, float alpha = 1.0f) {
+    return ImVec4(static_cast<float>((hex >> 16) & 0xff) / 255.0f, static_cast<float>((hex >> 8) & 0xff) / 255.0f,
+                  static_cast<float>(hex & 0xff) / 255.0f, alpha);
+}
+
+// Raven's status panel mockup (tox2-versus-hud-mockup.html): violet gradient, gold frame, gold labels.
+// The HUD's text size against the overlay font: it is read from across the room during a fight.
+constexpr float kHudScale = 1.5f;
+constexpr int kHudTop = 0x251244;
+constexpr int kHudBottom = 0x130826;
+constexpr int kHudBorder = 0xf0b429;
+constexpr int kHudGold = 0xffd94d;
+constexpr int kHudPink = 0xe75480;
+constexpr int kHudMuted = 0xd4c8ee;  // lighter than the mockup's, for game backgrounds
+constexpr int kHudParty = 0x7fb2ff;
+constexpr int kHudHostile = 0xff7fa5;
+constexpr int kHudKo = 0xff5d5d;
+constexpr int kHudPipOff = 0x5a4a85;
+
+// Moves the next item so it ends at the right edge of the window's content.
+void alignRight(float width) { ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - width); }
+
+// A thin gold line across the window, as the mockup's section borders.
+void hudRule() {
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float right = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x;
+    ImGui::GetWindowDrawList()->AddLine(at, ImVec2(right, at.y), ImGui::GetColorU32(rgb(kHudBorder, 0.45f)));
+    ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y));
+}
+
+// Small outlined tag ("PARTY", "HOSTILE").
+void hudBadge(const char* text, const ImVec4& color) {
+    ImGui::SetWindowFontScale(0.75f * kHudScale);
+    const ImVec2 size = ImGui::CalcTextSize(text);
+    const ImVec2 pad(ImGui::GetFontSize() * 0.35f, 0.0f);
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float lift = (ImGui::GetTextLineHeight() / 0.75f - size.y) * 0.5f;  // centred on the full-size line
+    const ImVec2 from(at.x, at.y + lift);
+    const ImVec2 to(at.x + size.x + pad.x * 2.0f, at.y + lift + size.y);
+    ImGui::GetWindowDrawList()->AddRect(from, to, ImGui::GetColorU32(color), 3.0f);
+    ImGui::GetWindowDrawList()->AddText(ImVec2(from.x + pad.x, from.y), ImGui::GetColorU32(color), text);
+    ImGui::SetWindowFontScale(1.0f * kHudScale);
+    ImGui::Dummy(ImVec2(to.x - from.x, ImGui::GetTextLineHeight()));
+}
+
+// Round pips, `won` of `count` filled.
+void hudPips(std::uint32_t won, std::uint32_t count, const ImVec4& on) {
+    const float r = ImGui::GetFontSize() * 0.22f;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float y = at.y + ImGui::GetTextLineHeight() * 0.5f;
+    for (std::uint32_t i = 0; i < count; i++) {
+        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(at.x + r + static_cast<float>(i) * r * 2.6f, y), r,
+                                                    ImGui::GetColorU32(i < won ? on : rgb(kHudPipOff)));
+    }
+    ImGui::Dummy(ImVec2(r * 2.6f * static_cast<float>(count), ImGui::GetTextLineHeight()));
+}
+
+}  // namespace
+
+void drawPvpHud(const OverlayState& state) {
+    const float scale = ImGui::GetFontSize() / kBaseFontSize;
+    const float width = ImGui::GetFontSize() * kHudScale * 24.0f;
+    ImGui::SetNextWindowPos(ImVec2(kWindowOffset * scale, kWindowOffset * scale), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, FLT_MAX));
+    ImGui::SetNextWindowBgAlpha(0.0f);  // the gradient below is the background
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 2.0f * scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * scale, 12.0f * scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f * scale, 6.0f * scale));
+    ImGui::PushStyleColor(ImGuiCol_Border, rgb(kHudBorder));
+    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                                        ImGuiWindowFlags_NoSavedSettings;
+    if (ImGui::Begin("PvP HUD", nullptr, kFlags)) {
+        // Vertical gradient with rounded ends: solid rounded caps, the gradient between them.
+        {
+            ImDrawList* draw = ImGui::GetWindowDrawList();
+            const ImVec2 from = ImGui::GetWindowPos();
+            const ImVec2 to(from.x + ImGui::GetWindowSize().x, from.y + ImGui::GetWindowSize().y);
+            const float r = 10.0f * scale;
+            const ImU32 top = ImGui::GetColorU32(rgb(kHudTop, 0.92f));
+            const ImU32 bottom = ImGui::GetColorU32(rgb(kHudBottom, 0.92f));
+            draw->AddRectFilled(from, ImVec2(to.x, from.y + r), top, r, ImDrawFlags_RoundCornersTop);
+            draw->AddRectFilledMultiColor(ImVec2(from.x, from.y + r), ImVec2(to.x, to.y - r), top, top, bottom, bottom);
+            draw->AddRectFilled(ImVec2(from.x, to.y - r), to, bottom, r, ImDrawFlags_RoundCornersBottom);
+        }
+        ImGui::SetWindowFontScale(kHudScale);
+        Tox2PvpBackend& backend = pvpBackend();
+        const bool in_battle = backend.inBattle();
+        const bool running = backend.matchRunning();
+
+        // Title line: XILLIA 2 - VERSUS - on the left, match state and FPS on the right.
+        ImGui::TextColored(rgb(kHudGold), "XILLIA 2");
+        ImGui::SameLine();
+        ImGui::SetWindowFontScale(0.8f * kHudScale);
+        ImGui::TextColored(rgb(kHudPink), "- VERSUS -");
+        const std::string status = std::format("{}  |  FPS {:.1f}",
+                                               running     ? "1v1 - FIGHTING"
+                                               : in_battle ? "1v1 - READY (F3)"
+                                                           : "NO BATTLE",
+                                               state.frames.flipsPerSecond(FrameStatsHistory::Clock::now()));
+        alignRight(ImGui::CalcTextSize(status.c_str()).x);
+        ImGui::TextColored(rgb(kHudMuted), "%s", status.c_str());
+        ImGui::SetWindowFontScale(1.0f * kHudScale);
+        hudRule();
+
+        // The two players: name, side, and HP or KO on the right.
+        const std::vector<PvpActorInfo> actors = pvpSnapshot();
+        for (int player = 0; player < 2 && in_battle; player++) {
+            const std::uint32_t slot = backend.playerSlot(player);
+            const auto found = std::find_if(actors.begin(), actors.end(), [slot](const PvpActorInfo& info) {
+                return !info.enemy && info.slot == slot;
+            });
+            if (found == actors.end()) continue;
+            std::string name =
+                    found->character != 0 ? pvpCharacterName(found->character) : std::format("Member {}", slot + 1);
+            std::transform(name.begin(), name.end(), name.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+            const bool hostile = pvpHostile(slot);
+            ImGui::TextColored(rgb(kHudGold), "P%d", player + 1);
+            ImGui::SameLine();
+            ImGui::TextUnformatted(name.c_str());
+            ImGui::SameLine();
+            hudBadge(hostile ? "HOSTILE" : "PARTY", rgb(hostile ? kHudHostile : kHudParty));
+            const std::string hp = found->hp == 0 ? std::string("KO") : std::format("{} HP", found->hp);
+            alignRight(ImGui::CalcTextSize(hp.c_str()).x);
+            ImGui::TextColored(found->hp == 0 ? rgb(kHudKo) : rgb(hostile ? kHudHostile : kHudParty), "%s", hp.c_str());
+        }
+
+        // Rounds: best of N on the left, pips and score on the right.
+        if (pvpRounds()) {
+            hudRule();
+            const std::uint32_t to_win = pvpRoundsToWin();
+            ImGui::SetWindowFontScale(0.85f * kHudScale);
+            ImGui::TextColored(rgb(kHudMuted), "ROUNDS");
+            const pvp::Theme round_theme = backend.theme();
+            for (const std::uint32_t best : {3u, 5u}) {
+                ImGui::SameLine();
+                const std::string label = std::format("Bo{}##hudbest", best);
+                if (pvp::choice(round_theme, label.c_str(), to_win == best / 2u + 1u))
+                    setPvpRoundsToWin(best / 2u + 1u);
+            }
+            // Reset starts the next set: the score goes to 0, knocked-out members are revived and both refilled.
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Reset##hudscore")) {
+                resetPvpScore();
+                requestPvpRoundReset();
+            }
+            const std::string score = pvpScore(0) >= to_win   ? std::string("P1 WINS")
+                                      : pvpScore(1) >= to_win ? std::string("P2 WINS")
+                                                              : std::format("{} - {}", pvpScore(0), pvpScore(1));
+            const float pips = ImGui::GetFontSize() * 0.22f * 2.6f * static_cast<float>(to_win);
+            const ImGuiStyle& style = ImGui::GetStyle();
+            const float right = ImGui::CalcTextSize("P1").x + pips + ImGui::CalcTextSize(score.c_str()).x + pips +
+                                ImGui::CalcTextSize("P2").x + style.ItemSpacing.x * 4.0f;
+            alignRight(right);
+            ImGui::TextUnformatted("P1");
+            ImGui::SameLine();
+            hudPips(pvpScore(0), to_win, rgb(kHudGold));
+            ImGui::SameLine();
+            ImGui::TextColored(rgb(kHudGold), "%s", score.c_str());
+            ImGui::SameLine();
+            hudPips(pvpScore(1), to_win, rgb(kHudGold));
+            ImGui::SameLine();
+            ImGui::TextUnformatted("P2");
+            ImGui::SetWindowFontScale(1.0f * kHudScale);
+        }
+
+        // The match settings live here and not in the F2 window; small buttons, so the panel stays a HUD.
+        hudRule();
+        const pvp::Theme theme = backend.theme();
+        ImGui::SetWindowFontScale(0.85f * kHudScale);
+        ImGui::TextColored(rgb(kHudMuted), "EVEN STATS");
+        ImGui::SameLine();
+        if (pvp::choice(theme, pvpEvenStats() ? "On##hudstats" : "Off##hudstats", pvpEvenStats())) {
+            setPvpEvenStats(!pvpEvenStats());
+        }
+        ImGui::TextColored(rgb(kHudMuted), "HP");
+        for (const std::uint32_t preset : {0u, 1000u, 3000u, 5000u}) {
+            char label[16];
+            std::snprintf(label, sizeof(label), preset == 0 ? "Off##hudhp" : "%u##hudhp",
+                          static_cast<unsigned>(preset));
+            ImGui::SameLine();
+            if (pvp::choice(theme, label, pvpHpLimit() == preset)) backend.setHpLimit(preset);
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(pvpHpLimit() == 0);
+        if (ImGui::SmallButton("Refill##hud")) backend.refillHp();
+        ImGui::EndDisabled();
+        ImGui::TextColored(rgb(kHudMuted), "DAMAGE");
+        for (const std::uint32_t percent : {50u, 100u, 150u, 200u}) {
+            ImGui::SameLine();
+            const std::string label = std::format("{}%##huddamage", percent);
+            if (pvp::choice(theme, label.c_str(), pvpDamagePercent() == percent)) setPvpDamagePercent(percent);
+        }
+        ImGui::TextColored(rgb(kHudMuted), "TP");
+        ImGui::SameLine();
+        if (pvp::choice(theme, pvpInfiniteTp() ? "Infinite##hudtp" : "Normal##hudtp", pvpInfiniteTp())) {
+            setPvpInfiniteTp(!pvpInfiniteTp());
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(rgb(kHudMuted), "  BACK OFF");
+        ImGui::SameLine();
+        if (pvp::choice(theme, pvpBackOff() ? "On##hudbackoff" : "Off##hudbackoff", pvpBackOff())) {
+            setPvpBackOff(!pvpBackOff());
+        }
+        ImGui::TextColored(rgb(kHudMuted), "AC");
+        ImGui::SameLine();
+        if (pvp::choice(theme, "Balance##hudac", pvpAcLimit())) setPvpAcLimit(true);
+        ImGui::SameLine();
+        if (pvp::choice(theme, "Chaos##hudac", !pvpAcLimit())) setPvpAcLimit(false);
+        ImGui::SameLine();
+        if (pvpAcLimit()) {
+            ImGui::TextColored(rgb(kHudMuted), "max %u, crits and dodges add", static_cast<unsigned>(kPvpMaxAc));
+        } else {
+            ImGui::TextColored(rgb(kHudMuted), "weapon AC, guard AC");
+        }
+        ImGui::SetWindowFontScale(1.0f * kHudScale);
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(4);
 }
 
 }  // namespace tox2

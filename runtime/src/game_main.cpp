@@ -344,16 +344,10 @@ std::unique_ptr<tox2::RsxExecutor> createVulkanExecutor(const tox2::GameOptions&
             // guest-memory snapshot trigger sits next to the pad feed instead of inside it and
             // works in every pad mode.
             if (key.down && !key.repeat && key.scan_code == 0x43) tox2::requestGuestSnapshot();
-            // PvP sandbox: F3 (0x3d) toggles party member 2 onto the enemy side, F4 (0x3e) toggles
-            // freezing the enemies, F5 (0x3f) hides them; the actor watch applies these on the next frame.
-            if (key.down && !key.repeat && key.scan_code == 0x3d) {
-                tox2::logInfo("PVP: F3 pressed, controller 2 member hostile {}", tox2::togglePvpJude() ? "on" : "off");
-            }
+            // PvP sandbox: F4 (0x3e) toggles freezing the enemies; the actor watch applies it on the next frame.
+            // F3 (the 1v1 match) and F5 (the PvP HUD) belong to the overlay.
             if (key.down && !key.repeat && key.scan_code == 0x3e) {
                 tox2::logInfo("PVP: F4 pressed, enemy freeze {}", tox2::togglePvpFreeze() ? "on" : "off");
-            }
-            if (key.down && !key.repeat && key.scan_code == 0x3f) {
-                tox2::logInfo("PVP: F5 pressed, hide enemies {}", tox2::togglePvpHideEnemies() ? "on" : "off");
             }
             if (!use_keyboard) return;
             keyboard->keyEvent(key.scan_code, key.down, key.repeat, tox2::KeyboardPadState::Clock::now());

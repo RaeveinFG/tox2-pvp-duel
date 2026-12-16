@@ -81,8 +81,21 @@ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
         route.withhold_key = true;
         return route;
     }
+    if (key && key->scan_code == kPvpMatchToggleScanCode) {
+        if (key->down && !key->repeat) {
+            match_toggle_.store(true, std::memory_order_relaxed);
+            hud_visible_.store(true, std::memory_order_relaxed);
+        }
+        route.withhold_key = true;
+        return route;
+    }
+    if (key && key->scan_code == kPvpHudToggleScanCode) {
+        if (key->down && !key->repeat) hud_visible_.store(!hudVisible(), std::memory_order_relaxed);
+        route.withhold_key = true;
+        return route;
+    }
 
-    if (!anyVisible() || !initialized_.load(std::memory_order_acquire) ||
+    if (!(anyVisible() || hudVisible()) || !initialized_.load(std::memory_order_acquire) ||
         native_window_.load(std::memory_order_acquire) == nullptr) {
         return route;
     }
@@ -94,7 +107,8 @@ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
     ImGuiContextScope scope(imgui_);
     overlay_platform::forwardMessage(message, route);
     // Key-ups always reach the pad, so a key that went down before the overlay took the focus is released.
-    if (overlay_platform::isKeyDown(message)) route.withhold_key = ImGui::GetIO().WantCaptureKeyboard;
+    // With only the HUD up the keyboard stays with the game: the HUD has buttons, no text fields.
+    if (overlay_platform::isKeyDown(message)) route.withhold_key = anyVisible() && ImGui::GetIO().WantCaptureKeyboard;
     return route;
 }
 
@@ -271,10 +285,22 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
                                         kMaxDeltaTime);
     last_frame_time_ = now;
 
+    // The match state is changed here, on the renderer's thread, where the PvP window changes it too.
+    if (match_toggle_.exchange(false, std::memory_order_relaxed)) togglePvpMatch();
+    if (takePvpHudWanted()) hud_visible_.store(true, std::memory_order_relaxed);
+
+    // The HUD takes mouse input too, so ImGui has to count as focused while only the HUD is up.
+    const bool focused = anyVisible() || hudVisible();
+    if (focused != hud_focus_) {
+        hud_focus_ = focused;
+        io.AddFocusEvent(focused);
+    }
+
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
     if (visible()) drawOverlayWindow(state_, sources_);
     if (pvpVisible()) drawPvpWindow();
+    if (hudVisible()) drawPvpHud(state_);
     ImGui::Render();
 
     VkRenderingAttachmentInfo color{};
