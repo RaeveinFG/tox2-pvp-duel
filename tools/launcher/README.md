@@ -56,8 +56,14 @@ memory (`--jobs` overrides it). Wall time depends on the number of CPU cores and
 Double-click `tox2-launcher.exe`. It opens a folder dialog for the disc folder, then a file dialog for
 `PS3UPDAT.PUP`. Selecting the `PS3_GAME` folder itself also works. After the checks it prints the
 download plan and asks for the licences with `y`. The build then runs without further questions, so you
-can leave the computer after the first minutes. The window stays open at the end until you press
-Enter.
+can leave the computer after the first minutes.
+
+At the end the PvP launcher puts a **Tales of Xillia 2 PvP** shortcut on your desktop (replaced on every
+run) and asks whether to start the game now. The window stays open until you press Enter.
+
+The PvP launcher remembers the disc folder and the PUP of the last run in
+`%LOCALAPPDATA%\tox2-pvp\launcher-inputs.json`. A later release shows them and asks
+`Use the same files again?`; answer `n` to pick others. `--game-dir` and `--pup` always win over them.
 
 From a terminal, pass the paths and skip the dialogs:
 
@@ -205,7 +211,8 @@ next to it on the release page; compare it with the file you downloaded before y
 
 ## Removing
 
-Delete `<game-dir>/tox2/` for the game, `%LOCALAPPDATA%\tox2-launcher\` for a kept work directory, and
+Delete `<game-dir>/tox2/` for the game (for the PvP build: `<game-dir>/tox2-pvp/`, the desktop shortcut
+and `%LOCALAPPDATA%\tox2-pvp\launcher-inputs.json`), `%LOCALAPPDATA%\tox2-launcher\` for a kept work directory, and
 `%LOCALAPPDATA%\tox2\` for the save data (this deletes your saves). The GameInput runtime is a Windows
 component and stays installed; remove it in the Windows settings if you do not want it.
 

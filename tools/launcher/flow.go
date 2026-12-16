@@ -54,6 +54,10 @@ type steps struct {
 	defaultJobs func() (int, error)
 	runBuild    func(ctx context.Context, cmds []build.Command, env []string, s *workdir.State, log io.Writer, p ui.Progress) error
 	place       func(src, gameDir, hddDir string, crtDLLs []string, p ui.Progress) ([]string, error)
+
+	// After the build, Windows only; nil skips them (tests, other systems).
+	shortcut  func(exe string) (string, error) // makes the desktop shortcut and returns its path
+	startGame func(exe string) error           // starts the game without waiting for it
 }
 
 func newSteps() *steps {
@@ -112,6 +116,7 @@ type flow struct {
 	logPath  string       // empty until the log file is open
 	warnings []string
 	reboot   bool
+	shortcut string // the desktop shortcut, empty until it is made
 }
 
 // errConsentDeclined ends the run before any download.
@@ -223,16 +228,23 @@ func (f *flow) execute(ctx context.Context) error {
 	}
 
 	// The player's inputs, checked before anything is downloaded.
-	gameDir, pup, err := s.resolvePaths(f.o.gameDir, f.o.pup, s.interactive(), f.o.noDialogs)
+	hddDir, err := s.hddDir()
 	if err != nil {
 		return err
 	}
-	hddDir, err := s.hddDir()
+	gameIn, pupIn, err := f.offerLastInputs(ctx, hddDir)
+	if err != nil {
+		return err
+	}
+	gameDir, pup, err := s.resolvePaths(gameIn, pupIn, s.interactive(), f.o.noDialogs)
 	if err != nil {
 		return err
 	}
 	if problems := s.check(gameDir, pup, hddDir, f.target, p); len(problems) > 0 {
 		return &inputsRefusedError{problems}
+	}
+	if err := saveLastInputs(hddDir, lastInputs{GameDir: gameDir, Pup: pup}); err != nil {
+		f.warn("The chosen files could not be remembered for the next update (%v).", err)
 	}
 
 	// The work directory.
@@ -381,8 +393,61 @@ func (f *flow) execute(ctx context.Context) error {
 	} else if err := d.Remove(); err != nil {
 		f.warn("The work directory %s could not be deleted (%v). It can be deleted by hand.", d.Root, err)
 	}
+	exe := filepath.Join(gameDir, "tox2-pvp", "bin", "tox2_game.exe")
+	if s.shortcut != nil {
+		if lnk, err := s.shortcut(exe); err != nil {
+			f.warn("The desktop shortcut could not be made (%v). Start the game from %s.", err, exe)
+		} else {
+			f.shortcut = lnk
+		}
+	}
 	f.summary(gameDir, hddDir)
+	f.offerStart(ctx, exe)
 	return nil
+}
+
+// offerLastInputs returns the inputs to use: the ones given as arguments, else the ones of the last
+// run when the player keeps them, else empty (the dialogs open). Without a console to ask on, the
+// remembered ones are used as they are.
+func (f *flow) offerLastInputs(ctx context.Context, hddDir string) (string, string, error) {
+	if f.o.gameDir != "" || f.o.pup != "" {
+		return f.o.gameDir, f.o.pup, nil
+	}
+	last, ok := loadLastInputs(hddDir)
+	if !ok {
+		return "", "", nil
+	}
+	f.say("Files from the last run:")
+	f.say("  disc folder:  %s", last.GameDir)
+	f.say("  PS3UPDAT.PUP: %s", last.Pup)
+	if !f.s.interactive() {
+		return last.GameDir, last.Pup, nil
+	}
+	same, err := f.ask(ctx, "Use the same files again?")
+	if err != nil {
+		return "", "", err
+	}
+	if !same {
+		return "", "", nil
+	}
+	return last.GameDir, last.Pup, nil
+}
+
+// offerStart asks whether to start the game now. It only asks on a console; a failed start is shown
+// and does not change the outcome of the run.
+func (f *flow) offerStart(ctx context.Context, exe string) {
+	if f.s.startGame == nil || !f.s.interactive() {
+		return
+	}
+	start, err := f.ask(ctx, "Start the game now?")
+	if err != nil || !start {
+		return
+	}
+	if err := f.s.startGame(exe); err != nil {
+		f.say("The game could not be started (%v). Start it from %s.", err, exe)
+		return
+	}
+	f.say("The game is starting. This window can be closed.")
 }
 
 // consent prints what the run will download and use, and asks once for the
@@ -513,6 +578,9 @@ func (f *flow) gameInput(msi string) {
 func (f *flow) summary(gameDir, hddDir string) {
 	f.say("")
 	f.say("Done. Start the game with %s", filepath.Join(gameDir, "tox2-pvp", "bin", "tox2_game.exe"))
+	if f.shortcut != "" {
+		f.say("Desktop shortcut: %s", f.shortcut)
+	}
 	f.say("Save data: %s", hddDir)
 	if f.reboot {
 		f.say("Restarting Windows is recommended to finish the GameInput runtime install.")
