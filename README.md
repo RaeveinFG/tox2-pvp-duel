@@ -27,7 +27,10 @@ in the launcher's README.
 ## What you need
 
 - Your own Japanese copy of Tales of Xillia 2 (BLJS10188), decrypted, as a disc folder or `.iso` — the base.
-- The PS3 4.93 firmware file `PS3UPDAT.PUP`.
+- The official PS3 system software update file (`PS3UPDAT.PUP`), downloaded from Sony's official PlayStation
+  support page: https://www.playstation.com/en-us/support/hardware/ps3/system-software/ (use the PS3 system
+  software download on that page; version 4.93 is the one this build is verified with). The firmware is
+  Sony's software, so it is not included here — the launcher checks the file before building.
 - Optional: your own American copy (BLUS31397) — the English donor. Without it the text stays Japanese.
 - Optional: your own decrypted DLC files, for English DLC (needs the American copy).
 - Decrypted DLC files and the English results are game data: please don't share them.
