@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"io/fs"
 	"testing"
 	"unicode/utf16"
@@ -248,5 +249,17 @@ func TestOpenGivesAFileAndItsSize(t *testing.T) {
 	}
 	if _, _, err := img.Open("PS3_GAME/MISSING.BIN"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("missing file: %v", err)
+	}
+}
+
+func TestOpenAtReadsAcrossExtents(t *testing.T) {
+	data := []byte("0123456789")
+	r := &extentReader{bytes.NewReader(data), []extent{{offset: 6, size: 4}, {offset: 0, size: 3}}}
+	buf := make([]byte, 5)
+	if n, err := r.ReadAt(buf, 2); err != nil || string(buf[:n]) != "89012" {
+		t.Fatalf("got %q, %v", buf[:n], err)
+	}
+	if n, err := r.ReadAt(buf, 5); !errors.Is(err, io.EOF) || string(buf[:n]) != "12" {
+		t.Fatalf("past the end: got %q, %v", buf[:n], err)
 	}
 }

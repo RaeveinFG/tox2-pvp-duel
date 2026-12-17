@@ -13,6 +13,9 @@ import (
 type lastInputs struct {
 	GameDir string `json:"game_dir"`
 	Pup     string `json:"pup"`
+	// USA is the North American copy the English text came from; empty for
+	// the Japanese text.
+	USA string `json:"usa_dir,omitempty"`
 }
 
 // lastInputsPath keeps the file next to the PvP saves (%LOCALAPPDATA%\tox2-pvp), which outlives the

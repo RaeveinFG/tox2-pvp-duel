@@ -146,6 +146,32 @@ func askDiscImage() (bool, error) {
 	return false, nil
 }
 
+// PickUSACopy asks for the North American copy (BLUS31397) the English text is
+// taken from, as a folder or an .iso, and returns its path; an empty path means
+// the player keeps the Japanese text.
+func PickUSACopy() (string, error) {
+	fmt.Fprintln(stdout, "English text: the launcher takes it from your North American copy (BLUS31397).")
+	fmt.Fprint(stdout, "Is it a disc folder or an .iso file? Type f for folder, i for iso, or s to skip and keep the Japanese text [f] ")
+	line, err := stdin.ReadString('\n')
+	if err != nil && line == "" {
+		return "", fmt.Errorf("read answer: %w", err)
+	}
+	var picked string
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "s", "skip":
+		return "", nil
+	case "i", "iso":
+		picked, err = PickFile("Select the decrypted North American disc image (.iso)",
+			[][2]string{{"Disc image (*.iso)", "*.iso"}, {"All files", "*.*"}})
+	default:
+		picked, err = PickFolder("Select the decrypted North American disc folder (the one that contains PS3_GAME)")
+	}
+	if err != nil {
+		return "", dialogError("--usa-dir", err)
+	}
+	return filepath.Abs(picked)
+}
+
 // dialogError keeps a cancel as ErrCancelled and turns a missing dialog into a
 // usage error that names the flag to use instead.
 func dialogError(flagName string, err error) error {

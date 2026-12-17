@@ -6,7 +6,10 @@
 > [Releases](https://github.com/RaeveinFG/tox2-pvp-duel/releases). It works like the normal launcher
 > below, but places the game in `<game-dir>/tox2-pvp/` and keeps its saves in
 > `%LOCALAPPDATA%\tox2-pvp\hdd`, a copy of your normal saves made on the first run, so a normal install
-> and its saves stay untouched. The menu and rules are described in the
+> and its saves stay untouched. At every start the game asks whether to play **Tales of Xillia 2**
+> (Vanilla: the story game, with a small F2 trainer) or **Tales of Xillia 2 Versus** (the duel mode). The
+> PvP launcher also reads a decrypted `.iso` in place and can build English text from your own North
+> American copy (see [English text](tools/launcher/README.md#english-text)). The menu and rules are described in the
 > [main branch](https://github.com/RaeveinFG/tox2-pvp-duel). Original project:
 > [yuias/TOX2-recomp](https://github.com/yuias/TOX2-recomp).
 

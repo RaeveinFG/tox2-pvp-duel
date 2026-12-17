@@ -39,20 +39,33 @@ type Disc struct {
 	// ("PS3_GAME/PARAM.SFO") and its size. A missing file is an error that
 	// wraps fs.ErrNotExist.
 	Open func(rel string) (io.ReadCloser, int64, error)
+	// OpenAt is Open for random access.
+	OpenAt func(rel string) (ReadAtCloser, int64, error)
+}
+
+// ReadAtCloser is a file of a disc opened for random access.
+type ReadAtCloser interface {
+	io.ReaderAt
+	io.Closer
 }
 
 // FolderDisc is the disc folder at path.
 func FolderDisc(path string) Disc {
-	return Disc{Path: path, Root: path, Open: func(rel string) (io.ReadCloser, int64, error) {
-		return openFile(filepath.Join(path, filepath.FromSlash(rel)))
-	}}
+	return Disc{Path: path, Root: path,
+		Open: func(rel string) (io.ReadCloser, int64, error) {
+			return openFile(filepath.Join(path, filepath.FromSlash(rel)))
+		},
+		OpenAt: func(rel string) (ReadAtCloser, int64, error) {
+			return openFile(filepath.Join(path, filepath.FromSlash(rel)))
+		},
+	}
 }
 
 // errIsFolder is the error openFile returns for a folder.
 var errIsFolder = errors.New("it is a folder, not a file")
 
 // openFile opens a regular file and returns its size.
-func openFile(path string) (io.ReadCloser, int64, error) {
+func openFile(path string) (*os.File, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err

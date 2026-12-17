@@ -95,6 +95,45 @@ func (img *Image) Open(p string) (io.ReadCloser, int64, error) {
 	return io.NopCloser(img.Reader(f)), f.Size, nil
 }
 
+// OpenAt is Open for random access.
+func (img *Image) OpenAt(p string) (io.ReaderAt, int64, error) {
+	f, ok := img.Find(p)
+	if !ok {
+		return nil, 0, fmt.Errorf("%s in the disc image: %w", p, fs.ErrNotExist)
+	}
+	return &extentReader{img.r, f.extents}, f.Size, nil
+}
+
+// extentReader reads a file stored as one or more extents of the image.
+type extentReader struct {
+	r       io.ReaderAt
+	extents []extent
+}
+
+func (e *extentReader) ReadAt(b []byte, off int64) (int, error) {
+	n := 0
+	for _, x := range e.extents {
+		if len(b) == 0 {
+			break
+		}
+		if off >= x.size {
+			off -= x.size
+			continue
+		}
+		k := int(min(int64(len(b)), x.size-off))
+		got, err := e.r.ReadAt(b[:k], x.offset+off)
+		n += got
+		if err != nil && !(errors.Is(err, io.EOF) && got == k) {
+			return n, err
+		}
+		b, off = b[k:], 0
+	}
+	if len(b) > 0 {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
 // ReadHead returns up to n bytes from the start of f.
 func (img *Image) ReadHead(f File, n int) ([]byte, error) {
 	buf := make([]byte, n)

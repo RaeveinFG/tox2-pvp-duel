@@ -232,7 +232,7 @@ func (f *flow) execute(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	gameIn, pupIn, err := f.offerLastInputs(ctx, hddDir)
+	gameIn, pupIn, usaIn, err := f.offerLastInputs(ctx, hddDir)
 	if err != nil {
 		return err
 	}
@@ -250,7 +250,22 @@ func (f *flow) execute(ctx context.Context) error {
 	if problems := s.check(disc, pup, hddDir, f.target, p); len(problems) > 0 {
 		return &inputsRefusedError{problems}
 	}
-	if err := saveLastInputs(hddDir, lastInputs{GameDir: disc.Path, Pup: pup}); err != nil {
+	usa, err := f.resolveUSA(usaIn)
+	if err != nil {
+		return err
+	}
+	var eng *englishText
+	if usa != "" {
+		e, closeEnglish, err := f.prepareEnglish(disc, usa)
+		if err != nil {
+			return err
+		}
+		defer closeEnglish()
+		eng = e
+	} else {
+		f.say("English text: no North American copy given, the game text stays Japanese.")
+	}
+	if err := saveLastInputs(hddDir, lastInputs{GameDir: disc.Path, Pup: pup, USA: usa}); err != nil {
 		f.warn("The chosen files could not be remembered for the next update (%v).", err)
 	}
 
@@ -388,6 +403,11 @@ func (f *flow) execute(ctx context.Context) error {
 	for _, w := range placeWarnings {
 		f.warn("%s", w)
 	}
+	if eng != nil {
+		if err := f.installEnglish(ctx, hddDir, eng); err != nil {
+			return err
+		}
+	}
 	// The PvP build keeps its own saves, started as a copy of the normal build's.
 	if msg, err := output.CopySaves(hddDir); err != nil {
 		f.warn("%v. The PvP build starts without saves; copy them into %s by hand.", err, hddDir)
@@ -420,28 +440,32 @@ func (f *flow) execute(ctx context.Context) error {
 // offerLastInputs returns the inputs to use: the ones given as arguments, else the ones of the last
 // run when the player keeps them, else empty (the dialogs open). Without a console to ask on, the
 // remembered ones are used as they are.
-func (f *flow) offerLastInputs(ctx context.Context, hddDir string) (string, string, error) {
+func (f *flow) offerLastInputs(ctx context.Context, hddDir string) (string, string, string, error) {
 	if f.o.gameDir != "" || f.o.pup != "" {
-		return f.o.gameDir, f.o.pup, nil
+		return f.o.gameDir, f.o.pup, "", nil
 	}
 	last, ok := loadLastInputs(hddDir)
 	if !ok {
-		return "", "", nil
+		return "", "", "", nil
 	}
+	usa := usaRemembered(last.USA)
 	f.say("Files from the last run:")
-	f.say("  disc folder:  %s", last.GameDir)
-	f.say("  PS3UPDAT.PUP: %s", last.Pup)
+	f.say("  disc:          %s", last.GameDir)
+	f.say("  PS3UPDAT.PUP:  %s", last.Pup)
+	if usa != "" {
+		f.say("  English from: %s", usa)
+	}
 	if !f.s.interactive() {
-		return last.GameDir, last.Pup, nil
+		return last.GameDir, last.Pup, usa, nil
 	}
 	same, err := f.ask(ctx, "Use the same files again?")
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	if !same {
-		return "", "", nil
+		return "", "", "", nil
 	}
-	return last.GameDir, last.Pup, nil
+	return last.GameDir, last.Pup, usa, nil
 }
 
 // offerStart asks whether to start the game now. It only asks on a console; a failed start is shown
