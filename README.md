@@ -14,43 +14,34 @@ game on your own PC.
 - **Vanilla / Versus start screen** — one launcher, both games, same saves either way.
 - **English text built in (1.2.0)** — point the launcher at your Japanese disc (BLJS10188) and your American
   disc (BLUS31397) and it merges the English text in locally: 1,013 text tables, 84.1% of strings in English
-  (the rest have no American counterpart and stay Japanese). Japanese voices.
+  (the rest have no American counterpart and stay Japanese). Japanese voices; English voices are in research for a later release.
 - **English DLC (1.2.0)** — the 76 DLC text lines were hand-translated for this project (no English source
-  exists). Bring your own DLC files already decrypted; the launcher verifies them by SHA-256 and merges the
+  exists). Bring your own DLC files already decrypted (for example with RPCS3); the launcher verifies them by SHA-256 and merges the
   translation in. Any subset of the 14 packs works. The launcher contains no decryption code and no keys.
 - **ISO support** — reads your disc images in place; paths you enter are remembered for next time.
 
-Details: [English text](https://github.com/RaeveinFG/tox2-pvp-duel/blob/launcher/tools/launcher/README.md#english-text)
-and [English DLC](https://github.com/RaeveinFG/tox2-pvp-duel/blob/launcher/tools/launcher/README.md#english-dlc)
-in the launcher's README.
-
 ## What you need
 
-- Your own Japanese copy of Tales of Xillia 2 (BLJS10188), decrypted, as a disc folder or `.iso` — the base.
-- The official PS3 system software update file (`PS3UPDAT.PUP`), downloaded from Sony's official PlayStation
-  support page: https://www.playstation.com/en-us/support/hardware/ps3/system-software/ (use the PS3 system
-  software download on that page; version 4.93 is the one this build is verified with). The firmware is
-  Sony's software, so it is not included here — the launcher checks the file before building.
-- Optional: your own American copy (BLUS31397) — the English donor. Without it the text stays Japanese.
-- Optional: your own decrypted DLC files, for English DLC (needs the American copy).
+- Your own Japanese copy of Tales of Xillia 2 (BLJS10188) — the base.
+- Your own American copy (BLUS31397) — the English donor.
+  - The official PS3 system software update file (PS3UPDAT.PUP), downloaded from Sony's official PlayStation
+  support page: https://www.playstation.com/en-us/support/hardware/ps3/system-software/ (version 4.93 is the one
+  this build is verified with). The firmware is Sony's software, so it is not included here — the launcher
+checks the file before building.
+- Optional: your own decrypted DLC files, for English DLC
 - Decrypted DLC files and the English results are game data: please don't share them.
 
 ## Download
 
-Grab the latest launcher from the [Releases page](https://github.com/RaeveinFG/tox2-pvp-duel/releases/latest)
-(launcher-v1.2.0: `tox2-pvp-launcher.exe`, with `SHA256SUMS.txt` to verify your download). The game goes to
-`<game-dir>\tox2-pvp\`, next to a normal install, which is left alone; saves live in
-`%LOCALAPPDATA%\tox2-pvp\hdd`, a copy of your normal saves made on the first run. The launcher builds the
-source on the [`launcher` branch](https://github.com/RaeveinFG/tox2-pvp-duel/tree/launcher). The patch and
-steps further down are for people who build tox2-recomp themselves.
-
+Grab the latest launcher from the [Releases page](https://github.com/RaeveinFG/tox2-pvp-duel/releases)
+(launcher-v1.2.0: `tox2-pvp-launcher.exe`, with `SHA256SUMS.txt` to verify your download).
 ## Credits
 
 - **RaeveinFG** — PvP mode, launcher, project lead.
 - **Raven** — the PvP menu and trainer foundation, the AC and critical-hit research, the HUD design, the
   English patch method, and the DLC English translation.
 - **yuias** — TOX2-recomp, the foundation all of this stands on.
-- **[TLTool](https://github.com/DaZombieKiller/TalesOfTools)** — archive format tooling (MIT).
+- **TLTool** — archive format tooling.
 
 Fan-made mod. Not affiliated with Bandai Namco. Requires your own copies of the game.
 
