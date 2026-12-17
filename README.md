@@ -3,7 +3,8 @@
 > **PvP edition.** This branch of [tox2-pvp-duel](https://github.com/RaeveinFG/tox2-pvp-duel) is
 > TOX2-recomp with a two-player duel mode (press **F3** in a battle, **F2** for the menu) and a launcher that builds it:
 > download `tox2-pvp-launcher.exe` from the
-> [Releases](https://github.com/RaeveinFG/tox2-pvp-duel/releases). It works like the normal launcher
+> [latest release](https://github.com/RaeveinFG/tox2-pvp-duel/releases/latest). Tools only: no game data
+> is included or downloaded, you bring your own discs and everything is built on your computer. It works like the normal launcher
 > below, but places the game in `<game-dir>/tox2-pvp/` and keeps its saves in
 > `%LOCALAPPDATA%\tox2-pvp\hdd`, a copy of your normal saves made on the first run, so a normal install
 > and its saves stay untouched. At every start the game asks whether to play **Tales of Xillia 2**
