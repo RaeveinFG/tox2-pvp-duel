@@ -1,22 +1,55 @@
-# Tales of Xillia 2 — PvP Duel Mode for TOX2-recomp
+# Xillia 2 Versus — PvP duels and a full English build for TOX2-recomp
 
-Two-player duels for TOX2-recomp, with a PvP menu, an in-battle HUD, rounds and balance rules. Tools only, no
-game data.
+A fan-made launcher and mod for Tales of Xillia 2 (via yuias'
+[TOX2-recomp](https://github.com/yuias/TOX2-recomp)). It turns the game's own cast into a two-player versus
+mode — any party member vs any other — and, as of 1.2.0, it can also build a complete English version of the
+game on your own PC.
+
+**Tools only — this project ships no game data.** Everything is built locally from copies you own.
+
+## What it does
+
+- **Versus mode** — 1v1 duels with the full playable cast, round scoring (Best of 3 / Best of 5), a clickable
+  in-fight settings panel, and a trainer foundation underneath.
+- **Vanilla / Versus start screen** — one launcher, both games, same saves either way.
+- **English text built in (1.2.0)** — point the launcher at your Japanese disc (BLJS10188) and your American
+  disc (BLUS31397) and it merges the English text in locally: 1,013 text tables, 84.1% of strings in English
+  (the rest have no American counterpart and stay Japanese). Japanese voices.
+- **English DLC (1.2.0)** — the 76 DLC text lines were hand-translated for this project (no English source
+  exists). Bring your own DLC files already decrypted; the launcher verifies them by SHA-256 and merges the
+  translation in. Any subset of the 14 packs works. The launcher contains no decryption code and no keys.
+- **ISO support** — reads your disc images in place; paths you enter are remembered for next time.
+
+Details: [English text](https://github.com/RaeveinFG/tox2-pvp-duel/blob/launcher/tools/launcher/README.md#english-text)
+and [English DLC](https://github.com/RaeveinFG/tox2-pvp-duel/blob/launcher/tools/launcher/README.md#english-dlc)
+in the launcher's README.
+
+## What you need
+
+- Your own Japanese copy of Tales of Xillia 2 (BLJS10188), decrypted, as a disc folder or `.iso` — the base.
+- The PS3 4.93 firmware file `PS3UPDAT.PUP`.
+- Optional: your own American copy (BLUS31397) — the English donor. Without it the text stays Japanese.
+- Optional: your own decrypted DLC files, for English DLC (needs the American copy).
+- Decrypted DLC files and the English results are game data: please don't share them.
 
 ## Download
 
-**[tox2-pvp-launcher.exe](https://github.com/RaeveinFG/tox2-pvp-duel/releases/latest)** builds the game with
-PvP from your own copy of *Tales of Xillia 2* (the decrypted BLJS10188 disc folder and the PS3 4.93
-`PS3UPDAT.PUP`), like the normal tox2-launcher. Double-click it and pick the two files. The game goes to
-`<game-dir>\tox2-pvp\`, next to a normal install, which is left alone. Saves live in
+Grab the latest launcher from the [Releases page](https://github.com/RaeveinFG/tox2-pvp-duel/releases/latest)
+(launcher-v1.2.0: `tox2-pvp-launcher.exe`, with `SHA256SUMS.txt` to verify your download). The game goes to
+`<game-dir>\tox2-pvp\`, next to a normal install, which is left alone; saves live in
 `%LOCALAPPDATA%\tox2-pvp\hdd`, a copy of your normal saves made on the first run. The launcher builds the
-source on the [`launcher` branch](https://github.com/RaeveinFG/tox2-pvp-duel/tree/launcher).
+source on the [`launcher` branch](https://github.com/RaeveinFG/tox2-pvp-duel/tree/launcher). The patch and
+steps further down are for people who build tox2-recomp themselves.
 
-The patch and steps further down are for people who build tox2-recomp themselves.
+## Credits
 
-A two-player duel mode for [tox2-recomp](https://github.com/yuias/TOX2-recomp), the unofficial PC
-recompilation of *Tales of Xillia 2* (BLJS10188). Any party member can fight any other, each player on their
-own controller, in any battle.
+- **RaeveinFG** — PvP mode, launcher, project lead.
+- **Raven** — the PvP menu and trainer foundation, the AC and critical-hit research, the HUD design, the
+  English patch method, and the DLC English translation.
+- **yuias** — TOX2-recomp, the foundation all of this stands on.
+- **[TLTool](https://github.com/DaZombieKiller/TalesOfTools)** — archive format tooling (MIT).
+
+Fan-made mod. Not affiliated with Bandai Namco. Requires your own copies of the game.
 
 ## Quick start
 
@@ -184,12 +217,6 @@ The site list was found by testing subsets in play. Some reads must stay as enem
 - Sites 103, 104, 130 and 132 include the hit check.
 - Sites 271 and 272 are a same-team test that the camera, lock-on and arte code all use. They are listed only
   for the arte callers (`271@0x...` lines).
-
-## Credits
-
-- yuias: TOX2-recomp
-- PvP mode by RaeveinFG
-- Raven: the PvP menu and trainer foundation, the AC and critical-hit research, and the HUD design
 
 ## Licence and legal notice
 
