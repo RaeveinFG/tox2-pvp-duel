@@ -30,10 +30,12 @@
 #endif
 #include "audio/wav_file.h"
 #include "core/boot.h"
+#include "core/disc_image.h"
 #include "core/census.h"
 #include "core/dispatch.h"
 #include "core/elf_loader.h"
 #include "core/fatal.h"
+#include "core/game_mode.h"
 #include "core/guest_dump.h"
 #include "core/guest_memory.h"
 #include "core/host_priority.h"
@@ -346,7 +348,7 @@ std::unique_ptr<tox2::RsxExecutor> createVulkanExecutor(const tox2::GameOptions&
             if (key.down && !key.repeat && key.scan_code == 0x43) tox2::requestGuestSnapshot();
             // PvP sandbox: F4 (0x3e) toggles freezing the enemies; the actor watch applies it on the next frame.
             // F3 (the 1v1 match) and F5 (the PvP HUD) belong to the overlay.
-            if (key.down && !key.repeat && key.scan_code == 0x3e) {
+            if (key.down && !key.repeat && key.scan_code == 0x3e && tox2::versusMode()) {
                 tox2::logInfo("PVP: F4 pressed, enemy freeze {}", tox2::togglePvpFreeze() ? "on" : "off");
             }
             if (!use_keyboard) return;
@@ -771,10 +773,29 @@ int main(int argc, char** argv) {
                       cwd_ec.message());
     }
 
+    // Vanilla or Versus: --mode (or "mode" in config.json) decides, else the start screen in the game window asks.
+    // A run without a window (tests, tools) is never asked and stays Versus.
+    if (const std::optional<tox2::GameMode> given = tox2::parseGameMode(opt.mode)) {
+        tox2::setGameMode(*given);
+        tox2::logInfo("tox2: game mode: {}", tox2::versusMode() ? "Versus" : "Vanilla");
+    } else if (opt.window) {
+        tox2::leaveGameModeOpen();
+        tox2::logInfo("tox2: game mode: asked on the start screen");
+    }
+
     std::error_code ec;
     tox2::VfsCliOptions cli;
+    bool disc_image = false;
     if (!opt.game_dir.empty()) {
-        if (!std::filesystem::is_directory(opt.game_dir, ec)) {
+        // The game directory can also be a decrypted disc image (.iso): mounted, it reads like the disc folder.
+        if (tox2::host::isDiscImagePath(opt.game_dir) && std::filesystem::is_regular_file(opt.game_dir, ec)) {
+            if (const auto mounted = tox2::host::mountDiscImage(opt.game_dir); !mounted) {
+                std::fprintf(stderr, "error: disc image %s: %s\n", opt.game_dir.string().c_str(),
+                             mounted.error().c_str());
+                return static_cast<int>(tox2::ExitCode::Usage);
+            }
+            disc_image = true;
+        } else if (!std::filesystem::is_directory(opt.game_dir, ec)) {
             std::fprintf(stderr, "error: game directory %s does not exist\n", opt.game_dir.string().c_str());
             return static_cast<int>(tox2::ExitCode::Usage);
         }
@@ -791,6 +812,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "error: cannot open log file %s\n", opt.log_file.string().c_str());
         return static_cast<int>(tox2::ExitCode::Usage);
     }
+    if (disc_image) tox2::logInfo("tox2: disc: reading the disc image {}", opt.game_dir.string());
 
     if (!opt.settings_file.empty()) {
         g_settings_store = new tox2::SettingsStore(opt.settings_file, tox2::gameOptionSpecs());

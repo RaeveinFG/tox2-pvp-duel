@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // lastInputs are the disc folder and the PUP of the last run whose inputs passed the checks. A later
@@ -31,7 +32,9 @@ func loadLastInputs(hddDir string) (lastInputs, bool) {
 	if err := json.Unmarshal(data, &in); err != nil || in.GameDir == "" || in.Pup == "" {
 		return lastInputs{}, false
 	}
-	if info, err := os.Stat(in.GameDir); err != nil || !info.IsDir() {
+	// The disc is a folder or a disc image (.iso).
+	if info, err := os.Stat(in.GameDir); err != nil ||
+		!(info.IsDir() || info.Mode().IsRegular() && strings.EqualFold(filepath.Ext(in.GameDir), ".iso")) {
 		return lastInputs{}, false
 	}
 	if info, err := os.Stat(in.Pup); err != nil || !info.Mode().IsRegular() {

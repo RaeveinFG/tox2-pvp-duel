@@ -43,14 +43,15 @@ type placement struct {
 
 // Place copies the built game from the work directory's checkout src into
 // <gameDir>/tox2-pvp/bin, writes config.json when it is absent and records the
-// placed files in .launcher-files. crtDLLs are absolute paths of the C++
-// runtime DLLs to copy next to the exe. hddDir goes into a new config.json and
+// placed files in .launcher-files. image is the file name of the disc image in
+// gameDir the game reads, or empty when gameDir is the disc folder. crtDLLs
+// are absolute paths of the C++ runtime DLLs to copy next to the exe. hddDir goes into a new config.json and
 // is otherwise never touched. The returned warnings are for the final summary.
 //
 // Every source is checked and the exe and DLLs already in place are probed for
 // writing before anything is changed, so a running game leaves the old
 // version untouched. Each file is then written as <name>.tmp and renamed.
-func Place(src, gameDir, hddDir string, crtDLLs []string, p ui.Progress) (warnings []string, err error) {
+func Place(src, gameDir, image, hddDir string, crtDLLs []string, p ui.Progress) (warnings []string, err error) {
 	if !filepath.IsAbs(hddDir) {
 		return nil, fmt.Errorf("the save data directory %q is not an absolute path", hddDir)
 	}
@@ -142,7 +143,7 @@ func Place(src, gameDir, hddDir string, crtDLLs []string, p ui.Progress) (warnin
 		return warnings, err
 	}
 
-	notice, err := writeConfig(filepath.Join(binDir, "config.json"), hddDir)
+	notice, err := writeConfig(filepath.Join(binDir, "config.json"), image, hddDir)
 	if err != nil {
 		return warnings, err
 	}

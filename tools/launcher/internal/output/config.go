@@ -37,10 +37,16 @@ type configKey struct {
 
 // configKeys returns the keys the placed layout needs. Relative values are
 // relative to the directory of config.json (bin/), so moving the game folder
-// keeps working. hdd_dir is absolute and stays where the saves are.
-func configKeys(hddDir string) []configKey {
+// keeps working. hdd_dir is absolute and stays where the saves are. image is
+// the file name of the disc image next to the tox2-pvp folder, or empty when
+// the disc folder holds that folder; the game reads an image like the folder.
+func configKeys(image, hddDir string) []configKey {
+	gameDir := "../.."
+	if image != "" {
+		gameDir = "../../" + image
+	}
 	return []configKey{
-		{"game_dir", "../.."},
+		{"game_dir", gameDir},
 		{"elf", "EBOOT.elf"},
 		{"libsre", "libsre.reloc.elf"},
 		{"hdd_dir", filepath.ToSlash(hddDir)},
@@ -77,8 +83,8 @@ func renderConfig(keys []configKey) ([]byte, error) {
 // belongs to the player and to the game's own settings saving, so it is never
 // modified; the returned notice names the keys that a new file would set
 // differently. The notice is empty when nothing needs to be said.
-func writeConfig(path, hddDir string) (notice string, err error) {
-	keys := configKeys(hddDir)
+func writeConfig(path, image, hddDir string) (notice string, err error) {
+	keys := configKeys(image, hddDir)
 	existing, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		text, err := renderConfig(keys)

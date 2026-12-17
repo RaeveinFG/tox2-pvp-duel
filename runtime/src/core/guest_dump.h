@@ -78,6 +78,10 @@ bool restoreItems();
 int giveAllGear();
 int removeAllGear();
 bool allGearGiven();
+// The Vanilla trainer's All Items: every consumable (ids 0x001-0x0ff) raised to kItemStackMax. There is no undo,
+// because a player's own stacks look the same afterwards; not saving keeps the old bag. It does not block saving.
+inline constexpr std::uint8_t kItemStackMax = 15u;
+int giveAllItems();
 // Round revives use the game's Life Bottle command, which needs a bottle in the bag. lendLifeBottle() puts one there
 // when the bag has none; returnLifeBottle() takes it back if the revive did not use it.
 bool lendLifeBottle();

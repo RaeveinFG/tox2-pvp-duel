@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdint>
 
+#include "core/game_mode.h"
 #include "overlay/overlay_model.h"
 #include "render/present_overlay.h"
 #include "render/vk_context.h"
@@ -18,10 +19,11 @@ struct ImGuiContext;
 
 namespace tox2 {
 
-inline constexpr std::uint32_t kOverlayToggleScanCode = 0x3B;    // F1; not in the keyboard pad map
-inline constexpr std::uint32_t kPvpWindowToggleScanCode = 0x3C;  // F2: the PvP window, apart from the F1 one
-inline constexpr std::uint32_t kPvpMatchToggleScanCode = 0x3D;   // F3: starts or ends the 1v1 match, opens the HUD
-inline constexpr std::uint32_t kPvpHudToggleScanCode = 0x3F;     // F5: the PvP HUD (FPS, who is hostile)
+inline constexpr std::uint32_t kOverlayToggleScanCode = 0x3B;  // F1; not in the keyboard pad map
+inline constexpr std::uint32_t kPvpWindowToggleScanCode =
+        0x3C;  // F2: the PvP window (Versus) or the trainer (Vanilla), apart from the F1 one
+inline constexpr std::uint32_t kPvpMatchToggleScanCode = 0x3D;  // F3: starts or ends the 1v1 match, opens the HUD
+inline constexpr std::uint32_t kPvpHudToggleScanCode = 0x3F;    // F5: the PvP HUD (FPS, who is hostile)
 
 class DebugOverlay final : public PresentOverlay {
 public:
@@ -45,8 +47,8 @@ public:
     // The F2 PvP window. Any thread.
     bool pvpVisible() const { return pvp_visible_.load(std::memory_order_relaxed); }
     void setPvpVisible(bool visible);
-    // Either window is up, so the overlay draws and takes input.
-    bool anyVisible() const { return visible() || pvpVisible(); }
+    // Either window or the start screen is up, so the overlay draws and takes input.
+    bool anyVisible() const { return visible() || pvpVisible() || gameModeOpen(); }
     // The F5 PvP HUD. It only shows text, so it draws without taking input and the battle keeps the controls.
     bool hudVisible() const { return hud_visible_.load(std::memory_order_relaxed); }
     // Initialisation failed; the overlay stays off for the rest of the run.
@@ -76,8 +78,12 @@ private:
     std::atomic<bool> pvp_visible_{false};
     std::atomic<bool> hud_visible_{false};
     std::atomic<bool> match_toggle_{false};
-    bool hud_focus_ = false;  // focus last given to ImGui from record(); renderer thread only  // F3 pressed; the
-                              // renderer's thread toggles the 1v1
+    // Start screen keys from the window thread: -1/+1 move the highlight, and Enter picks.
+    std::atomic<int> start_move_{0};
+    std::atomic<bool> start_confirm_{false};
+    int start_highlight_ = 0;  // renderer's thread
+    bool hud_focus_ = false;   // focus last given to ImGui from record(); renderer thread only  // F3 pressed; the
+                               // renderer's thread toggles the 1v1
     std::atomic<bool> failed_{false};
     std::atomic<bool> initialized_{false};  // set and cleared under imguiMutex(); true once the backends are up
     std::atomic<void*> native_window_{nullptr};

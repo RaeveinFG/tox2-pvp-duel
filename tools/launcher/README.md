@@ -54,9 +54,18 @@ memory (`--jobs` overrides it). Wall time depends on the number of CPU cores and
 ## Running it
 
 Double-click `tox2-launcher.exe`. It opens a folder dialog for the disc folder, then a file dialog for
-`PS3UPDAT.PUP`. Selecting the `PS3_GAME` folder itself also works. After the checks it prints the
-download plan and asks for the licences with `y`. The build then runs without further questions, so you
-can leave the computer after the first minutes.
+`PS3UPDAT.PUP`. Selecting the `PS3_GAME` folder itself also works.
+
+The PvP launcher first asks whether your game is a disc folder or an `.iso` file. A **decrypted** disc
+image (`.iso`) is read in place: the launcher checks it and takes `EBOOT.BIN` out of it, the game is
+placed in a `tox2-pvp` folder next to the image, and the game reads its disc files straight from the
+image every time it starts. Nothing is unpacked, so no extra disk space is needed for the disc, but the
+`.iso` has to stay where it is (move it, and the game folder with it, together). An encrypted image (a
+1:1 disc dump) is refused: only its folder list is readable without the disc key. Only the Japanese disc
+(BLJS10188) is supported; another region's disc or image is refused right away. `--game-dir` also
+accepts the path of an `.iso`. After the checks it prints the download plan and asks for the licences
+with `y`. The build then runs without further questions, so you can leave the computer after the first
+minutes.
 
 At the end the PvP launcher puts a **Tales of Xillia 2 PvP** shortcut on your desktop (replaced on every
 run) and asks whether to start the game now. The window stays open until you press Enter.
@@ -73,7 +82,7 @@ tox2-launcher.exe --game-dir "<game-dir>" --pup "<path>\PS3UPDAT.PUP"
 
 | Option | Meaning |
 | --- | --- |
-| `--game-dir DIR` | The decrypted disc folder. A folder dialog opens if it is omitted. |
+| `--game-dir DIR` | The decrypted disc folder, or a decrypted `.iso`. A folder dialog opens if it is omitted. |
 | `--pup FILE` | `PS3UPDAT.PUP`. A file dialog opens if it is omitted. |
 | `--no-dialogs` | Never open a dialog. A missing `--game-dir` or `--pup` is then a usage error. |
 | `--work-dir DIR` | The work directory. It must follow [the path rule](#the-work-directory). |

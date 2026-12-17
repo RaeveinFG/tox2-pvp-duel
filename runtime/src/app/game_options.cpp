@@ -25,6 +25,7 @@ const std::string kUsage = std::format(
         "                [--log-level trace|debug|info|warn|error]\n"
         "                [--quiet-hle] [--load-only] [--png-dump DIR]\n"
         "                [--dialog-answer yes|no|ok] [--save-dialog auto|cancel|window] [--ui-font PATH]\n"
+        "                [--mode vanilla|versus] (without it the game asks at start)\n"
         "                [--pad none|neutral|keyboard|gamepad|keyboard+gamepad]\n"
         "                [--pad-script FILE] [--pad-probe] [--multi-pad] [--hostile-jude] [--audio none|{}] [--audio-dump FILE]\n"
         "                [--render none|vulkan] [--rsx-capture N[,M...]] [--rsx-census FILE]\n"
@@ -186,6 +187,14 @@ bool setDialogAnswerOption(ParseState& state, std::string_view label, const RawI
         return fail(error, std::format("error: {} needs yes, no or ok\n", label));
     }
     state.options.dialog_answer = item.text;
+    return true;
+}
+
+bool setMode(ParseState& state, std::string_view label, const RawItem& item, std::string& error) {
+    if (item.text != "vanilla" && item.text != "versus") {
+        return fail(error, std::format("error: {} needs vanilla or versus\n", label));
+    }
+    state.options.mode = item.text;
     return true;
 }
 
@@ -428,6 +437,7 @@ constexpr auto kEntries = std::to_array<OptionEntry>({
         {{"log-level", OptionKind::String}, setLogLevelOption},
         {{"dialog-answer", OptionKind::String}, setDialogAnswerOption},
         {{"save-dialog", OptionKind::String}, setSaveDialog},
+        {{"mode", OptionKind::String}, setMode},
         {{"pad", OptionKind::String}, setPad},
         {{"audio", OptionKind::String}, setAudio},
         {{"render", OptionKind::String}, setRender},

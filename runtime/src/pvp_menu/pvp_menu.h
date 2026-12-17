@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -121,5 +122,12 @@ bool choice(const Theme& theme, const char* label, bool chosen);
 // Draws the menu window in its own style. `scale` is the UI scale (font size / base size); the window opens at
 // (x, y) the first time.
 void drawWindow(Backend& backend, float scale, float x, float y);
+
+// The same themed window, gradient and banner around other contents, for a game's own menus in the menu's look.
+void drawThemedWindow(const char* title, const char* banner, const char* subtitle, const Theme& theme, float scale,
+                      float x, float y, const std::function<void(const Theme&)>& body);
+// Without the banner: `contents` draws everything inside the frame.
+void drawThemedWindow(const char* title, const Theme& theme, float scale, float x, float y,
+                      const std::function<void(const Theme&)>& contents);
 
 }  // namespace pvp

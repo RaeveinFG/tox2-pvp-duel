@@ -2,6 +2,8 @@
 
 #include "core/threads.h"
 
+#include "core/game_mode.h"
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -1885,6 +1887,9 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
     // hook (its generated body carries no entry macro), while the update entry is proven
     // live and receives the same actor pointer.
     if (addr != 0x00092280u || !rangeOk(actor, kActorBytes)) return;
+    // Vanilla (the story game) skips everything below: the PvP rules and the research watches. The side-marker
+    // overrides and the AC flags stay at their zero defaults, so the generated hooks behave as the original game.
+    if (!tox2::versusMode()) return;
     // PvP mode. Every battle actor reaches this update and sits in one table at 0x800 strides from
     // player 1's actor (slot 0, controller index 0 at +0x30): the other party members, then the
     // spawned enemies. Design from hostile-jude-v3 (recon steps 44-46):

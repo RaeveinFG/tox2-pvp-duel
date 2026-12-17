@@ -443,16 +443,14 @@ void drawPvpActorTable(const std::vector<PvpActorInfo>& actors) {
 }
 
 // One picker per battle position, written straight into the game's party list. Picking someone already in the
-// party trades the two positions, so nobody is listed twice.
-void drawPartyList() {
-    // Experimental mirror matches: the same character in two positions, which the game's own menu never allows.
-    static bool allow_twice = false;
+// party trades the two positions, so nobody is listed twice unless `allow_twice`. False when the list is not there.
+bool drawPartyPickers(bool allow_twice) {
     const std::optional<std::vector<std::uint32_t>> list = readPartyList();
     if (!list) {
-        ImGui::TextUnformatted("Party: list not found");
-        return;
+        ImGui::TextUnformatted("Party: list not found (load a save first)");
+        return false;
     }
-    ImGui::TextUnformatted("Party (takes effect from the next battle):");
+    ImGui::TextUnformatted("Party (opening the menu with Triangle applies it):");
     for (std::uint32_t position = 0; position < 4; position++) {
         const std::uint32_t current = (*list)[position];
         const std::string label = std::format("Position {}##party{}", position + 1, position);
@@ -470,6 +468,39 @@ void drawPartyList() {
         }
         ImGui::EndCombo();
     }
+    return true;
+}
+
+// The party pickers as rows of the themed menus: "Position N" and a picker per battle position.
+void drawPartyRows() {
+    const std::optional<std::vector<std::uint32_t>> list = readPartyList();
+    if (!list) {
+        ImGui::TextDisabled("load a save first");
+        return;
+    }
+    for (std::uint32_t position = 0; position < 4; position++) {
+        const std::uint32_t current = (*list)[position];
+        pvp::rowLabel(std::format("Position {}", position + 1).c_str());
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9.0f);
+        const std::string id = std::format("##trainerparty{}", position);
+        if (!ImGui::BeginCombo(id.c_str(), current != 0 ? pvpCharacterName(current) : "(empty)")) continue;
+        for (std::uint32_t character = 1; character <= 9; character++) {
+            if (!ImGui::Selectable(pvpCharacterName(character), character == current) || character == current) {
+                continue;
+            }
+            const auto other = std::find(list->begin(), list->end(), character);
+            if (other != list->end()) writePartyMember(static_cast<std::uint32_t>(other - list->begin()), current);
+            writePartyMember(position, character);
+        }
+        ImGui::EndCombo();
+    }
+    ImGui::TextDisabled("press Triangle to open the menu and apply it");
+}
+
+void drawPartyList() {
+    // Experimental mirror matches: the same character in two positions, which the game's own menu never allows.
+    static bool allow_twice = false;
+    if (!drawPartyPickers(allow_twice)) return;
     ImGui::Checkbox("Allow the same character twice (experimental mirror match)", &allow_twice);
     // Writes all nine characters (level, stats, equipment) of the loaded save to the file PvP Characters loads.
     static std::string records_status;
@@ -664,6 +695,37 @@ void drawOverlayWindow(OverlayState& state, const OverlaySources& sources) {
         if (ImGui::CollapsingHeader("RSX unimplemented")) drawUnimplemented(state, sources);
     }
     ImGui::End();
+}
+
+// Vanilla's F2 window: items and the party, nothing of the PvP mod, in the Versus menu's look.
+void drawTrainerWindow() {
+    const float scale = ImGui::GetFontSize() / kBaseFontSize;
+    const float x = (kWindowOffset + kMaxWindowWidth + kWindowOffset) * scale;
+    pvp::drawThemedWindow("Tales of Xillia 2 Vanilla", "XILLIA 2", "-  VANILLA  -", pvp::Theme{}, scale, x,
+                          kWindowOffset * scale, [](const pvp::Theme& theme) {
+                              ImGui::SeparatorText("Items");
+                              static int items_given = -1;
+                              pvp::rowLabel("All Items");
+                              if (pvp::choice(theme, "GIVE##allitems", items_given >= 0)) {
+                                  items_given = giveAllItems();
+                              }
+                              if (items_given >= 0) {
+                                  ImGui::SameLine();
+                                  ImGui::TextDisabled("given; save in the game to keep them");
+                              }
+                              pvp::rowLabel("All Gear");
+                              if (pvp::toggle(theme, "allgear", allGearGiven())) {
+                                  if (allGearGiven()) {
+                                      removeAllGear();
+                                  } else {
+                                      giveAllGear();
+                                  }
+                              }
+                              ImGui::SameLine();
+                              ImGui::TextDisabled("every weapon, armor and accessory");
+                              ImGui::SeparatorText("Party");
+                              drawPartyRows();
+                          });
 }
 
 void drawPvpWindow() {

@@ -53,6 +53,7 @@ function(tox2_overlay_add)
     runtime/src/overlay/overlay_panels.cpp
     runtime/src/overlay/overlay_sources.cpp
     runtime/src/overlay/save_dialog_overlay.cpp
+    runtime/src/overlay/start_screen.cpp
     runtime/src/overlay/ui_font.cpp
     runtime/src/pvp_menu/pvp_menu.cpp)
   if(WIN32)

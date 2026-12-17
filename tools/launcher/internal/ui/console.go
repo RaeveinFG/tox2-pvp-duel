@@ -81,14 +81,25 @@ func IsInteractive() bool { return isTerminal(os.Stdin) && isTerminal(os.Stdout)
 // ResolvePaths returns the absolute game directory and PUP path. A value given
 // as an argument wins over a dialog. A missing value opens a dialog unless
 // noDialogs is set or the console is not interactive, which is a usage error.
-// Choosing PS3_GAME itself is accepted and replaced by its parent.
+// Before the game dialog the player says whether the game is a disc folder or
+// an .iso file. Choosing PS3_GAME itself is accepted and replaced by its parent.
 func ResolvePaths(gameDir, pup string, interactive, noDialogs bool) (string, string, error) {
 	canDialog := interactive && !noDialogs
 	if gameDir == "" {
 		if !canDialog {
 			return "", "", &UsageError{"--game-dir is required when dialogs are not available"}
 		}
-		picked, err := PickFolder("Select the decrypted disc folder (the one that contains PS3_GAME)")
+		image, err := askDiscImage()
+		if err != nil {
+			return "", "", err
+		}
+		var picked string
+		if image {
+			picked, err = PickFile("Select the decrypted disc image (.iso)",
+				[][2]string{{"Disc image (*.iso)", "*.iso"}, {"All files", "*.*"}})
+		} else {
+			picked, err = PickFolder("Select the decrypted disc folder (the one that contains PS3_GAME)")
+		}
 		if err != nil {
 			return "", "", dialogError("--game-dir", err)
 		}
@@ -118,6 +129,21 @@ func ResolvePaths(gameDir, pup string, interactive, noDialogs bool) (string, str
 		return "", "", fmt.Errorf("resolve PUP path: %w", err)
 	}
 	return gameDir, pup, nil
+}
+
+// askDiscImage asks whether the game is a disc folder or an .iso file. An
+// empty answer means a folder, the launcher's original input.
+func askDiscImage() (bool, error) {
+	fmt.Fprint(stdout, "Is your game a disc folder or an .iso file? Type f for folder or i for iso [f] ")
+	line, err := stdin.ReadString('\n')
+	if err != nil && line == "" {
+		return false, fmt.Errorf("read answer: %w", err)
+	}
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "i", "iso":
+		return true, nil
+	}
+	return false, nil
 }
 
 // dialogError keeps a cancel as ErrCancelled and turns a missing dialog into a

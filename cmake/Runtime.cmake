@@ -163,6 +163,8 @@ function(tox2_runtime_add_core)
     runtime/src/core/guest_dump.cpp
     runtime/src/core/guest_memory.cpp
     ${host_file_provider}
+    runtime/src/core/host_file.cpp
+    runtime/src/core/disc_image.cpp
     ${host_memory_provider}
     runtime/src/core/host_priority.cpp
     runtime/src/core/latency_stats.cpp

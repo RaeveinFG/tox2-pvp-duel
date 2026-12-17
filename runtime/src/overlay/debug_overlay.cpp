@@ -4,11 +4,15 @@
 #include <cmath>
 #include <optional>
 
+#include "core/game_mode.h"
 #include "core/log.h"
 #include "imgui.h"
 #include "imgui_impl_vulkan.h"
 #include "overlay/imgui_context.h"
 #include "overlay/overlay_panels.h"
+#include "overlay/start_screen.h"
+#include "hle/hle.h"
+#include "hle/save_dialog_model.h"
 #include "overlay/overlay_platform.h"
 #include "render/vk_renderer.h"
 
@@ -81,7 +85,23 @@ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
         route.withhold_key = true;
         return route;
     }
-    if (key && key->scan_code == kPvpMatchToggleScanCode) {
+    // While the start screen is up, the arrow keys and W/S move between its cards and Enter or Space picks one;
+    // none of them reach the game then.
+    if (key && gameModeOpen()) {
+        constexpr std::uint32_t kUp = 0xE048, kDown = 0xE050, kW = 0x11, kS = 0x1F;
+        constexpr std::uint32_t kEnter = 0x1C, kPadEnter = 0xE01C, kSpace = 0x39;
+        const std::uint32_t code = key->scan_code;
+        const bool move = code == kUp || code == kDown || code == kW || code == kS;
+        const bool pick = code == kEnter || code == kPadEnter || code == kSpace;
+        if (move || pick) {
+            if (key->down && move) start_move_.store(code == kUp || code == kW ? -1 : 1, std::memory_order_relaxed);
+            if (key->down && !key->repeat && pick) start_confirm_.store(true, std::memory_order_relaxed);
+            route.withhold_key = true;
+            return route;
+        }
+    }
+    // F3 and F5 belong to the PvP mod; in Vanilla they reach the game like any other key.
+    if (key && key->scan_code == kPvpMatchToggleScanCode && versusMode()) {
         if (key->down && !key->repeat) {
             match_toggle_.store(true, std::memory_order_relaxed);
             hud_visible_.store(true, std::memory_order_relaxed);
@@ -89,7 +109,7 @@ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
         route.withhold_key = true;
         return route;
     }
-    if (key && key->scan_code == kPvpHudToggleScanCode) {
+    if (key && key->scan_code == kPvpHudToggleScanCode && versusMode()) {
         if (key->down && !key->repeat) hud_visible_.store(!hudVisible(), std::memory_order_relaxed);
         route.withhold_key = true;
         return route;
@@ -132,6 +152,11 @@ PresentOverlayRequests DebugOverlay::onFlip(const PresentFrameInfo& info) {
 void DebugOverlay::fail(const char* what) {
     failed_.store(true, std::memory_order_relaxed);
     logWarn("tox2: overlay: {} failed, overlay disabled", what);
+    // Without the overlay there is no start screen to ask on; the game runs as Versus, as it did before the choice.
+    if (gameModeOpen()) {
+        setGameMode(GameMode::Versus);
+        logInfo("tox2: game mode: Versus (no start screen)");
+    }
     shutdown();
 }
 
@@ -298,8 +323,39 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
 
     ImGui_ImplVulkan_NewFrame();
     ImGui::NewFrame();
+    if (gameModeOpen()) {
+        if (const int move = start_move_.exchange(0, std::memory_order_relaxed); move != 0) {
+            start_highlight_ = std::clamp(start_highlight_ + move, 0, 1);
+        }
+        bool confirm = start_confirm_.exchange(false, std::memory_order_relaxed);
+        // Both controllers can choose: up and down on the d-pad or a stick move, Cross or Circle picks. The pad
+        // provider is set before the guest runs and the start screen draws only once the game flips, so the provider
+        // is not replaced under this poll; its poll reads a snapshot and does not block.
+        static DialogInput pad_inputs[2] = {DialogInput({PadButton::Cross, PadButton::Circle}),
+                                            DialogInput({PadButton::Cross, PadButton::Circle})};
+        for (std::uint32_t port = 0; port < 2; ++port) {
+            const PadPortState pad = pollHostPad(port);
+            const auto actions = pad_inputs[port].update(pad.connected ? padSampleFromState(pad) : PadSample{},
+                                                         DialogInput::Clock::now());
+            for (const DialogAction action : actions) {
+                if (action == DialogAction::Up) start_highlight_ = 0;
+                if (action == DialogAction::Down) start_highlight_ = 1;
+                if (action == DialogAction::Accept || action == DialogAction::Back) confirm = true;
+            }
+        }
+        if (const std::optional<GameMode> picked = drawStartScreen(start_highlight_, confirm)) {
+            setGameMode(*picked);
+            logInfo("tox2: game mode: {} (start screen)", *picked == GameMode::Versus ? "Versus" : "Vanilla");
+        }
+    }
     if (visible()) drawOverlayWindow(state_, sources_);
-    if (pvpVisible()) drawPvpWindow();
+    if (pvpVisible()) {
+        if (versusMode()) {
+            drawPvpWindow();
+        } else {
+            drawTrainerWindow();
+        }
+    }
     if (hudVisible()) drawPvpHud(state_);
     ImGui::Render();
 

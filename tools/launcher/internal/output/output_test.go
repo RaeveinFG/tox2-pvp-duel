@@ -118,7 +118,7 @@ func snapshot(t *testing.T, dir string) map[string][32]byte {
 
 func place(t *testing.T, tr tree, gameDir, hddDir string) []string {
 	t.Helper()
-	warnings, err := Place(tr.src, gameDir, hddDir, tr.crtDLLs, nopProgress{})
+	warnings, err := Place(tr.src, gameDir, "", hddDir, tr.crtDLLs, nopProgress{})
 	if err != nil {
 		t.Fatalf("Place: %v", err)
 	}
@@ -242,7 +242,7 @@ func TestPlaceRejectsRelativeHddDir(t *testing.T) {
 	stubImports(t)
 	tr := newTree(t, "avcodec-63.dll", "v1")
 	gameDir := t.TempDir()
-	if _, err := Place(tr.src, gameDir, "hdd", tr.crtDLLs, nopProgress{}); err == nil {
+	if _, err := Place(tr.src, gameDir, "", "hdd", tr.crtDLLs, nopProgress{}); err == nil {
 		t.Fatal("a relative hddDir was accepted")
 	}
 	if _, err := os.Stat(filepath.Join(gameDir, "tox2-pvp")); !os.IsNotExist(err) {
@@ -394,7 +394,7 @@ func TestExeInUseFails(t *testing.T) {
 
 	unlock := lockForRun(t, filepath.Join(bin, "tox2_game.exe"))
 	defer unlock()
-	_, err := Place(newTree(t, "avcodec-63.dll", "v2").src, gameDir, hddDir, newTree(t, "avcodec-63.dll", "v2").crtDLLs, nopProgress{})
+	_, err := Place(newTree(t, "avcodec-63.dll", "v2").src, gameDir, "", hddDir, newTree(t, "avcodec-63.dll", "v2").crtDLLs, nopProgress{})
 	if err == nil {
 		t.Fatal("placing over a running exe succeeded")
 	}
@@ -418,7 +418,7 @@ func TestIncompleteBuildLeavesOldVersion(t *testing.T) {
 	if err := os.Remove(filepath.Join(broken.src, "generated", "inputs", "EBOOT.elf")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Place(broken.src, gameDir, hddDir, broken.crtDLLs, nopProgress{}); err == nil {
+	if _, err := Place(broken.src, gameDir, "", hddDir, broken.crtDLLs, nopProgress{}); err == nil {
 		t.Fatal("an incomplete build output was placed")
 	}
 	if !sameSnapshot(before, snapshot(t, bin)) {
@@ -584,5 +584,15 @@ func TestCopySavesWithoutNormalSaves(t *testing.T) {
 	hddDir := filepath.Join(t.TempDir(), "tox2-pvp", "hdd")
 	if msg, err := CopySaves(hddDir); err != nil || msg != "" {
 		t.Errorf("CopySaves = %q, %v; want nothing", msg, err)
+	}
+}
+
+func TestConfigPointsAtTheDiscImage(t *testing.T) {
+	text, err := renderConfig(configKeys("Tales of Xillia 2 (Japan).iso", "C:/hdd"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(text), `"game_dir": "../../Tales of Xillia 2 (Japan).iso",`) {
+		t.Errorf("config.json:\n%s", text)
 	}
 }

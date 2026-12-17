@@ -178,10 +178,9 @@ std::uint32_t vfsError(VfsStatus status) { return status == VfsStatus::NotMounte
 std::uint32_t notFoundOrNotDir(const stdfs::path& host) {
     for (stdfs::path parent = host.parent_path(); !parent.empty() && parent != parent.parent_path();
          parent = parent.parent_path()) {
-        std::error_code ec;
-        const stdfs::file_status status = stdfs::status(parent, ec);
-        if (stdfs::exists(status)) {
-            return stdfs::is_directory(status) ? kCellEnoent : kCellEnotdir;
+        const host::PathKind kind = host::pathKind(parent);
+        if (kind != host::PathKind::Missing) {
+            return kind == host::PathKind::Directory ? kCellEnoent : kCellEnotdir;
         }
     }
     return kCellEnoent;
@@ -231,10 +230,9 @@ std::uint32_t openFile(std::string_view path, std::int32_t flags, std::uint32_t&
         return vfsError(res.status);
     }
 
-    std::error_code ec;
-    const stdfs::file_status status = stdfs::status(res.host, ec);
-    const bool exists = stdfs::exists(status);
-    if (stdfs::is_directory(status)) {
+    const host::PathKind kind = host::pathKind(res.host);
+    const bool exists = kind != host::PathKind::Missing;
+    if (kind == host::PathKind::Directory) {
         return kCellEisdir;
     }
 
@@ -319,23 +317,19 @@ std::uint32_t openDirectory(std::string_view path, std::uint32_t& fd) {
             object->entries.push_back({std::move(name), true});
         }
     } else {
-        std::error_code ec;
-        const stdfs::file_status status = stdfs::status(res.host, ec);
-        if (!stdfs::exists(status)) {
+        const host::PathKind kind = host::pathKind(res.host);
+        if (kind == host::PathKind::Missing) {
             return notFoundOrNotDir(res.host);
         }
-        if (!stdfs::is_directory(status)) {
+        if (kind != host::PathKind::Directory) {
             return kCellEnotdir;
         }
-        stdfs::directory_iterator it(res.host, stdfs::directory_options::skip_permission_denied, ec);
-        for (const stdfs::directory_iterator end; !ec && it != end; it.increment(ec)) {
-            const std::u8string name = it->path().filename().u8string();
-            std::error_code type_ec;
-            object->entries.push_back(
-                    {std::string(reinterpret_cast<const char*>(name.data()), name.size()), it->is_directory(type_ec)});
-        }
-        if (ec) {
+        auto listed = host::listDirectory(res.host);
+        if (!listed) {
             return kCellEio;
+        }
+        for (host::DirectoryEntry& entry : *listed) {
+            object->entries.push_back({std::move(entry.name), entry.is_dir});
         }
     }
 
@@ -658,7 +652,7 @@ std::uint32_t fsMkdirGuest(std::uint8_t* base, std::uint32_t path_addr) {
         code = kCellErofs;
     } else {
         std::error_code ec;
-        if (stdfs::exists(stdfs::symlink_status(res.host, ec))) {
+        if (stdfs::exists(stdfs::symlink_status(res.host, ec)) || host::pathKind(res.host) != host::PathKind::Missing) {
             code = kCellEexist;
         } else if (res.protected_parent) {
             code = kCellEacces;
@@ -682,8 +676,7 @@ std::uint32_t fsUnlinkGuest(std::uint8_t* base, std::uint32_t path_addr) {
     } else if (res.status != VfsStatus::Ok) {
         code = vfsError(res.status);
     } else {
-        std::error_code ec;
-        if (stdfs::is_directory(stdfs::status(res.host, ec))) {
+        if (host::pathKind(res.host) == host::PathKind::Directory) {
             code = kCellEisdir;
         } else if (res.read_only) {
             code = kCellErofs;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <functional>
 #include <iterator>
 #include <utility>
 
@@ -63,11 +64,8 @@ void centredText(const char* text, const ImVec4& color, bool glow) {
     ImGui::TextColored(color, "%s", text);
 }
 
-void drawContents(Backend& backend) {
-    const Theme theme = backend.theme();
-    const bool in_battle = backend.inBattle();
-    const bool running = backend.matchRunning();
-
+// The gradient behind the window and the banner with its subtitle, shared by every themed window.
+void drawBanner(const Theme& theme, const char* banner, const char* subtitle) {
     // Background gradient, under everything drawn after it.
     {
         const ImVec2 from = ImGui::GetWindowPos();
@@ -83,11 +81,18 @@ void drawContents(Backend& backend) {
 
     // Banner and subtitle.
     ImGui::SetWindowFontScale(1.7f);
-    centredText(backend.banner(), toImVec4(theme.accent), theme.banner_glow);
+    centredText(banner, toImVec4(theme.accent), theme.banner_glow);
     ImGui::SetWindowFontScale(0.85f);
-    centredText(backend.subtitle(), toImVec4(theme.subtitle), false);
+    centredText(subtitle, toImVec4(theme.subtitle), false);
     ImGui::SetWindowFontScale(1.0f);
     ImGui::Separator();
+}
+
+void drawContents(Backend& backend) {
+    const Theme theme = backend.theme();
+    const bool in_battle = backend.inBattle();
+    const bool running = backend.matchRunning();
+    drawBanner(theme, backend.banner(), backend.subtitle());
 
     // Fighters.
     const std::vector<Fighter> roster = backend.roster();
@@ -196,9 +201,22 @@ bool choice(const Theme& theme, const char* label, bool chosen) {
 }
 
 void drawWindow(Backend& backend, float scale, float x, float y) {
+    drawThemedWindow(backend.windowTitle(), backend.theme(), scale, x, y,
+                     [&backend](const Theme&) { drawContents(backend); });
+}
+
+void drawThemedWindow(const char* title, const char* banner, const char* subtitle, const Theme& theme, float scale,
+                      float x, float y, const std::function<void(const Theme&)>& body) {
+    drawThemedWindow(title, theme, scale, x, y, [&](const Theme& t) {
+        drawBanner(t, banner, subtitle);
+        body(t);
+    });
+}
+
+void drawThemedWindow(const char* title, const Theme& theme, float scale, float x, float y,
+                      const std::function<void(const Theme&)>& contents) {
     ImGui::SetNextWindowPos(ImVec2(x, y), ImGuiCond_FirstUseEver);
     // The game's look, pushed around this window alone so the host's other windows keep their style.
-    const Theme theme = backend.theme();
     const Color title_collapsed{theme.title.r, theme.title.g, theme.title.b, 0.8f};
     const Color separator{theme.border.r, theme.border.g, theme.border.b, 0.45f};
     const Color slider_grab{theme.accent.r * 0.92f, theme.accent.g * 0.88f, theme.accent.b * 0.85f, 1.0f};
@@ -237,12 +255,12 @@ void drawWindow(Backend& backend, float scale, float x, float y) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * scale, 10.0f * scale));
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f * scale, 6.0f * scale));
     constexpr int kStyleVars = 8;
-    const bool open = ImGui::Begin(backend.windowTitle(), nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    const bool open = ImGui::Begin(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize);
     // The window frame is drawn by Begin in the gold border color; the controls inside get the frame border color,
     // and buttons their own text color.
     ImGui::PushStyleColor(ImGuiCol_Border, toImVec4(theme.frame_border));
     ImGui::PushStyleColor(ImGuiCol_Text, toImVec4(theme.text));
-    if (open) drawContents(backend);
+    if (open) contents(theme);
     ImGui::PopStyleColor(2);
     ImGui::End();
     ImGui::PopStyleVar(kStyleVars);

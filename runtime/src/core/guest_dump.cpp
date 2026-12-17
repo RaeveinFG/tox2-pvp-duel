@@ -492,6 +492,22 @@ int removeAllGear() {
 
 bool allGearGiven() { return g_all_gear.load(); }
 
+int giveAllItems() {
+    constexpr std::uint32_t kConsumableFirst = 0x001u;
+    constexpr std::uint32_t kConsumableLast = 0x0ffu;
+    const std::uint32_t at = itemTable();
+    if (at == 0) return 0;
+    std::uint8_t* table = process().memory.base() + at;
+    int raised = 0;
+    for (std::uint32_t id = kConsumableFirst; id <= kConsumableLast; ++id) {
+        if (table[id * 2u] >= kItemStackMax) continue;
+        table[id * 2u] = kItemStackMax;
+        ++raised;
+    }
+    logInfo("ITEMS: all items given, {} ids raised to {}", raised, kItemStackMax);
+    return raised;
+}
+
 bool restoreItems() {
     if (g_kept_items.empty()) return true;
     const std::uint32_t at = itemTable();

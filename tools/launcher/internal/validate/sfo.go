@@ -74,3 +74,15 @@ func parseSFOStrings(data []byte) (map[string]string, error) {
 	}
 	return out, nil
 }
+
+// TitleID returns the TITLE_ID of a PARAM.SFO held in data.
+func TitleID(data []byte) (string, error) {
+	if len(data) > maxSFOSize {
+		return "", errors.New("PARAM.SFO is too large")
+	}
+	strs, err := parseSFOStrings(data)
+	if err != nil {
+		return "", err
+	}
+	return strs["TITLE_ID"], nil
+}

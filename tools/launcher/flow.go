@@ -32,7 +32,7 @@ type steps struct {
 	resolvePaths func(gameDir, pup string, interactive, noDialogs bool) (string, string, error)
 	interactive  func() bool
 	hddDir       func() (string, error)
-	check        func(gameDir, pup, hddDir string, t pins.Target, p ui.Progress) []validate.Problem
+	check        func(disc validate.Disc, pup, hddDir string, t pins.Target, p ui.Progress) []validate.Problem
 	resolveWork  func(override string) (workdir.Dir, error)
 	checkSpace   func(d workdir.Dir, gameDir string) error
 	confirm      func(question string) (bool, error)
@@ -53,7 +53,7 @@ type steps struct {
 
 	defaultJobs func() (int, error)
 	runBuild    func(ctx context.Context, cmds []build.Command, env []string, s *workdir.State, log io.Writer, p ui.Progress) error
-	place       func(src, gameDir, hddDir string, crtDLLs []string, p ui.Progress) ([]string, error)
+	place       func(src, gameDir, image, hddDir string, crtDLLs []string, p ui.Progress) ([]string, error)
 
 	// After the build, Windows only; nil skips them (tests, other systems).
 	shortcut  func(exe string) (string, error) // makes the desktop shortcut and returns its path
@@ -240,10 +240,17 @@ func (f *flow) execute(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if problems := s.check(gameDir, pup, hddDir, f.target, p); len(problems) > 0 {
+	disc, closeDisc, err := f.openDisc(gameDir)
+	if err != nil {
+		return err
+	}
+	defer closeDisc()
+	// The game is placed in <gameDir>/tox2-pvp: in the disc folder, or next to the disc image.
+	gameDir = disc.Root
+	if problems := s.check(disc, pup, hddDir, f.target, p); len(problems) > 0 {
 		return &inputsRefusedError{problems}
 	}
-	if err := saveLastInputs(hddDir, lastInputs{GameDir: gameDir, Pup: pup}); err != nil {
+	if err := saveLastInputs(hddDir, lastInputs{GameDir: disc.Path, Pup: pup}); err != nil {
 		f.warn("The chosen files could not be remembered for the next update (%v).", err)
 	}
 
@@ -317,7 +324,7 @@ func (f *flow) execute(ctx context.Context) error {
 
 	// The inputs are copied while the player is still here: a file that changed
 	// after validation is found now, not after the downloads.
-	if err := f.copyInputs(d, gameDir, pup, state); err != nil {
+	if err := f.copyInputs(d, disc, pup, state); err != nil {
 		return err
 	}
 
@@ -370,7 +377,11 @@ func (f *flow) execute(ctx context.Context) error {
 	}
 
 	// The output.
-	placeWarnings, err := s.place(d.Src(), gameDir, hddDir, msvc.CRTDLLs, p)
+	image := ""
+	if disc.Image {
+		image = filepath.Base(disc.Path)
+	}
+	placeWarnings, err := s.place(d.Src(), gameDir, image, hddDir, msvc.CRTDLLs, p)
 	if err != nil {
 		return err
 	}
@@ -522,7 +533,7 @@ func (f *flow) ask(ctx context.Context, question string) (bool, error) {
 
 // copyInputs copies EBOOT.BIN and the PUP into the work directory unless an
 // earlier run of this state has done it and both copies are still there.
-func (f *flow) copyInputs(d workdir.Dir, gameDir, pup string, state *workdir.State) error {
+func (f *flow) copyInputs(d workdir.Dir, disc validate.Disc, pup string, state *workdir.State) error {
 	const step = "copy-inputs"
 	copies := []string{filepath.Join(d.Inputs(), "EBOOT.BIN"), filepath.Join(d.Inputs(), "PS3UPDAT.PUP")}
 	if state.Done(step) {
@@ -536,7 +547,7 @@ func (f *flow) copyInputs(d workdir.Dir, gameDir, pup string, state *workdir.Sta
 			return nil
 		}
 	}
-	eboot := filepath.Join(gameDir, "PS3_GAME", "USRDIR", "EBOOT.BIN")
+	eboot := func() (io.ReadCloser, int64, error) { return disc.Open("PS3_GAME/USRDIR/EBOOT.BIN") }
 	if err := d.CopyInputs(eboot, pup, f.target, f.p); err != nil {
 		return err
 	}

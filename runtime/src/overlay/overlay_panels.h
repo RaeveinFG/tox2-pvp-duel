@@ -11,6 +11,8 @@ namespace tox2 {
 void drawOverlayWindow(OverlayState& state, const OverlaySources& sources);
 // The PvP window (F2).
 void drawPvpWindow();
+// The Vanilla game's F2 window: All Items, All Gear and the party pickers.
+void drawTrainerWindow();
 // The PvP HUD (F5): FPS, the 1v1 state, both players' HP and the rules switched on, in a window that takes no input.
 void drawPvpHud(const OverlayState& state);
 // F3: starts the 1v1 match as the PvP window's button does (in battle only), or ends a running one.
