@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"tox2-recomp/tools/launcher/internal/build"
+	"tox2-recomp/tools/launcher/internal/english"
 	"tox2-recomp/tools/launcher/internal/fetch"
 	"tox2-recomp/tools/launcher/internal/output"
 	"tox2-recomp/tools/launcher/internal/pins"
@@ -232,11 +233,11 @@ func (f *flow) execute(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	gameIn, pupIn, usaIn, err := f.offerLastInputs(ctx, hddDir)
+	last, err := f.offerLastInputs(ctx, hddDir)
 	if err != nil {
 		return err
 	}
-	gameDir, pup, err := s.resolvePaths(gameIn, pupIn, s.interactive(), f.o.noDialogs)
+	gameDir, pup, err := s.resolvePaths(last.GameDir, last.Pup, s.interactive(), f.o.noDialogs)
 	if err != nil {
 		return err
 	}
@@ -250,11 +251,13 @@ func (f *flow) execute(ctx context.Context) error {
 	if problems := s.check(disc, pup, hddDir, f.target, p); len(problems) > 0 {
 		return &inputsRefusedError{problems}
 	}
-	usa, err := f.resolveUSA(usaIn)
+	usa, err := f.resolveUSA(last.USA)
 	if err != nil {
 		return err
 	}
 	var eng *englishText
+	var dlc *english.DLC
+	dlcIn := ""
 	if usa != "" {
 		e, closeEnglish, err := f.prepareEnglish(disc, usa)
 		if err != nil {
@@ -262,10 +265,21 @@ func (f *flow) execute(ctx context.Context) error {
 		}
 		defer closeEnglish()
 		eng = e
+		if dlcIn, err = f.resolveDLC(last.DLC); err != nil {
+			return err
+		}
+		if dlcIn != "" {
+			if dlc, err = f.prepareDLC(dlcIn); err != nil {
+				return err
+			}
+		}
 	} else {
 		f.say("English text: no North American copy given, the game text stays Japanese.")
+		if f.o.dlcDir != "" {
+			f.warn("The English DLC needs the English text (--usa-dir); the DLC is not installed.")
+		}
 	}
-	if err := saveLastInputs(hddDir, lastInputs{GameDir: disc.Path, Pup: pup, USA: usa}); err != nil {
+	if err := saveLastInputs(hddDir, lastInputs{GameDir: disc.Path, Pup: pup, USA: usa, DLC: dlcIn}); err != nil {
 		f.warn("The chosen files could not be remembered for the next update (%v).", err)
 	}
 
@@ -408,6 +422,11 @@ func (f *flow) execute(ctx context.Context) error {
 			return err
 		}
 	}
+	if dlc != nil {
+		if err := f.installDLC(hddDir, dlc); err != nil {
+			return err
+		}
+	}
 	// The PvP build keeps its own saves, started as a copy of the normal build's.
 	if msg, err := output.CopySaves(hddDir); err != nil {
 		f.warn("%v. The PvP build starts without saves; copy them into %s by hand.", err, hddDir)
@@ -440,32 +459,36 @@ func (f *flow) execute(ctx context.Context) error {
 // offerLastInputs returns the inputs to use: the ones given as arguments, else the ones of the last
 // run when the player keeps them, else empty (the dialogs open). Without a console to ask on, the
 // remembered ones are used as they are.
-func (f *flow) offerLastInputs(ctx context.Context, hddDir string) (string, string, string, error) {
+func (f *flow) offerLastInputs(ctx context.Context, hddDir string) (lastInputs, error) {
 	if f.o.gameDir != "" || f.o.pup != "" {
-		return f.o.gameDir, f.o.pup, "", nil
+		return lastInputs{GameDir: f.o.gameDir, Pup: f.o.pup}, nil
 	}
 	last, ok := loadLastInputs(hddDir)
 	if !ok {
-		return "", "", "", nil
+		return lastInputs{}, nil
 	}
-	usa := usaRemembered(last.USA)
+	last.USA = existing(last.USA)
+	last.DLC = existing(last.DLC)
+	if last.USA == "" {
+		last.DLC = ""
+	}
 	f.say("Files from the last run:")
 	f.say("  disc:          %s", last.GameDir)
 	f.say("  PS3UPDAT.PUP:  %s", last.Pup)
-	if usa != "" {
-		f.say("  English from: %s", usa)
+	if last.USA != "" {
+		f.say("  English from: %s", last.USA)
+	}
+	if last.DLC != "" {
+		f.say("  DLC from:     %s", last.DLC)
 	}
 	if !f.s.interactive() {
-		return last.GameDir, last.Pup, usa, nil
+		return last, nil
 	}
 	same, err := f.ask(ctx, "Use the same files again?")
-	if err != nil {
-		return "", "", "", err
+	if err != nil || !same {
+		return lastInputs{}, err
 	}
-	if !same {
-		return "", "", "", nil
-	}
-	return last.GameDir, last.Pup, usa, nil
+	return last, nil
 }
 
 // offerStart asks whether to start the game now. It only asks on a console; a failed start is shown

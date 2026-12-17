@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"errors"
 	"fmt"
@@ -144,8 +145,8 @@ func (f *flow) installEnglish(_ context.Context, hddDir string, e *englishText) 
 	return nil
 }
 
-// usaRemembered returns the remembered North American copy when it still exists.
-func usaRemembered(path string) string {
+// existing returns a remembered path when it still exists.
+func existing(path string) string {
 	if path == "" {
 		return ""
 	}
@@ -153,4 +154,59 @@ func usaRemembered(path string) string {
 		return ""
 	}
 	return path
+}
+
+// resolveDLC returns the player's decrypted DLC to translate: the argument,
+// else the remembered one, else the one the player picks. An empty result
+// installs no DLC.
+func (f *flow) resolveDLC(remembered string) (string, error) {
+	if f.o.dlcDir != "" {
+		return filepath.Abs(f.o.dlcDir)
+	}
+	if remembered != "" {
+		return remembered, nil
+	}
+	if !f.s.interactive() || f.o.noDialogs {
+		return "", nil
+	}
+	return ui.PickDLC()
+}
+
+// prepareDLC checks the player's DLC (a folder or a zip) and builds its
+// English text, before anything is downloaded.
+func (f *flow) prepareDLC(in string) (*english.DLC, error) {
+	refuse := func(err error) error {
+		return &inputsRefusedError{[]validate.Problem{{Path: in, Message: fmt.Sprintf(
+			"The DLC cannot be used: %v. The launcher needs the DLC already decrypted; it does not decrypt anything.", err)}}}
+	}
+	var fsys fs.FS
+	if strings.EqualFold(filepath.Ext(in), ".zip") {
+		zr, err := zip.OpenReader(in)
+		if err != nil {
+			return nil, refuse(err)
+		}
+		defer zr.Close()
+		fsys = zr
+	} else {
+		fsys = os.DirFS(in)
+	}
+	dlc, err := english.OpenDLC(fsys)
+	if err != nil {
+		return nil, refuse(err)
+	}
+	f.say("English DLC: %d of 14 packs found (%s), %d translated here",
+		len(dlc.Packs), strings.Join(dlc.Packs, ", "), dlc.Translated)
+	if len(dlc.Ignored) > 0 {
+		f.warn("These USRDIR folders are not DLC of this game and are not installed: %s.", strings.Join(dlc.Ignored, ", "))
+	}
+	return dlc, nil
+}
+
+// installDLC writes the English DLC into the save location.
+func (f *flow) installDLC(hddDir string, dlc *english.DLC) error {
+	if err := english.InstallDLC(hddDir, dlc); err != nil {
+		return fmt.Errorf("write the English DLC into %s: %w", english.DLCDir(hddDir), err)
+	}
+	f.say("English DLC: written to %s", english.DLCDir(hddDir))
+	return nil
 }

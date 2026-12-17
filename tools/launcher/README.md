@@ -82,13 +82,33 @@ the SHA-256 of the English patch it reproduces, so every player gets the same fi
 
 The launcher contains no text of the game: the English text is built from your two discs on your
 computer, and it must not be shared. The method is the English text patch by RaeveinFG and Raven;
-the archive format follows [TLTool](https://github.com/DaZombieKiller/TalesOfTools) (MIT). The
-English DLC text is not part of the launcher.
+the archive format follows [TLTool](https://github.com/DaZombieKiller/TalesOfTools) (MIT).
+
+### English DLC
+
+The downloadable content (costumes and items) has text that neither disc has in English. **DLC English
+translation by Raven**: her translation of its 76 text lines is part of the launcher, with her
+permission. After the North American copy the PvP launcher asks for your own DLC; type `s` to skip,
+or pass `--dlc-dir`. Give it one of these:
+
+- **Your DLC, already decrypted**: the `BLJS10188` folder with `PARAM.SFO` and `USRDIR/<number>/`
+  holding `FILEHEADER.EDAT` and `TLFILE.EDAT` as plain archives. The launcher does not decrypt
+  anything and holds no key: an encrypted file is refused, so decrypt your DLC first with a tool of
+  your choice. Any subset of the 14 packs works.
+- **The DLC English patch's zip**, if you already have it. The launcher does not download it and
+  does not say where to get it.
+
+Each pair is checked by SHA-256 against the original and against the English build, so only the
+known release of the DLC is accepted. The Japanese text tables of each pair are rebuilt with the
+English lines and appended in the same way as for the disc, and the result is checked against the
+English build. The DLC is written to `dev_hdd0/game/BLJS10188` in the save location; other files
+there are kept. The English DLC needs the English text: without a North American copy it is skipped.
+The decrypted DLC files and the English result are game data and must not be shared.
 
 At the end the PvP launcher puts a **Tales of Xillia 2 PvP** shortcut on your desktop (replaced on every
 run) and asks whether to start the game now. The window stays open until you press Enter.
 
-The PvP launcher remembers the disc folder, the PUP and the North American copy of the last run in
+The PvP launcher remembers the disc folder, the PUP, the North American copy and the DLC of the last run in
 `%LOCALAPPDATA%\tox2-pvp\launcher-inputs.json`. A later release shows them and asks
 `Use the same files again?`; answer `n` to pick others. `--game-dir` and `--pup` always win over them.
 
@@ -103,6 +123,7 @@ tox2-launcher.exe --game-dir "<game-dir>" --pup "<path>\PS3UPDAT.PUP"
 | `--game-dir DIR` | The decrypted disc folder, or a decrypted `.iso`. A folder dialog opens if it is omitted. |
 | `--pup FILE` | `PS3UPDAT.PUP`. A file dialog opens if it is omitted. |
 | `--usa-dir DIR` | The North American disc (BLUS31397), folder or `.iso`, for the [English text](#english-text). Without it, and with `--no-dialogs`, the text stays Japanese. |
+| `--dlc-dir DIR` | Your decrypted DLC (the `BLJS10188` folder) or the DLC English patch's zip, for the [English DLC](#english-dlc). It needs `--usa-dir`. |
 | `--no-dialogs` | Never open a dialog. A missing `--game-dir` or `--pup` is then a usage error. |
 | `--work-dir DIR` | The work directory. It must follow [the path rule](#the-work-directory). |
 | `--jobs N` | The number of parallel compile jobs. The default depends on the CPU count and the memory. |

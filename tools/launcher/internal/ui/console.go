@@ -172,6 +172,30 @@ func PickUSACopy() (string, error) {
 	return filepath.Abs(picked)
 }
 
+// PickDLC asks for the player's decrypted DLC, as the BLJS10188 folder or the
+// DLC English patch's zip, and returns its path; an empty path installs no DLC.
+func PickDLC() (string, error) {
+	fmt.Fprintln(stdout, "English DLC: the launcher translates your own DLC, already decrypted (the BLJS10188 folder).")
+	fmt.Fprint(stdout, "Is it a folder or a zip? Type f for folder, z for zip, or s to skip [s] ")
+	line, err := stdin.ReadString('\n')
+	if err != nil && line == "" {
+		return "", fmt.Errorf("read answer: %w", err)
+	}
+	var picked string
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "f", "folder":
+		picked, err = PickFolder("Select the decrypted DLC folder (BLJS10188, the one that contains USRDIR)")
+	case "z", "zip":
+		picked, err = PickFile("Select the DLC zip", [][2]string{{"Zip archive (*.zip)", "*.zip"}, {"All files", "*.*"}})
+	default:
+		return "", nil
+	}
+	if err != nil {
+		return "", dialogError("--dlc-dir", err)
+	}
+	return filepath.Abs(picked)
+}
+
 // dialogError keeps a cancel as ErrCancelled and turns a missing dialog into a
 // usage error that names the flag to use instead.
 func dialogError(flagName string, err error) error {

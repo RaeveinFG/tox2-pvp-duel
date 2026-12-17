@@ -51,6 +51,8 @@ Inputs:
   --pup FILE            PS3UPDAT.PUP; a file dialog opens if omitted
   --usa-dir DIR|ISO     the North American disc (BLUS31397), folder or .iso, for the
                         English text; without it the text stays Japanese
+  --dlc-dir DIR|ZIP     your decrypted DLC (the BLJS10188 folder) or the DLC English
+                        patch's zip, for the DLC in English; needs --usa-dir
   --no-dialogs          never open a dialog; a missing input is a usage error
 
 Build:
@@ -76,7 +78,7 @@ Exit codes: 0 success, 1 failure, 2 usage error, 3 input refused by validation,
 
 type options struct {
 	gameDir, pup, workDir     string
-	usaDir                    string
+	usaDir, dlcDir            string
 	jobs                      int
 	forceXwin, acceptLicenses bool
 	skipGameInput, keepWork   bool
@@ -109,6 +111,7 @@ func parseArgs(args []string) (options, error) {
 	fs.StringVar(&o.gameDir, "game-dir", "", "")
 	fs.StringVar(&o.pup, "pup", "", "")
 	fs.StringVar(&o.usaDir, "usa-dir", "", "")
+	fs.StringVar(&o.dlcDir, "dlc-dir", "", "")
 	fs.StringVar(&o.workDir, "work-dir", "", "")
 	fs.IntVar(&o.jobs, "jobs", 0, "")
 	fs.BoolVar(&o.forceXwin, "force-xwin", false, "")

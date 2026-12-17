@@ -16,6 +16,8 @@ type lastInputs struct {
 	// USA is the North American copy the English text came from; empty for
 	// the Japanese text.
 	USA string `json:"usa_dir,omitempty"`
+	// DLC is the decrypted DLC folder or zip the English DLC came from.
+	DLC string `json:"dlc_dir,omitempty"`
 }
 
 // lastInputsPath keeps the file next to the PvP saves (%LOCALAPPDATA%\tox2-pvp), which outlives the
