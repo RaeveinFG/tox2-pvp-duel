@@ -1,5 +1,6 @@
 // Guest threads (one host thread each), the guest lock, PPU slots, blocking waits and the supervisor.
 
+#include "core/versus_title.h"
 #include "core/threads.h"
 
 #include "core/game_mode.h"
@@ -1916,6 +1917,8 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
         // Hide: logic position and model-node height before the move.
         static std::array<std::array<std::uint32_t, 3>, kSlots> hiddenFrom{};
         static std::array<std::uint32_t, kSlots> hideFrames{};  // nonzero while hidden
+        // Each enemy's position when it was classified, before it moved: Local VS puts player 2 there.
+        static std::array<std::array<std::uint32_t, 3>, kSlots> spawnAt{};
         static std::array<std::uint32_t, kSlots> hiddenNode{};
         static std::array<std::uint32_t, kSlots> hiddenNodeY{};
         static std::array<bool, tox2::kPvpPartySlots> applied{};
@@ -1938,7 +1941,19 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
         static std::array<std::uint32_t, tox2::kPvpPartySlots> reviveTries{};  // Life Bottles resent after a failure
         static std::array<bool, tox2::kPvpPartySlots> wasDown{};
         static std::array<bool, tox2::kPvpPartySlots> koLatch{};  // a player knocked out and not yet standing
+        static std::uint32_t fleeObject = 0;      // Local VS: the battle's flee object, see the flee below
+        static std::uint32_t hudHiddenCount = 0;  // Local VS: game HUD objects made transparent last frame
+        static std::uint32_t recallChanceAt = 0;  // Local VS: Recall's chance in the skill table, see below
+        static std::uint32_t recallChanceSaved = 0;
+        static std::array<bool, tox2::kPvpPartySlots> reviveRequested{};  // Local VS: stand-up asked, not seen yet
+        static std::array<bool, tox2::kPvpPartySlots> loserFrozen{};      // Local VS: K.O.'d loser held still
+        static std::array<std::uint8_t, tox2::kPvpPartySlots> loserTick{};
+        static std::array<bool, tox2::kPvpPartySlots> tpHeld{};  // Local VS: TP kept during the round intro
+        static std::array<std::uint32_t, tox2::kPvpPartySlots> tpHeldAt{};
         static std::array<std::chrono::steady_clock::time_point, tox2::kPvpPartySlots> fallbackAt{};
+        static std::array<bool, tox2::kPvpPartySlots> stoodUpRefilled{};
+        static std::array<std::chrono::steady_clock::time_point, tox2::kPvpPartySlots>
+                koSince{};                     // when KO'd  // Local VS: full HP given after this revive
         static std::int32_t backOffPort = -1;  // pad of the winner while the back-off runs
         static std::chrono::steady_clock::time_point backOffStart{};
         static std::uint32_t backOffRunner = 0;  // winner's actor while the back-off runs
@@ -1972,11 +1987,160 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
             reviveTries = {};
             wasDown = {};
             koLatch = {};
+            reviveRequested = {};
+            loserFrozen = {};
             fallbackAt = {};
             backOffPort = -1;
             tox2::detail::g_pvp_forced_port.store(-1);
             for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; k++) tox2_pvp_pad_actors[k] = 0u;
             tox2::logInfo("PVP: slot base 0x{:x} (player 1)", slotBase);
+        }
+        // Local VS: the skill Recall (id 0x90) stands a knocked-out fighter up when fn_59c00 rolls 0..99 under the
+        // skill table's chance (40) at the knock-out hit, once per battle: the roll needs actor+0x1a0 bit 0x40000
+        // clear, and a success sets it (flag 0x92). The duel sets the chance to 100 and clears the flag on standing
+        // fighters, so it works every round; the loser is frozen from the K.O. until both are back at their starts, so
+        // they stand up there. The first battle frame outside Local VS puts the chance back. The table is found from
+        // 0x10bcb20: header = *(*(0x10bcb20) + 0x4c), entries at header + *header, *(header + 4) of them, 0x9c bytes
+        // each, id first, chance at +0x14 (fn_54ca04).
+        if (actor == slotBase) {
+            constexpr std::uint32_t kRecall = 0x90u;
+            constexpr std::uint32_t kSkillTableRoot = 0x010bcb20u;
+            constexpr std::uint32_t kEntryBytes = 0x9cu;
+            const bool duel = tox2::pvpLocalVsDuel();
+            if (recallChanceAt == 0u && duel) {
+                const std::uint32_t root = tox2Read32(base, kSkillTableRoot);
+                const std::uint32_t header = root != 0u && tox2::process().memory.isCommitted(root + 0x4cu, 4u)
+                                                     ? tox2Read32(base, root + 0x4cu)
+                                                     : 0u;
+                if (header != 0u && tox2::process().memory.isCommitted(header, 8u)) {
+                    const std::uint32_t first = header + tox2Read32(base, header);
+                    const std::uint32_t count = tox2Read32(base, header + 4u);
+                    if (count < 4096u && tox2::process().memory.isCommitted(first, count * kEntryBytes)) {
+                        for (std::uint32_t i = 0; i < count; ++i) {
+                            const std::uint32_t entry = first + i * kEntryBytes;
+                            if (tox2Read32(base, entry) == kRecall) {
+                                recallChanceAt = entry + 0x14u;
+                                recallChanceSaved = tox2Read32(base, recallChanceAt);
+                                tox2Write32(base, recallChanceAt, 100u);
+                                tox2::logInfo("PVP: Local VS, Recall chance {} -> 100", recallChanceSaved);
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else if (recallChanceAt != 0u && !duel) {
+                tox2Write32(base, recallChanceAt, recallChanceSaved);
+                tox2::logInfo("PVP: Recall chance back to {}", recallChanceSaved);
+                recallChanceAt = 0u;
+            }
+            for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; ++k) {
+                const std::uint32_t fighter = slotBase + k * kSlotStride;
+                if (!rangeOk(fighter, kActorBytes)) continue;
+                const std::uint32_t word = tox2Read32(base, fighter + 0x28u);
+                // The K.O.'d loser: no tick (+0x29) until the round flow lets them stand up, or the duel ends.
+                if (loserFrozen[k] && !duel) {
+                    tox2Write32(base, fighter + 0x28u, (word & 0xff00ffffu) | (std::uint32_t{loserTick[k]} << 16));
+                    loserFrozen[k] = false;
+                } else if (loserFrozen[k] && (word & 0x00ff0000u) != 0u) {
+                    tox2Write32(base, fighter + 0x28u, word & 0xff00ffffu);
+                }
+                if (!duel || loserFrozen[k]) continue;
+                const std::uint32_t status = tox2Read32(base, fighter + 0x4cu);
+                const bool player = k == tox2::pvpPlayer1Slot() || k == tox2::pvpPlayer2Slot();
+                const bool standing = player && status != 0u && rangeOk(status, 0x20u) &&
+                                      tox2Read32(base, status + 0x10u) != 0u &&
+                                      (tox2Read32(base, fighter + 0x198u) & 0x2000000u) == 0u;
+                const std::uint32_t flags = tox2Read32(base, fighter + 0x1a0u);
+                if (standing && (flags & 0x40000u) != 0u) tox2Write32(base, fighter + 0x1a0u, flags & ~0x40000u);
+            }
+        }
+        if (actor == slotBase) {
+            // Local VS: the game's own battle HUD parts that the Versus HUD replaces or that do not apply are made
+            // transparent. 0x10d3df8 holds the battle scene (BTL::CScene); scene+0x74 is the interface manager
+            // (BTL::CInterface, vtable 0x10555c0), which holds each part: +0x98 party plates (CInterfacePartyStatus),
+            // +0xa4 arte names (CInterfaceMagicArtsInfo), +0xb0 link gauge (CInterfaceCSGauge), +0xcc transformation
+            // gauge (CInterfaceTransGauge). Each interface object's tree node is at +4 (payload at node+0, first
+            // child at node+0x24, next sibling at node+0x28); a BTL::CTask payload (vtable 0x1054348) leads on to
+            // its own node at +4. Interface objects (vtables 0x1055600..0x1056a00) keep a colour at +0x3c..+0x48 and
+            // an animated one at +0x54..+0x60 (fn_19ab1c fades +0x60); both alphas are written 0 every frame, so
+            // the parts keep updating but are not seen. Leaving the duel writes 1 back.
+            constexpr std::uint32_t kSceneRef = 0x010d3df8u;
+            constexpr std::uint32_t kInterfaceVtable = 0x010555c0u;
+            constexpr std::uint32_t kTaskVtable = 0x01054348u;
+            constexpr std::array<std::uint32_t, 4> kHiddenParts{0x98u, 0xa4u, 0xb0u, 0xccu};
+            const bool hide = tox2::pvpLocalVsDuel();
+            if (hide || hudHiddenCount != 0u) {
+                const std::uint32_t scene = tox2Read32(base, kSceneRef);
+                std::uint32_t manager = 0u;
+                if (scene != 0u && tox2::process().memory.isCommitted(scene, 0x80u)) {
+                    const std::uint32_t m = tox2Read32(base, scene + 0x74u);
+                    if (m != 0u && tox2::process().memory.isCommitted(m, 0xd0u) &&
+                        tox2Read32(base, m) == kInterfaceVtable)
+                        manager = m;
+                }
+                const std::uint32_t alpha = hide ? 0u : 0x3f800000u;
+                std::uint32_t touched = 0u;
+                std::array<std::uint32_t, 64> stack{};
+                std::size_t depth = 0;
+                for (std::size_t i = 0; manager != 0u && i < kHiddenParts.size(); ++i) {
+                    const std::uint32_t part = tox2Read32(base, manager + kHiddenParts[i]);
+                    if (part == 0u || !tox2::process().memory.isCommitted(part, 8u)) continue;
+                    stack[depth++] = tox2Read32(base, part + 4u);
+                    std::uint32_t visited = 0u;
+                    while (depth != 0u && visited < 600u) {
+                        const std::uint32_t node = stack[--depth];
+                        if (node == 0u || !tox2::process().memory.isCommitted(node, 0x30u)) continue;
+                        ++visited;
+                        const std::uint32_t payload = tox2Read32(base, node);
+                        if (payload != 0u && tox2::process().memory.isCommitted(payload, 0x64u)) {
+                            const std::uint32_t vtable = tox2Read32(base, payload);
+                            if (vtable >= 0x01055600u && vtable < 0x01056a00u) {
+                                tox2Write32(base, payload + 0x48u, alpha);
+                                tox2Write32(base, payload + 0x60u, alpha);
+                                ++touched;
+                            } else if (vtable == kTaskVtable && depth < stack.size()) {
+                                stack[depth++] = tox2Read32(base, payload + 4u);
+                            }
+                        }
+                        const std::uint32_t sibling = tox2Read32(base, node + 0x28u);
+                        const std::uint32_t child = tox2Read32(base, node + 0x24u);
+                        if (sibling != 0u && depth < stack.size() && node != tox2Read32(base, part + 4u))
+                            stack[depth++] = sibling;
+                        if (child != 0u && depth < stack.size()) stack[depth++] = child;
+                    }
+                    depth = 0;
+                }
+                if (hide && touched != hudHiddenCount)
+                    tox2::logInfo("PVP: Local VS, {} game HUD objects made transparent", touched);
+                if (!hide && hudHiddenCount != 0u) tox2::logInfo("PVP: game HUD shown again");
+                hudHiddenCount = hide ? touched : 0u;
+            }
+        }
+        if (actor == slotBase && tox2::pvpLocalVsDuel()) {
+            // Local VS: fleeing fills its bar three times as fast. The game keeps the flee object's +0x20 at
+            // 0x10d3e0c, and +0x20 itself holds 0x01054fd0; +0x40 counts frames and +0x44 seconds since the flee
+            // started, and the bar at +0xa0 is the seconds times 0.207, full at 1.0 (about 4.8 s). Each frame adds
+            // two more frames.
+            constexpr std::uint32_t kFleeObjectRef = 0x010d3e0cu;
+            constexpr std::uint32_t kFleeType = 0x01054fd0u;
+            constexpr std::uint32_t kExtraFrames = 2;
+            fleeObject = 0u;
+            const std::uint32_t ref = tox2Read32(base, kFleeObjectRef);
+            if (ref >= 0x20u && tox2::process().memory.isCommitted(ref - 0x20u, 0x100u) &&
+                tox2Read32(base, ref) == kFleeType) {
+                fleeObject = ref - 0x20u;
+            }
+            if (fleeObject != 0u) {
+                const float bar = std::bit_cast<float>(tox2Read32(base, fleeObject + 0xa0u));
+                const float seconds = std::bit_cast<float>(tox2Read32(base, fleeObject + 0x44u));
+                if (bar > 0.0f && bar < 1.0f && seconds > 0.05f) {
+                    const float rate = bar / seconds;
+                    const float later = seconds + static_cast<float>(kExtraFrames) / 60.0f;
+                    tox2Write32(base, fleeObject + 0x40u, tox2Read32(base, fleeObject + 0x40u) + kExtraFrames);
+                    tox2Write32(base, fleeObject + 0x44u, std::bit_cast<std::uint32_t>(later));
+                    tox2Write32(base, fleeObject + 0xa0u, std::bit_cast<std::uint32_t>(std::min(1.0f, rate * later)));
+                }
+            }
         }
         if (actor == slotBase) {
             const std::uint32_t vtable = tox2Read32(base, slotBase);
@@ -1992,6 +2156,23 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                 if (role[k] == 0u && faction != 0u && tox2Read32(base, slot) == vtable) {
                     role[k] = (k >= 2u && tox2Read32(base, slot + 0x34u) == 1u && (faction & kSideBit) == 0u) ? 2u : 1u;
                     tox2::logInfo("PVP: slot {} 0x{:x} classified {}", k, slot, role[k] == 2u ? "enemy" : "party");
+                    for (std::uint32_t a = 0; a < 3; a++) spawnAt[k][a] = tox2Read32(base, slot + 0xe8u + a * 4u);
+                    const bool player = k == tox2::pvpPlayer1Slot() || k == tox2::pvpPlayer2Slot();
+                    if (tox2::pvpLocalVsBattle() && !player) {
+                        // Moving it below the arena does not hold (the ground step puts it back), so it is shrunk out
+                        // of sight; it stays in the battle, which would end at once without an enemy.
+                        tox2::requestActorShrink(slot);
+                        tox2::logInfo("PVP: Local VS, slot {} shrunk out of sight", k);
+                    }
+                    // The first enemy's start is player 2's, from the first frame, across from player 1.
+                    // Each battle classifies slot 0 first: a new battle places player 2 again.
+                    static bool p2_started = false;
+                    if (k == 0u || !tox2::pvpLocalVsBattle()) p2_started = false;
+                    if (tox2::pvpLocalVsBattle() && role[k] == 2u && !p2_started) {
+                        tox2::requestActorMove(slotBase + tox2::pvpPlayer2Slot() * kSlotStride, spawnAt[k], slot);
+                        tox2::logInfo("PVP: Local VS, player 2 starts at enemy {}'s start, facing its way", k);
+                        p2_started = true;
+                    }
                     if (role[k] == 1u && k < tox2::kPvpPartySlots) originalPad[k] = tox2Read32(base, slot + 0x30u);
                 }
             }
@@ -2007,12 +2188,18 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     std::array<std::uint32_t, tox2::kPvpPartySlots> want = originalPad;
                     auto give = [&](std::uint32_t slotIndex, std::uint32_t index) {
                         if (role[slotIndex] != 1u) return;
+                        bool held = false;
                         for (std::uint32_t j = 0; j < tox2::kPvpPartySlots; j++) {
-                            if (want[j] == index && role[j] == 1u) std::swap(want[j], want[slotIndex]);
+                            if (want[j] == index && role[j] == 1u) {
+                                std::swap(want[j], want[slotIndex]);
+                                held = true;
+                            }
                         }
+                        // An index no member holds (a party of two has no 3) is taken directly.
+                        if (!held) want[slotIndex] = index;
                     };
                     give(tox2::pvpPlayer1Slot(), 0u);
-                    give(tox2::pvpPlayer2Slot(), 1u);
+                    give(tox2::pvpPlayer2Slot(), tox2::pvpTrainingCpu() ? 3u : 1u);
                     for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; k++) {
                         if (role[k] != 1u) continue;
                         const std::uint32_t slot = slotBase + k * kSlotStride;
@@ -2110,6 +2297,78 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                 std::memcpy(&out, &y, sizeof out);
                 return out;
             };
+            // Local VS: Player 2 takes the first enemy's start position (its hide position when hidden), so the
+            // two players start on opposite sides of the arena.
+            // Local VS: the taunt at the start of a round gives TP back; the round keeps the TP it started with.
+            if (tox2::detail::g_pvp_tp_hold.load()) {
+                for (const std::uint32_t k : {tox2::pvpPlayer1Slot(), tox2::pvpPlayer2Slot()}) {
+                    const std::uint32_t status = tox2Read32(base, slotBase + k * kSlotStride + 0x4cu);
+                    if (!rangeOk(status, 0x18u)) continue;
+                    const std::uint32_t tp = tox2Read32(base, status + 0x14u);
+                    if (!tpHeld[k]) {
+                        tpHeld[k] = true;
+                        tpHeldAt[k] = tp;
+                    } else if (tp > tpHeldAt[k]) {
+                        tox2Write32(base, status + 0x14u, tpHeldAt[k]);
+                    }
+                }
+            } else {
+                tpHeld = {};
+            }
+            if (tox2::takePvpReviveDowned()) {
+                for (std::uint32_t k = 0; k < tox2::kPvpPartySlots; ++k) {
+                    if (!loserFrozen[k]) continue;
+                    const std::uint32_t fighter = slotBase + k * kSlotStride;
+                    const std::uint32_t word = tox2Read32(base, fighter + 0x28u);
+                    tox2Write32(base, fighter + 0x28u, (word & 0xff00ffffu) | (std::uint32_t{loserTick[k]} << 16));
+                    loserFrozen[k] = false;
+                    reviveRequested[k] = true;
+                    tox2::logInfo("PVP: Local VS, slot {} unfrozen to stand up for the next round", k);
+                }
+            }
+            if (tox2::takePvpPlaceBoth()) {
+                // Player 2 at the first enemy's start facing its way (toward player 1), player 1 at their own start
+                // facing the other way: the two face each other as at the battle's start.
+                for (std::uint32_t k = 2; k < kSlots; k++) {
+                    if (role[k] != 2u) continue;
+                    const std::uint32_t enemy = slotBase + k * kSlotStride;
+                    const std::uint32_t p1 = tox2::pvpPlayer1Slot();
+                    tox2::requestActorMove(slotBase + tox2::pvpPlayer2Slot() * kSlotStride, spawnAt[k], enemy);
+                    tox2::requestActorMove(slotBase + p1 * kSlotStride, spawnAt[p1], enemy, true);
+                    tox2::logInfo("PVP: Local VS rematch, players back at their starts");
+                    break;
+                }
+            }
+            if (tox2::takePvpPlaceP2()) {
+                // Both players start the match at full HP: the battle's opening can cost HP before any actor is
+                // seen. Full HP is the character record's +0x6ef4 (the game recomputes it each frame, gear included).
+                for (const std::uint32_t k : {tox2::pvpPlayer1Slot(), tox2::pvpPlayer2Slot()}) {
+                    const std::uint32_t status = tox2Read32(base, slotBase + k * kSlotStride + 0x4cu);
+                    if (!rangeOk(status, 0x18u)) continue;
+                    const std::uint32_t character = tox2Read32(base, status + 0x08u);
+                    if (character < 1u || character > 9u) continue;
+                    const std::uint32_t record =
+                            tox2::kCharacterRecordFirst + (character - 1u) * tox2::kCharacterRecordStride;
+                    const std::uint32_t full = tox2Read32(base, record + 0x6ef4u);
+                    if (full == 0u || full > 99999u) continue;
+                    if (tox2Read32(base, status + 0x10u) < full) {
+                        tox2Write32(base, status + 0x10u, full);
+                        tox2::logInfo("PVP: Local VS, slot {} HP back to full ({}) for the start", k, full);
+                    }
+                }
+                // Local VS: player 2 goes to the first enemy's start, through the game's own position setter (a
+                // plain write is put back on the next frame). The enemies went below the arena when they appeared.
+                bool placed = false;
+                for (std::uint32_t k = 2; k < kSlots; k++) {
+                    if (role[k] != 2u) continue;
+                    if (!placed) {
+                        tox2::requestActorMove(slotBase + tox2::pvpPlayer2Slot() * kSlotStride, spawnAt[k]);
+                        tox2::logInfo("PVP: Local VS, player 2 placed at enemy {}'s start", k);
+                        placed = true;
+                    }
+                }
+                if (!placed) tox2::logInfo("PVP: Local VS, no enemy start to place player 2 at");
+            }
             for (std::uint32_t k = 2; k < kSlots; k++) {
                 if (role[k] != 2u) continue;
                 const std::uint32_t slot = slotBase + k * kSlotStride;
@@ -2161,6 +2420,9 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
             // Values above 99999 mean the pointer is not a status object.
             std::array<std::uint32_t, tox2::kPvpPartySlots> partyHp{};
             std::array<std::uint32_t, tox2::kPvpPartySlots> partyCharacter{};
+            std::array<std::uint32_t, tox2::kPvpPartySlots> partyTp{};
+            std::array<std::uint32_t, tox2::kPvpPartySlots> partyTpFull{};
+            std::array<std::uint32_t, tox2::kPvpPartySlots> partyAc{};
             std::array<std::uint32_t, tox2::kPvpPartySlots> statusOf{};  // status object of each party slot, 0 unknown
             {
                 const std::uint32_t limit = tox2::pvpHpLimit();
@@ -2194,6 +2456,23 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         tox2Write32(base, hp_addr, want);
                         hp = want;
                     }
+                    // Training: who Recover HP names does not go down. Below half the max HP (the HP limit, or
+                    // +0x6ef4 in the record) the fighter is filled up again; a write at HP 0 would come after the
+                    // game's own knockout.
+                    const std::uint32_t recover = tox2::pvpTrainingRecover();
+                    const bool recovers = (k == tox2::pvpPlayer2Slot() && recover != tox2::kRecoverOff) ||
+                                          (k == tox2::pvpPlayer1Slot() && recover == tox2::kRecoverBoth);
+                    if (tox2::pvpTraining() && recovers && hp != 0u && character >= 1u && character <= 9u) {
+                        const std::uint32_t full =
+                                limit != 0u ? limit
+                                            : tox2Read32(base, tox2::kCharacterRecordFirst +
+                                                                       (character - 1u) * tox2::kCharacterRecordStride +
+                                                                       0x6ef4u);
+                        if (full != 0u && full <= 99999u && hp < full / 2u) {
+                            tox2Write32(base, hp_addr, full);
+                            hp = full;
+                        }
+                    }
                     // Infinite TP: TP is held at the most it has been this battle.
                     const std::uint32_t tp = tox2Read32(base, status + 0x14u);
                     if (tp <= 9999u) {
@@ -2210,6 +2489,14 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     }
                     statusOf[k] = status;
                     partyHp[k] = hp;
+                    partyTp[k] = tp <= 9999u ? tp : 0u;
+                    partyAc[k] = tox2Read32(base, status + 0x18u);
+                    if (const std::uint32_t character = tox2Read32(base, status + 0x08u);
+                        character >= 1u && character <= 9u) {
+                        partyTpFull[k] =
+                                tox2Read32(base, tox2::kCharacterRecordFirst +
+                                                         (character - 1u) * tox2::kCharacterRecordStride + 0x6ef8u);
+                    }
                     // Rounds: a player knocked out by the other gives the other a point. Below the points that win the
                     // set the loser is revived after 3 s and both are refilled; after that the set is over until Reset.
                     const bool player = k == tox2::pvpPlayer1Slot() || k == tox2::pvpPlayer2Slot();
@@ -2224,6 +2511,7 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     const std::uint32_t actor_slot = slotBase + k * kSlotStride;
                     const bool marked = (tox2Read32(base, actor_slot + 0x198u) & 0x2000000u) != 0u;
                     if (player && (marked || hp == 0u)) {
+                        if (!koLatch[k]) koSince[k] = now;
                         koLatch[k] = true;
                     } else if (koLatch[k] && hp != 0u && !marked) {
                         koLatch[k] = false;
@@ -2280,6 +2568,15 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         const int winner = k == tox2::pvpPlayer1Slot() ? 1 : 0;
                         const std::uint32_t points = tox2::detail::g_pvp_score[winner].fetch_add(1) + 1u;
                         tox2::logInfo("PVP: round to player {} ({} points)", winner + 1, points);
+                        if (tox2::pvpLocalVsDuel() && points < tox2::pvpRoundsToWin() && !loserFrozen[k]) {
+                            const std::uint32_t word = tox2Read32(base, actor_slot + 0x28u);
+                            loserTick[k] = static_cast<std::uint8_t>(word >> 16) != 0u
+                                                   ? static_cast<std::uint8_t>(word >> 16)
+                                                   : std::uint8_t{1};
+                            loserFrozen[k] = true;
+                            tox2Write32(base, actor_slot + 0x28u, word & 0xff00ffffu);
+                            tox2::logInfo("PVP: Local VS, slot {} held down until the move back", k);
+                        }
                         roundTpDue = true;
                         if (points < tox2::pvpRoundsToWin()) {
                             reviveAt[k] = now + std::chrono::seconds(3);
@@ -2306,7 +2603,27 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         }
                     }
                     const bool reset = tox2::detail::g_pvp_round_reset.load();
-                    const bool due = reviveAt[k] != std::chrono::steady_clock::time_point{} && now >= reviveAt[k];
+                    const bool revive_waiting_before = reviveAt[k] != std::chrono::steady_clock::time_point{};
+                    bool due = revive_waiting_before && now >= reviveAt[k];
+                    // Local VS: the skill Recall may stand the loser up by itself a few seconds after the KO; the
+                    // Life Bottle waits 4 s for it, and is not sent when Recall did it.
+                    constexpr auto kRecallWait = std::chrono::seconds(4);
+                    // HP back means Recall stood them up; on the enemy side the game leaves the KO marker set after a
+                    // revive, so it is cleared here as after a Life Bottle.
+                    if (down && hp != 0u && tox2::pvpLocalVsDuel() && (revive_waiting_before || reviveRequested[k])) {
+                        tox2Write32(base, actor_slot + 0x198u, tox2Read32(base, actor_slot + 0x198u) & ~0x2000000u);
+                        koLatch[k] = false;
+                        down = false;
+                        reviveRequested[k] = false;
+                        const std::uint32_t full_hp = limit != 0u ? limit : (topHp[k] != 0u ? topHp[k] : hp);
+                        tox2Write32(base, hp_addr, full_hp);
+                        hp = full_hp;
+                        tox2::logInfo("PVP: Local VS, slot {} stood up at full HP, no Life Bottle", k);
+                    }
+                    if (due && down && tox2::pvpLocalVsDuel() && now - koSince[k] < kRecallWait) {
+                        reviveAt[k] = koSince[k] + kRecallWait;
+                        due = false;
+                    }
                     // Reset revives every knocked-out party member, since P2 may have moved to another fighter.
                     wasDown[k] = down;
                     const std::uint32_t full = limit != 0u ? limit : (topHp[k] != 0u ? topHp[k] : 9999u);
@@ -2330,6 +2647,7 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         tox2::logInfo("PVP: slot {} uses a Life Bottle on slot {}", other, k);
                         // The revive animation keeps the KO marker set for about 2 s, so the check waits longer.
                         fallbackAt[k] = now + std::chrono::seconds(5);
+                        stoodUpRefilled[k] = false;
                     };
                     if (reset && !due && player && down && !bottle_pending && tox2::pvpBackOff()) {
                         if (!revive_waiting) {
@@ -2338,7 +2656,9 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         }
                     } else if ((player && due) || (reset && !bottle_pending && (player || down))) {
                         reviveAt[k] = {};
-                        if (down) {
+                        if (down && tox2::pvpLocalVsDuel()) {
+                            // Local VS: no Life Bottle; the round flow stands the fighter up (takePvpReviveDowned).
+                        } else if (down) {
                             reviveTries[k] = 0u;
                             useLifeBottle();
                         } else {
@@ -2347,6 +2667,15 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         }
                         // The other player is refilled for the new round as well.
                         if (due) tox2::detail::g_pvp_round_reset.store(true);
+                    }
+                    // Local VS: the Life Bottle stands the fighter up with part of their HP while the check below waits
+                    // 5 s; the round starts at full HP, so they get it at once.
+                    if (tox2::pvpLocalVsDuel() && fallbackAt[k] != std::chrono::steady_clock::time_point{} &&
+                        hp != 0u && hp < full && !stoodUpRefilled[k]) {
+                        stoodUpRefilled[k] = true;  // once per revive: later hits in the same 5 s count
+                        tox2Write32(base, hp_addr, full);
+                        hp = full;
+                        tox2::logInfo("PVP: Local VS, slot {} stood up, HP to full at once", k);
                     }
                     if (fallbackAt[k] != std::chrono::steady_clock::time_point{} && now >= fallbackAt[k]) {
                         fallbackAt[k] = {};
@@ -2617,7 +2946,10 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                                                       .frozen = frozen[k],
                                                       .sidelined = k < tox2::kPvpPartySlots && sidelined[k],
                                                       .hp = k < tox2::kPvpPartySlots ? partyHp[k] : 0u,
-                                                      .character = k < tox2::kPvpPartySlots ? partyCharacter[k] : 0u});
+                                                      .character = k < tox2::kPvpPartySlots ? partyCharacter[k] : 0u,
+                                                      .tp = k < tox2::kPvpPartySlots ? partyTp[k] : 0u,
+                                                      .tp_full = k < tox2::kPvpPartySlots ? partyTpFull[k] : 0u,
+                                                      .ac = k < tox2::kPvpPartySlots ? partyAc[k] : 0u});
             }
             const std::lock_guard<std::mutex> status_lock(g_pvp_status_mutex);
             g_pvp_snapshot = std::move(snapshot);

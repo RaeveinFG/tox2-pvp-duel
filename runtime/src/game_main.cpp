@@ -29,6 +29,7 @@
 #include "audio/coreaudio_output.h"
 #endif
 #include "audio/wav_file.h"
+#include "core/versus_title.h"
 #include "core/boot.h"
 #include "core/disc_image.h"
 #include "core/census.h"
@@ -346,6 +347,8 @@ std::unique_ptr<tox2::RsxExecutor> createVulkanExecutor(const tox2::GameOptions&
             // guest-memory snapshot trigger sits next to the pad feed instead of inside it and
             // works in every pad mode.
             if (key.down && !key.repeat && key.scan_code == 0x43) tox2::requestGuestSnapshot();
+            // Battle research: F10 (0x44) queues a test battle while TOX2_BATTLE_TEST is set.
+            if (key.down && !key.repeat && key.scan_code == 0x44) tox2::requestTestBattle();
             // PvP sandbox: F4 (0x3e) toggles freezing the enemies; the actor watch applies it on the next frame.
             // F3 (the 1v1 match) and F5 (the PvP HUD) belong to the overlay.
             if (key.down && !key.repeat && key.scan_code == 0x3e && tox2::versusMode()) {

@@ -2,8 +2,10 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace tox2 {
@@ -100,6 +102,18 @@ bool setCharacterLevelField(std::uint32_t character, std::uint32_t level);
 bool setCharacterExp(std::uint32_t character, std::uint32_t exp);
 // Total EXP at which `character` reaches `level`; known for the PvP levels 30, 50 and 100.
 std::optional<std::uint32_t> pvpLevelExp(std::uint32_t character, std::uint32_t level);
+// Reads `count` big-endian words from `character`'s record starting at `offset`. Empty when the record is not there
+// or the range leaves the record.
+std::optional<std::vector<std::uint32_t>> readCharacterWords(std::uint32_t character, std::uint32_t offset,
+                                                             std::uint32_t count);
+// Balanced Ludger's L1 lock: on from a Local VS pick until a save is loaded. While on, the overlay empties any arte a
+// player assigns to Ludger with L1 held (arte button or right stick).
+void setLudgerL1Lock(bool on);
+bool ludgerL1Lock();
+// Writes big-endian words into `character`'s record at the given offsets (each below kCharacterRecordBytes - 4),
+// for the Local VS level table: level, HP/TP, EXP and stats captured from a real level-up. Blocks saving until a
+// save is loaded, like the other record changes. False when the record is not there or an offset is out of range.
+bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std::uint32_t, std::uint32_t>> fields);
 // Raises the EXP of every character on the party list below `level` to that level's start, so the game's own level-up
 // gives them the real stats after the next battle. Characters at or above it are left alone. Returns how many were
 // raised.
@@ -108,9 +122,19 @@ int levelCharactersTo(std::uint32_t level);
 // loaded meanwhile means the old values are not put back (takeMaxAcForgotten() reports that once).
 void setMaxAcChanged(bool changed);
 bool takeMaxAcForgotten();
+// The Versus build: the nine character records (without their trailing heap container) and the whole item table,
+// so two players start a Local VS match from identical characters whatever save each loaded. File layout: "X2VB",
+// a version word, then the records and the table as they sit in guest memory.
+// saveVersusBuild() writes the loaded save's records and items to `path`; applyVersusBuild() writes the file's into
+// memory (not to disk) and blocks saving until a save is loaded. Both are false (with a log line) when the records
+// or the item table are not there or the file does not check out. The hash covers the file's records and items.
+bool saveVersusBuild(const std::string& path);
+bool applyVersusBuild(const std::string& path, std::uint64_t* hash);
 // True while memory holds characters or items the loaded save does not have, so the game must not save.
 bool savingBlocked();
 // Called when the game loads a save: memory holds that save's own characters and items again.
 void saveLoaded();
+// How many saves the game has loaded in this run.
+std::uint32_t saveLoadCount();
 
 }  // namespace tox2

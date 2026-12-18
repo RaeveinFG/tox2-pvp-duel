@@ -558,6 +558,42 @@ bool setCharacterLevelField(std::uint32_t character, std::uint32_t level) {
     return true;
 }
 
+std::optional<std::vector<std::uint32_t>> readCharacterWords(std::uint32_t character, std::uint32_t offset,
+                                                             std::uint32_t count) {
+    const std::uint8_t* record = recordPointer(character);
+    if (record == nullptr || offset % 4u != 0u || count > kCharacterRecordBytes / 4u ||
+        offset > kCharacterRecordBytes - count * 4u) {
+        return std::nullopt;
+    }
+    const std::uint32_t at = kCharacterRecordFirst + (character - 1u) * kCharacterRecordStride + offset;
+    if (!process().memory.isCommitted(at, count * 4u)) return std::nullopt;
+    std::vector<std::uint32_t> words(count);
+    for (std::uint32_t i = 0; i < count; ++i) words[i] = readGuestId(record + offset + i * 4u);
+    return words;
+}
+
+namespace {
+std::atomic<bool> g_ludger_l1_lock{false};
+}  // namespace
+
+void setLudgerL1Lock(bool on) { g_ludger_l1_lock.store(on); }
+
+bool ludgerL1Lock() { return g_ludger_l1_lock.load(); }
+
+bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std::uint32_t, std::uint32_t>> fields) {
+    std::uint8_t* record = recordPointer(character);
+    if (record == nullptr) return false;
+    const GuestMemory& memory = process().memory;
+    const std::uint32_t at = kCharacterRecordFirst + (character - 1u) * kCharacterRecordStride;
+    for (const auto& [offset, value] : fields) {
+        if (offset > kCharacterRecordBytes - 4u || !memory.isCommitted(at + offset, 4u)) return false;
+    }
+    for (const auto& [offset, value] : fields) writeGuestWord(record + offset, value);
+    g_records_touched = true;
+    logInfo("CHARACTERS: {} record fields written ({})", character, fields.size());
+    return true;
+}
+
 bool setCharacterExp(std::uint32_t character, std::uint32_t exp) {
     std::uint8_t* record = recordPointer(character);
     if (record == nullptr) return false;
@@ -644,14 +680,111 @@ void setMaxAcChanged(bool changed) { g_max_ac_changed.store(changed); }
 
 bool takeMaxAcForgotten() { return g_max_ac_forgotten.exchange(false); }
 
+namespace {
+
+constexpr std::array<char, 4> kBuildMagic = {'X', '2', 'V', 'B'};
+constexpr std::uint32_t kBuildVersion = 1;
+constexpr std::size_t kBuildRecordsBytes = std::size_t{kCharacterCount} * kCharacterRecordCopyBytes;
+constexpr std::size_t kBuildItemBytes = std::size_t{kItemIds} * 2u;
+
+// FNV-1a over the build's bytes: a short value both players can compare in their logs.
+std::uint64_t buildHash(std::span<const std::uint8_t> bytes) {
+    std::uint64_t hash = 0xcbf29ce484222325ull;
+    for (const std::uint8_t byte : bytes) hash = (hash ^ byte) * 0x100000001b3ull;
+    return hash;
+}
+
+bool allRecordsValid() {
+    for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+        if (!characterRecordValid(c)) {
+            logInfo("BUILD: record {} not found", c);
+            return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+bool saveVersusBuild(const std::string& path) {
+    const std::uint32_t items = itemTable();
+    if (!allRecordsValid() || items == 0) {
+        logInfo("BUILD: the loaded save's characters or items are not there, no build written");
+        return false;
+    }
+    std::vector<std::uint8_t> bytes = copyRecords();
+    const std::uint8_t* table = process().memory.base() + items;
+    bytes.insert(bytes.end(), table, table + kBuildItemBytes);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    const std::array<std::uint8_t, 4> version = {0, 0, 0, static_cast<std::uint8_t>(kBuildVersion)};
+    out.write(kBuildMagic.data(), kBuildMagic.size());
+    out.write(reinterpret_cast<const char*>(version.data()), version.size());
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    if (!out) {
+        logInfo("BUILD: writing {} failed", path);
+        return false;
+    }
+    logInfo("BUILD: {} written from the loaded save, hash {:016x}", path, buildHash(bytes));
+    return true;
+}
+
+bool applyVersusBuild(const std::string& path, std::uint64_t* hash) {
+    std::ifstream in(path, std::ios::binary);
+    std::array<char, 4> magic{};
+    std::array<std::uint8_t, 4> version{};
+    std::vector<std::uint8_t> bytes(kBuildRecordsBytes + kBuildItemBytes);
+    in.read(magic.data(), magic.size());
+    in.read(reinterpret_cast<char*>(version.data()), version.size());
+    in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    if (!in || magic != kBuildMagic || version[3] != kBuildVersion || version[0] != 0 || version[1] != 0 ||
+        version[2] != 0) {
+        logInfo("BUILD: {} missing or not a version {} build", path, kBuildVersion);
+        return false;
+    }
+    for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+        if (readGuestId(bytes.data() + std::size_t{c - 1u} * kCharacterRecordCopyBytes + 0x08u) != c) {
+            logInfo("BUILD: record {} in {} does not check out, nothing applied", c, path);
+            return false;
+        }
+    }
+    const std::uint32_t items = itemTable();
+    if (!allRecordsValid() || items == 0) {
+        logInfo("BUILD: the loaded save's characters or items are not there, nothing applied");
+        return false;
+    }
+    for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+        // Only up to the trailing container: its pointers belong to the loaded save (see loadCharacterRecords).
+        std::memcpy(process().memory.base() + characterRecord(c),
+                    bytes.data() + std::size_t{c - 1u} * kCharacterRecordCopyBytes, kCharacterRecordCopyBytes);
+    }
+    std::uint8_t* table = process().memory.base() + items;
+    if (g_kept_items.empty()) g_kept_items.assign(table, table + kBuildItemBytes);
+    std::memcpy(table, bytes.data() + kBuildRecordsBytes, kBuildItemBytes);
+    g_records_touched = true;
+    g_items_touched = true;
+    g_all_gear.store(false);  // the bag is the build's now
+    const std::uint64_t value = buildHash(bytes);
+    if (hash != nullptr) *hash = value;
+    logInfo("BUILD: {} applied, hash {:016x}", path, value);
+    return true;
+}
+
 bool savingBlocked() {
     return g_pvp_characters.load() || g_records_unrestored.load() || g_items_touched || g_records_touched ||
            g_max_ac_changed.load();
 }
 
+namespace {
+std::atomic<std::uint32_t> g_save_loads{0};
+}  // namespace
+
+std::uint32_t saveLoadCount() { return g_save_loads.load(); }
+
 void saveLoaded() {
+    g_save_loads.fetch_add(1);
     if (g_pvp_characters.load()) return;  // a load while on is caught by the level and weapon check when switching off
     g_records_unrestored.store(false);
+    g_ludger_l1_lock.store(false);  // the loaded Ludger is the save's own
     g_kept_items.clear();
     g_items_touched = false;
     g_records_touched = false;

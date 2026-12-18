@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <map>
@@ -82,6 +83,20 @@ struct FsObject {
     // append seeks, lseek), which other threads can reach at once now that the kernel lock is dropped around host I/O.
     std::mutex io_mutex;
 };
+
+// TOX2_TRACE_FILE_READS=1: logs every file read (fd, offset, size), to map the game's archive reads to its entries.
+// A diagnostic; off by default.
+bool traceFileReads() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("TOX2_TRACE_FILE_READS");  // NOLINT(concurrency-mt-unsafe): read once
+        return value != nullptr && value[0] == '1';
+    }();
+    return enabled;
+}
+
+void traceFileRead(std::uint32_t fd, std::uint64_t offset, std::uint64_t size) {
+    if (traceFileReads()) tox2::logInfo("FILEREAD fd {} offset {:#x} size {:#x}", fd, offset, size);
+}
 
 std::mutex g_table_mutex;
 std::map<std::uint32_t, std::shared_ptr<FsObject>> g_objects;
@@ -420,6 +435,9 @@ std::uint64_t transfer(FsObject& file, bool write, std::uint8_t* data, std::uint
         // A failed seek leaves the position as it was; the write below reports any I/O error.
         std::ignore = file.file.seek(0, kSeekEnd);
     }
+    if (!write && traceFileReads()) {
+        if (const auto position = file.file.seek(0, kSeekCur)) traceFileRead(0, *position, size);
+    }
     return transferLocked(file.file, write, data, size, code);
 }
 
@@ -708,6 +726,7 @@ std::uint32_t fsReadWithOffset(std::uint8_t* base, std::uint32_t fd, std::uint64
     if (size != 0 && (buf == 0 || !guestRangeOk(buf, size))) {
         return finish(kCellEfault, 0);
     }
+    traceFileRead(fd, offset, size);
     std::uint32_t code = kCellOk;
     const std::uint64_t done = transferAt(*file, false, offset, base + buf, size, code);
     return finish(code, done);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cctype>
 #include <cfloat>
 #include <cstddef>
@@ -471,6 +472,171 @@ bool drawPartyPickers(bool allow_twice) {
     return true;
 }
 
+}  // namespace
+
+namespace {
+
+// Read on each confirm, so a file edited while the game runs is used at the next pick.
+LevelTable loadLocalVsLevels() {
+    std::FILE* file = std::fopen(kLocalVsLevelsFile, "rb");
+    if (file == nullptr) {
+        logInfo("LOCALVS: {} not found, levels fall back to EXP", kLocalVsLevelsFile);
+        return {};
+    }
+    std::string text;
+    char buffer[4096];
+    for (std::size_t got = 0; (got = std::fread(buffer, 1, sizeof buffer, file)) > 0;) text.append(buffer, got);
+    std::fclose(file);
+    LevelTable table = LevelTable::parse(text);
+    logInfo("LOCALVS: {} entries in {}, {} lines skipped", table.size(), kLocalVsLevelsFile, table.skipped());
+    return table;
+}
+
+}  // namespace
+
+WeaponCatalog loadLocalVsWeapons() {
+    std::FILE* file = std::fopen(kLocalVsWeaponsFile, "rb");
+    if (file == nullptr) {
+        logInfo("LOCALVS: {} not found, no weapon row", kLocalVsWeaponsFile);
+        return {};
+    }
+    std::string text;
+    char buffer[4096];
+    for (std::size_t got = 0; (got = std::fread(buffer, 1, sizeof buffer, file)) > 0;) text.append(buffer, got);
+    std::fclose(file);
+    int skipped = 0;
+    WeaponCatalog catalog = parseWeaponTable(text, &skipped);
+    std::size_t total = 0;
+    for (const WeaponChoices& choices : catalog) total += choices.options.size();
+    logInfo("LOCALVS: {} weapons in {}, {} lines skipped", total, kLocalVsWeaponsFile, skipped);
+    return catalog;
+}
+
+void enforceLocalVsLocks() {
+    if (!ludgerL1Lock()) return;
+    // Any L1 word that is not 0 is an arte a player assigned after the pick: empty them all again.
+    for (const auto& [offset, value] : ludgerL1ClearFields()) {
+        const auto word = readCharacterWords(kLudger, offset, 1);
+        if (word && (*word)[0] != value) {
+            if (writeCharacterFields(kLudger, ludgerL1ClearFields())) {
+                logInfo("LOCALVS: Balanced Ludger: L1 artes removed again");
+            }
+            return;
+        }
+    }
+}
+
+// Versus plays every character with the same skill rules (RaeveinFG's balance list, 2026-12-18). Set skills are one bit
+// per skill id in the character record from +0x4590, the same ids for every character (found by switching each
+// skill in the menu between two snapshots). Step Guard (+0x459c 0x00000200) is left as each save has it: it is
+// meant for some characters only, not decided yet.
+namespace {
+
+struct SkillBit {
+    std::uint32_t offset;
+    std::uint32_t mask;
+    bool on;
+};
+constexpr std::array<SkillBit, 8> kVersusSkills{{
+        {0x4598u, 0x00020000u, true},   // Combo Siphon: TP back from long combos
+        {0x45b4u, 0x04000000u, false},  // Damage Control off: its 30% knockback immunity makes combos random
+        {0x459cu, 0x00000800u, true},   // Long Step
+        {0x459cu, 0x00000100u, true},   // Cross Counter
+        {0x45acu, 0x01000000u, true},   // Guard Plus
+        {0x459cu, 0x00100000u, true},   // Quick Recover
+        {0x45acu, 0x00040000u, true},   // Sprinter
+        {0x45a4u, 0x00010000u, true},   // Recall: the rounds' revive
+}};
+constexpr std::uint32_t kSkillBitsFirst = 0x4590u;
+constexpr std::uint32_t kSkillBitsWords = 12u;
+
+bool applyVersusSkills(std::uint32_t character) {
+    const std::optional<std::vector<std::uint32_t>> words =
+            readCharacterWords(character, kSkillBitsFirst, kSkillBitsWords);
+    if (!words || words->size() != kSkillBitsWords) return false;
+    std::vector<std::uint32_t> changed = *words;
+    for (const SkillBit& bit : kVersusSkills) {
+        std::uint32_t& word = changed[(bit.offset - kSkillBitsFirst) / 4u];
+        word = bit.on ? (word | bit.mask) : (word & ~bit.mask);
+    }
+    LevelFields fields;
+    for (std::uint32_t i = 0; i < kSkillBitsWords; ++i) {
+        if (changed[i] != (*words)[i]) fields.emplace_back(kSkillBitsFirst + i * 4u, changed[i]);
+    }
+    return fields.empty() || writeCharacterFields(character, fields);
+}
+
+}  // namespace
+
+std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
+    const std::optional<std::vector<std::uint32_t>> found = readPartyList();
+    if (!found) return "Load a save first: the party list is not there yet.";
+    // Both players start from the same characters and bag: the Versus build, made from the first save Local VS loads.
+    // The picks below (level, weapon, skills) then go on top of it.
+    if (!std::filesystem::exists(kVersusBuildFile) && !saveVersusBuild(kVersusBuildFile)) {
+        return "The Versus build could not be made from this save.";
+    }
+    if (!applyVersusBuild(kVersusBuildFile, nullptr)) return "The Versus build could not be applied (see the log).";
+    std::vector<std::uint32_t> list = *found;
+    for (std::uint32_t position = 0; position < 2; ++position) {
+        const std::uint32_t character = model.pick(static_cast<int>(position)).character;
+        const auto other = std::find(list.begin(), list.end(), character);
+        if (other != list.end()) *other = list[position];
+        list[position] = character;
+    }
+    for (std::uint32_t position = 0; position < list.size(); ++position) {
+        if (list[position] != (*found)[position] && !writePartyMember(position, list[position])) {
+            return "The party list could not be written.";
+        }
+    }
+    const LevelTable levels = loadLocalVsLevels();
+    for (int player = 0; player < 2; ++player) {
+        const PlayerPick& pick = model.pick(player);
+        if (const std::optional<LevelFields> fields = levels.find(pick.character, pick.level())) {
+            // Level, HP/TP, EXP and stats as the game set them at that level: right at once, and also lower than
+            // the save's own level.
+            if (!writeCharacterFields(pick.character, *fields)) return "The character record could not be written.";
+            continue;
+        }
+        // No captured values: only raise EXP; the game's own level-up sets the stats after the next battle.
+        if (const std::optional<std::uint32_t> exp = pvpLevelExp(pick.character, pick.level())) {
+            setCharacterExp(pick.character, *exp);
+        }
+    }
+    for (int player = 0; player < 2; ++player) {
+        const PlayerPick& pick = model.pick(player);
+        // Balanced Ludger keeps his three weapons, the arte button and the right stick, but nothing with L1 held.
+        if (pick.character != kLudger || pick.ludger_mode != LudgerMode::Balanced) continue;
+        if (!writeCharacterFields(kLudger, ludgerL1ClearFields())) return "Ludger's artes could not be written.";
+    }
+    const auto balanced = [&](int player) {
+        return model.pick(player).character == kLudger && model.pick(player).ludger_mode == LudgerMode::Balanced;
+    };
+    setLudgerL1Lock(balanced(0) || balanced(1));
+    if (!allGearGiven()) giveAllGear();
+    for (int player = 0; player < 2; ++player) {
+        // The game works the weapon's values out from the slot every frame; All Gear keeps the bag stocked.
+        const WeaponOption* weapon = model.weapon(player);
+        if (weapon == nullptr) continue;
+        const LevelFields slot = {{kWeaponSlotOffset, kWeaponItemBase | weapon->number}};
+        if (!writeCharacterFields(model.pick(player).character, slot)) return "The weapon could not be equipped.";
+    }
+    for (int player = 0; player < 2; ++player) {
+        if (!applyVersusSkills(model.pick(player).character)) return "The Versus skills could not be set.";
+    }
+    for (int player = 0; player < 2; ++player) {
+        const PlayerPick& pick = model.pick(player);
+        std::string extra = pick.character == kLudger ? std::format(", {}", ludgerModeName(pick.ludger_mode)) : "";
+        if (const WeaponOption* weapon = model.weapon(player)) {
+            extra += std::format(", weapon {:#x} {}", weapon->number, weapon->name);
+        }
+        logInfo("LOCALVS: P{} {} level {}{}", player + 1, characterName(pick.character), pick.level(), extra);
+    }
+    return std::nullopt;
+}
+
+namespace {
+
 // The party pickers as rows of the themed menus: "Position N" and a picker per battle position.
 void drawPartyRows() {
     const std::optional<std::vector<std::uint32_t>> list = readPartyList();
@@ -597,6 +763,58 @@ public:
     bool sideline() const override { return pvpSideline(); }
     void setSideline(bool sideline) override { setPvpSideline(sideline); }
     void drawRules(const pvp::Theme& theme) override {
+        // Training: the opponent's behaviour and the position reset (also on F7).
+        if (pvpTraining()) {
+            pvp::rowLabel("Opponent");
+            constexpr std::array<std::pair<std::uint32_t, const char*>, 3> kBehaviours{
+                    {{kTrainingStand, "Stand##training"},
+                     {kTrainingGuard, "Guard##training"},
+                     {kTrainingCpu, "CPU##training"}}};
+            for (std::size_t i = 0; i < kBehaviours.size(); ++i) {
+                if (i != 0) ImGui::SameLine();
+                const auto& [behaviour, label] = kBehaviours[i];
+                if (pvp::choice(theme, label, pvpTrainingBehaviour() == behaviour)) setPvpTrainingBehaviour(behaviour);
+            }
+            pvp::rowLabel("Recover HP");
+            constexpr std::array<std::pair<std::uint32_t, const char*>, 3> kRecover{
+                    {{kRecoverOpponent, "Opponent##recover"},
+                     {kRecoverBoth, "Both##recover"},
+                     {kRecoverOff, "Off##recover"}}};
+            for (std::size_t i = 0; i < kRecover.size(); ++i) {
+                if (i != 0) ImGui::SameLine();
+                const auto& [recover, label] = kRecover[i];
+                if (pvp::choice(theme, label, pvpTrainingRecover() == recover)) setPvpTrainingRecover(recover);
+            }
+            // The Versus rules, which the training setup page leaves to this window.
+            pvp::rowLabel("Even Stats");
+            if (pvp::toggle(theme, "trainingstats", pvpEvenStats())) setPvpEvenStats(!pvpEvenStats());
+            pvp::rowLabel("HP");
+            for (std::size_t i = 0; i < kLocalVsHpLimits.size(); ++i) {
+                if (i != 0) ImGui::SameLine();
+                const std::uint32_t limit = kLocalVsHpLimits[i];
+                const std::string label =
+                        limit == 0 ? std::string("Full##traininghp") : std::format("{}##traininghp", limit);
+                if (pvp::choice(theme, label.c_str(), pvpHpLimit() == limit)) setPvpHpLimit(limit);
+            }
+            pvp::rowLabel("Damage");
+            for (std::size_t i = 0; i < kLocalVsDamagePercents.size(); ++i) {
+                if (i != 0) ImGui::SameLine();
+                const std::uint32_t percent = kLocalVsDamagePercents[i];
+                const std::string label = std::format("{}%##trainingdamage", percent);
+                if (pvp::choice(theme, label.c_str(), pvpDamagePercent() == percent)) setPvpDamagePercent(percent);
+            }
+            pvp::rowLabel("Infinite TP");
+            if (pvp::toggle(theme, "trainingtp", pvpInfiniteTp())) setPvpInfiniteTp(!pvpInfiniteTp());
+            pvp::rowLabel("AC Limit");
+            if (pvp::toggle(theme, "trainingac", pvpAcLimit())) setPvpAcLimit(!pvpAcLimit());
+            // The same as F7: both back at their starts, revived and refilled.
+            pvp::rowLabel("Positions");
+            if (pvp::choice(theme, "Reset (F7)##training", false)) {
+                requestPvpPlaceBoth();
+                requestPvpRoundReset();
+                logInfo("TRAINING: F2 window -> both back at their starts");
+            }
+        }
         // Everyone fights with the characters from pvp-characters.bin; the save's own come back when switched off.
         static bool characters_failed = false;
         pvp::rowLabel("PvP Characters");
@@ -674,6 +892,50 @@ void togglePvpMatch() {
         backend.startMatch();
         logInfo("PVP: F3, 1v1 match on");
     }
+}
+
+bool pvpInBattle() { return pvpBackend().inBattle(); }
+
+namespace {
+std::optional<std::vector<std::uint32_t>> g_party_before_trim;  // renderer's thread
+}  // namespace
+
+bool trimLocalVsParty() {
+    const std::optional<std::vector<std::uint32_t>> list = readPartyList();
+    if (!list || list->size() < 4) return false;
+    g_party_before_trim = list;
+    for (std::uint32_t position = 2; position < 4; ++position) {
+        if (!writePartyMember(position, 0)) return false;
+    }
+    logInfo("LOCALVS: party positions 3 and 4 emptied for the battle");
+    return true;
+}
+
+void restoreLocalVsParty() {
+    if (!g_party_before_trim) return;
+    const std::vector<std::uint32_t> list = *g_party_before_trim;
+    g_party_before_trim.reset();
+    for (std::uint32_t position = 2; position < 4 && position < list.size(); ++position) {
+        writePartyMember(position, list[position]);
+    }
+    logInfo("LOCALVS: party positions 3 and 4 restored");
+}
+
+void startPvpMatch() {
+    Tox2PvpBackend& backend = pvpBackend();
+    if (backend.matchRunning() || !backend.inBattle()) return;
+    backend.startMatch();
+    // The arena's one enemy only holds the battle open: out of sight, and its start is player 2's.
+    setPvpHideEnemies(true);
+    requestPvpPlaceP2();
+    logInfo("PVP: Local VS, 1v1 match on");
+}
+
+void endPvpMatch() {
+    Tox2PvpBackend& backend = pvpBackend();
+    if (!backend.matchRunning()) return;
+    backend.endMatch();
+    logInfo("PVP: Local VS, 1v1 match off");
 }
 
 bool takePvpHudWanted() { return g_hud_wanted.exchange(false); }
@@ -959,6 +1221,411 @@ void drawPvpHud(const OverlayState& state) {
     ImGui::End();
     ImGui::PopStyleColor();
     ImGui::PopStyleVar(4);
+}
+
+namespace {
+
+// The full HP each player's bar is drawn against: the highest HP seen this battle, since the match starts both
+// players at full HP. The trail is the part of the bar lost a moment ago, shrinking after the hit (renderer's thread).
+std::array<std::uint32_t, 2> g_bar_full{};
+std::array<float, 2> g_bar_trail{};
+
+}  // namespace
+
+void resetVersusTopBar() {
+    g_bar_full = {};
+    g_bar_trail = {};
+}
+
+namespace {
+std::uint64_t g_faces_texture = 0;
+std::uint32_t g_faces_present = 0;
+}  // namespace
+
+void setVersusFaces(std::uint64_t texture, std::uint32_t present) {
+    g_faces_texture = texture;
+    g_faces_present = present;
+}
+
+bool versusFaceLoaded(std::uint32_t character) {
+    return g_faces_texture != 0 && character >= 1 && character <= 10 &&
+           (g_faces_present & (1u << (character - 1))) != 0;
+}
+
+bool drawFaceDisc(ImDrawList* draw, ImVec2 centre, float radius, std::uint32_t character, bool mirrored) {
+    if (!versusFaceLoaded(character)) return false;
+    // The atlas holds portraits 00..09 side by side (portrait = character - 1), each 152x104. The circle shows a
+    // 100x100 square around the face; the face's horizontal centre in each picture, measured from the art.
+    constexpr std::array<float, 10> kFaceCentreX = {88, 70, 78, 72, 74, 64, 82, 70, 70, 78};
+    constexpr float kCount = 10.0f;
+    constexpr float kWidth = 152.0f;
+    constexpr float kSide = 100.0f;
+    const std::uint32_t face = character - 1;
+    const float left = std::clamp(kFaceCentreX[face] - kSide * 0.5f, 0.0f, kWidth - kSide);
+    const float u0 = (static_cast<float>(face) + left / kWidth) / kCount;
+    const float u1 = (static_cast<float>(face) + (left + kSide) / kWidth) / kCount;
+    const float v1 = kSide / 104.0f;
+    const ImVec2 uv0(mirrored ? u1 : u0, 0.0f);
+    const ImVec2 uv1(mirrored ? u0 : u1, v1);
+    draw->AddImageRounded(static_cast<ImTextureID>(g_faces_texture), ImVec2(centre.x - radius, centre.y - radius),
+                          ImVec2(centre.x + radius, centre.y + radius), uv0, uv1, IM_COL32_WHITE, radius);
+    return true;
+}
+
+namespace {
+
+// A cogwheel: `teeth` square teeth `depth` deep on a disc of radius `r`, as the clockwork HUD concept draws them.
+void drawGear(ImDrawList* draw, ImVec2 centre, float r, int teeth, float depth, ImU32 fill, ImU32 edge, float turn) {
+    const int points = teeth * 4;
+    std::vector<ImVec2> outline;
+    outline.reserve(static_cast<std::size_t>(points));
+    for (int i = 0; i < points; ++i) {
+        const float a = turn + 6.2831853f * static_cast<float>(i) / static_cast<float>(points);
+        const float rr = (i % 4) < 2 ? r : r - depth;
+        outline.emplace_back(centre.x + rr * std::cos(a), centre.y + rr * std::sin(a));
+    }
+    draw->AddConcavePolyFilled(outline.data(), points, fill);
+    draw->AddPolyline(outline.data(), points, edge, ImDrawFlags_Closed, 1.5f);
+}
+
+}  // namespace
+
+void drawVersusTopBar(bool declined) {
+    // Clockwork style (versus-hud-concept-clockwork): gear-framed medallions in the top corners, segmented silver
+    // bars angled toward a round emblem in the middle, TP gauges at the bottom corners. Sizes are in the concept's
+    // units, a 1600x900 screen; x is measured from the player's own side.
+    constexpr int kGold = 0xd4af37;
+    constexpr int kBronze = 0x3b2a1a;
+    constexpr int kBronzeEdge = 0xb08d57;
+    constexpr int kGunmetal = 0x2a2d33;
+    constexpr int kGunmetalEdge = 0x6b7280;
+    constexpr int kCyan = 0x22d3ee;
+    constexpr int kCyanText = 0x67e8f9;
+    constexpr int kSilverTop = 0xe5e7eb;
+    constexpr int kSilverBottom = 0x6b7280;
+    constexpr int kEmpty = 0x1a1a1f;
+    constexpr int kViolet = 0xa855f7;
+    constexpr int kBlue = 0x38bdf8;
+    constexpr int kText = 0xe5e7eb;
+    constexpr int kDisc = 0x0b0b10;
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(display);
+    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
+    if (ImGui::Begin("Versus top bar", nullptr, kFlags)) {
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        ImFont* face = ImGui::GetFont();
+        Tox2PvpBackend& backend = pvpBackend();
+        const std::vector<PvpActorInfo> actors = pvpSnapshot();
+        const float u = display.y / 900.0f;
+        const float delta = ImGui::GetIO().DeltaTime;
+        const ImU32 shadow = ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.85f));
+        // align: 0 starts the text at `at`, 0.5 centres it, 1 ends it there; `at.y` is the text's middle.
+        auto text = [&](float size, ImVec2 at, ImU32 color, const std::string& s, float align) {
+            const ImVec2 extent = face->CalcTextSizeA(size, FLT_MAX, 0.0f, s.c_str());
+            const ImVec2 pos(at.x - extent.x * align, at.y - extent.y * 0.5f);
+            draw->AddText(face, size, ImVec2(pos.x + 2.0f * u, pos.y + 2.0f * u), shadow, s.c_str());
+            draw->AddText(face, size, pos, color, s.c_str());
+        };
+        // Rift cracks: short zig-zag lines from fixed seeds, so they stay the same every frame.
+        auto crack = [&](ImVec2 at, std::uint32_t seed, float scale) {
+            for (std::uint32_t branch = 0; branch < 3; ++branch) {
+                std::uint32_t state = seed * 2654435761u + branch * 40503u;
+                auto next = [&state]() {
+                    state = state * 1664525u + 1013904223u;
+                    return static_cast<float>(state >> 8) / 16777216.0f;
+                };
+                ImVec2 p = at;
+                float angle = next() * 6.2831853f;
+                std::array<ImVec2, 6> line{};
+                line[0] = p;
+                for (std::size_t k = 1; k < line.size(); ++k) {
+                    angle += (next() - 0.5f) * 1.2f;
+                    const float step = (10.0f + next() * 16.0f) * scale * u;
+                    p = ImVec2(p.x + step * std::cos(angle), p.y + step * std::sin(angle));
+                    line[k] = p;
+                }
+                draw->AddPolyline(line.data(), static_cast<int>(line.size()),
+                                  ImGui::GetColorU32(rgb(branch % 2 == 0 ? kViolet : kBlue, 0.85f)), 0, 2.0f * u);
+            }
+        };
+
+        for (int player = 0; player < 2; player++) {
+            const std::uint32_t slot = backend.playerSlot(player);
+            const auto found = std::find_if(actors.begin(), actors.end(), [slot](const PvpActorInfo& info) {
+                return !info.enemy && info.slot == slot;
+            });
+            std::uint32_t hp = 0;
+            std::string name = std::format("P{}", player + 1);
+            if (found != actors.end()) {
+                hp = found->hp;
+                if (found->character != 0) name = pvpCharacterName(found->character);
+            }
+            std::transform(name.begin(), name.end(), name.begin(),
+                           [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
+            g_bar_full[player] = std::max(g_bar_full[player], hp);
+            const float full = static_cast<float>(std::max(g_bar_full[player], 1u));
+            const float frac = std::clamp(static_cast<float>(hp) / full, 0.0f, 1.0f);
+            // The trail catches up with the bar half a bar per second after a hit; a refill takes it along at once.
+            float& trail = g_bar_trail[player];
+            trail = trail < frac ? frac : std::max(frac, trail - delta * 0.5f);
+
+            const bool left = player == 0;
+            const float dir = left ? 1.0f : -1.0f;  // from the outer edge toward the middle
+            auto sx = [&](float x) { return left ? x * u : display.x - x * u; };
+
+            // Segmented life bar: 12 segments rising a little toward the middle, full from the outer end, so it
+            // drains toward the middle.
+            constexpr int kSegments = 12;
+            const float bar_top = 58.0f * u;
+            const float bar_h = 34.0f * u;
+            const float slant = 18.0f * u;
+            constexpr float kOuter = 230.0f;
+            constexpr float kInner = 700.0f;
+            // The bar between t_from and t_to (0 the outer end, 1 the inner end), in two halves: the silver's light
+            // top and dark bottom.
+            auto bar_part = [&](float t_from, float t_to, ImU32 top_color, ImU32 bottom_color) {
+                const float ax = sx(kOuter + (kInner - kOuter) * t_from);
+                const float bx = sx(kOuter + (kInner - kOuter) * t_to);
+                const float ay = bar_top - 8.0f * u * t_from;
+                const float by = bar_top - 8.0f * u * t_to;
+                const float lean = -dir * slant;  // the bottom edge leans outward
+                const ImVec2 a0(ax, ay);
+                const ImVec2 b0(bx, by);
+                const ImVec2 a1(ax + lean * 0.5f, ay + bar_h * 0.5f);
+                const ImVec2 b1(bx + lean * 0.5f, by + bar_h * 0.5f);
+                const ImVec2 a2(ax + lean, ay + bar_h);
+                const ImVec2 b2(bx + lean, by + bar_h);
+                draw->AddQuadFilled(a0, b0, b1, a1, top_color);
+                draw->AddQuadFilled(a1, b1, b2, a2, bottom_color);
+            };
+            const bool low = frac <= 0.25f;
+            const ImU32 fill_top = ImGui::GetColorU32(low ? rgb(0xf9a8d4) : rgb(kSilverTop));
+            const ImU32 fill_bottom = ImGui::GetColorU32(low ? rgb(0xbe185d) : rgb(kSilverBottom));
+            const ImU32 trail_color = ImGui::GetColorU32(rgb(0xff5d5d, 0.9f));
+            const ImU32 empty = ImGui::GetColorU32(rgb(kEmpty, 0.92f));
+            constexpr float kGap = 0.006f;  // between segments, in bar lengths
+            for (int i = 0; i < kSegments; ++i) {
+                const float t0 = static_cast<float>(i) / kSegments;
+                const float t1 = static_cast<float>(i + 1) / kSegments - kGap;
+                bar_part(t0, t1, empty, empty);
+                const float fill_to = std::clamp(frac, t0, t1);
+                if (fill_to > t0) bar_part(t0, fill_to, fill_top, fill_bottom);
+                const float trail_to = std::clamp(trail, t0, t1);
+                if (trail_to > fill_to) bar_part(fill_to, trail_to, trail_color, trail_color);
+            }
+            {
+                const float lean = -dir * slant;
+                draw->AddQuad(ImVec2(sx(kOuter - 4.0f), bar_top - 5.0f * u),
+                              ImVec2(sx(kInner + 4.0f), bar_top - 13.0f * u),
+                              ImVec2(sx(kInner + 4.0f) + lean, bar_top + bar_h - 3.0f * u),
+                              ImVec2(sx(kOuter - 4.0f) + lean, bar_top + bar_h + 5.0f * u),
+                              ImGui::GetColorU32(rgb(0x9ca3af, 0.6f)), 2.0f * u);
+            }
+
+            // Medallion in the corner: a bronze gear, a gunmetal gear below it, an obsidian disc with a gold rim.
+            const ImVec2 medal(sx(120.0f), 100.0f * u);
+            const ImVec2 small_gear(sx(190.0f), 178.0f * u);
+            crack(ImVec2(sx(150.0f), 190.0f * u), static_cast<std::uint32_t>(player) + 1u, 1.0f);
+            drawGear(draw, small_gear, 38.0f * u, 12, 7.0f * u, ImGui::GetColorU32(rgb(kGunmetal)),
+                     ImGui::GetColorU32(rgb(kGunmetalEdge)), 0.3f);
+            draw->AddCircleFilled(small_gear, 15.0f * u, ImGui::GetColorU32(rgb(0x050505)));
+            drawGear(draw, medal, 92.0f * u, 18, 10.0f * u, ImGui::GetColorU32(rgb(kBronze)),
+                     ImGui::GetColorU32(rgb(kBronzeEdge)), 0.1f);
+            draw->AddCircleFilled(medal, 70.0f * u, ImGui::GetColorU32(rgb(kDisc)));
+            draw->AddCircle(medal, 70.0f * u, ImGui::GetColorU32(rgb(kGold)), 0, 4.0f * u);
+            // The character's portrait from the player's own game files; the player tag when it is missing. P2's
+            // portrait is mirrored so the two look at each other.
+            {
+                const std::uint32_t character = found != actors.end() ? found->character : 0u;
+                if (!drawFaceDisc(draw, medal, 60.0f * u, character, !left)) {
+                    text(34.0f * u, medal, ImGui::GetColorU32(rgb(0x9ca3af)), std::format("P{}", player + 1), 0.5f);
+                }
+                draw->AddCircle(medal, 62.0f * u, ImGui::GetColorU32(rgb(kCyan, 0.6f)), 0, 1.5f * u);
+            }
+
+            // Name, and HP at the bar's inner end, under the bar.
+            const float line_y = 120.0f * u;
+            text(26.0f * u, ImVec2(sx(225.0f), line_y), ImGui::GetColorU32(rgb(kText)), name, left ? 0.0f : 1.0f);
+            const bool knocked_out = hp == 0 && found != actors.end();
+            text(20.0f * u, ImVec2(sx(kInner) - dir * 24.0f * u, line_y),
+                 ImGui::GetColorU32(knocked_out ? rgb(0xff5d5d) : rgb(0xd1d5db)),
+                 knocked_out ? std::string("KO") : std::format("{} HP", hp), left ? 1.0f : 0.0f);
+
+            // TP gauge at the bottom corner: five iron segments lit cyan from the outer end.
+            {
+                const std::uint32_t tp = found != actors.end() ? found->tp : 0u;
+                const std::uint32_t tp_full = found != actors.end() ? found->tp_full : 0u;
+                const float tp_frac =
+                        tp_full != 0u ? std::clamp(static_cast<float>(tp) / static_cast<float>(tp_full), 0.0f, 1.0f)
+                                      : 0.0f;
+                constexpr int kTpSegments = 5;
+                constexpr float kSegmentLength = 560.0f / kTpSegments;
+                const float y = 830.0f * u;
+                const float lean = -dir * 12.0f * u;
+                auto gauge_part = [&](float a, float b, ImU32 color) {
+                    draw->AddQuadFilled(ImVec2(sx(a), y), ImVec2(sx(b), y), ImVec2(sx(b) + lean, y + 26.0f * u),
+                                        ImVec2(sx(a) + lean, y + 26.0f * u), color);
+                };
+                for (int i = 0; i < kTpSegments; ++i) {
+                    const float from = 60.0f + kSegmentLength * static_cast<float>(i);
+                    const float to = from + kSegmentLength - 8.0f;
+                    const float lit = std::clamp(tp_frac * kTpSegments - static_cast<float>(i), 0.0f, 1.0f);
+                    gauge_part(from, to, ImGui::GetColorU32(rgb(0x141820, 0.92f)));
+                    if (lit > 0.0f) gauge_part(from, from + (to - from) * lit, ImGui::GetColorU32(rgb(kCyan)));
+                }
+                text(18.0f * u, ImVec2(sx(60.0f), y - 18.0f * u), ImGui::GetColorU32(rgb(kCyanText)),
+                     std::format("TP {}", tp), left ? 0.0f : 1.0f);
+                // AC in a medallion at the gauge's inner end; its gear teeth overlap the end of the last segment.
+                if (found != actors.end()) {
+                    const ImVec2 ac_medal(sx(652.0f), y + 13.0f * u);
+                    drawGear(draw, ac_medal, 52.0f * u, 16, 8.0f * u, ImGui::GetColorU32(rgb(kBronze)),
+                             ImGui::GetColorU32(rgb(kBronzeEdge)), 0.1f);
+                    draw->AddCircleFilled(ac_medal, 38.0f * u, ImGui::GetColorU32(rgb(kDisc)));
+                    draw->AddCircle(ac_medal, 38.0f * u, ImGui::GetColorU32(rgb(kGold)), 0, 3.5f * u);
+                    draw->AddCircle(ac_medal, 32.0f * u, ImGui::GetColorU32(rgb(kCyan, 0.6f)), 0, 1.4f * u);
+                    text(14.0f * u, ImVec2(ac_medal.x, ac_medal.y - 15.0f * u), ImGui::GetColorU32(rgb(kCyanText)),
+                         "AC", 0.5f);
+                    text(32.0f * u, ImVec2(ac_medal.x, ac_medal.y + 6.0f * u), ImGui::GetColorU32(rgb(kGold)),
+                         std::format("{}", found->ac), 0.5f);
+                }
+            }
+        }
+
+        // The round emblem between the bars, each player's round pips beside it, the result under it.
+        const float mid = display.x * 0.5f;
+        const ImVec2 emblem(mid, 92.0f * u);
+        crack(ImVec2(mid - 140.0f * u, 40.0f * u), 3u, 0.8f);
+        crack(ImVec2(mid + 140.0f * u, 40.0f * u), 4u, 0.8f);
+        draw->AddCircleFilled(emblem, 58.0f * u, ImGui::GetColorU32(rgb(kDisc)));
+        draw->AddCircle(emblem, 58.0f * u, ImGui::GetColorU32(rgb(kGold)), 0, 4.0f * u);
+        draw->AddCircle(emblem, 50.0f * u, ImGui::GetColorU32(rgb(kCyan, 0.6f)), 0, 1.5f * u);
+        constexpr std::array<const char*, 10> kRoman{"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"};
+        const std::uint32_t round = std::min<std::uint32_t>(pvpScore(0) + pvpScore(1), 9u);
+        text(14.0f * u, ImVec2(mid, emblem.y - 16.0f * u), ImGui::GetColorU32(rgb(kCyanText)), "ROUND", 0.5f);
+        text(34.0f * u, ImVec2(mid, emblem.y + 14.0f * u), ImGui::GetColorU32(rgb(0xe0f2fe)), kRoman[round], 0.5f);
+        if (pvpRounds() && !pvpTraining()) {  // training keeps no score
+            const std::uint32_t to_win = pvpRoundsToWin();
+            for (int player = 0; player < 2; player++) {
+                for (std::uint32_t i = 0; i < to_win; i++) {
+                    const float off = (74.0f + static_cast<float>(i) * 22.0f) * u;
+                    const ImVec2 at(player == 0 ? mid - off : mid + off, 150.0f * u);
+                    const bool won = i < pvpScore(player);
+                    draw->AddCircleFilled(at, 7.0f * u, ImGui::GetColorU32(won ? rgb(kGold) : rgb(kEmpty)));
+                    draw->AddCircle(at, 7.0f * u, ImGui::GetColorU32(rgb(kBronzeEdge)), 0, 1.5f * u);
+                }
+            }
+            const char* result = pvpScore(0) >= to_win ? "P1 WINS" : pvpScore(1) >= to_win ? "P2 WINS" : nullptr;
+            if (result != nullptr) {
+                text(64.0f * u, ImVec2(mid, 205.0f * u), ImGui::GetColorU32(rgb(0xfde68a)), result, 0.5f);
+                if (declined) {
+                    text(20.0f * u, ImVec2(mid, 250.0f * u), ImGui::GetColorU32(rgb(0xd1d5db)), "LEAVING THE BATTLE",
+                         0.5f);
+                }
+            }
+        }
+    }
+    ImGui::End();
+}
+
+void drawRematchPrompt(const std::array<int, 2>& choice, const std::array<bool, 2>& locked) {
+    // Clockwork style (versus-hud-concept-clockwork): one YES and one NO; each player's medallion hovers over the
+    // option they point at, gold ring and READY once confirmed, cyan ring while choosing.
+    constexpr int kGold = 0xd4af37;
+    constexpr int kBronze = 0x3b2a1a;
+    constexpr int kBronzeEdge = 0xb08d57;
+    constexpr int kCyan = 0x22d3ee;
+    constexpr int kPanel = 0x0b0716;
+    constexpr int kOption = 0x1a1426;
+    constexpr int kTitle = 0xfde68a;
+    constexpr int kHint = 0x6b7280;
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    const float u = display.y / 900.0f;  // the concept's units: a 1600x900 screen
+    const ImVec2 size(660.0f * u, 370.0f * u);
+    const ImVec2 from((display.x - size.x) * 0.5f, 230.0f * u);
+    const ImVec2 to(from.x + size.x, from.y + size.y);
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(display);
+    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
+    if (ImGui::Begin("Rematch prompt", nullptr, kFlags)) {
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        ImFont* face = ImGui::GetFont();
+        auto centred = [&](float font, float x, float y, ImU32 color, const char* text) {
+            const ImVec2 extent = face->CalcTextSizeA(font, FLT_MAX, 0.0f, text);
+            draw->AddText(face, font, ImVec2(x - extent.x * 0.5f, y - extent.y * 0.5f), color, text);
+        };
+        draw->AddRectFilled(from, to, ImGui::GetColorU32(rgb(kPanel, 0.95f)), 18.0f * u);
+        draw->AddRect(from, to, ImGui::GetColorU32(rgb(kGold)), 18.0f * u, 0, 4.0f * u);
+        draw->AddRect(ImVec2(from.x + 10.0f * u, from.y + 10.0f * u), ImVec2(to.x - 10.0f * u, to.y - 10.0f * u),
+                      ImGui::GetColorU32(rgb(kCyan, 0.5f)), 12.0f * u, 0, 1.2f * u);
+        for (const ImVec2 corner : {from, ImVec2(to.x, from.y), ImVec2(from.x, to.y), to}) {
+            drawGear(draw, corner, 34.0f * u, 12, 6.0f * u, ImGui::GetColorU32(rgb(kBronze)),
+                     ImGui::GetColorU32(rgb(kBronzeEdge)), 0.3f);
+            draw->AddCircleFilled(corner, 15.0f * u, ImGui::GetColorU32(rgb(0x050505)));
+        }
+        const float mid = (from.x + to.x) * 0.5f;
+        centred(40.0f * u, mid, from.y + 55.0f * u, ImGui::GetColorU32(rgb(kTitle)), "REMATCH / RESET");
+        const std::array<float, 2> option_x{mid - 140.0f * u, mid + 140.0f * u};
+        const float option_y = from.y + 270.0f * u;
+        for (int option = 0; option < 2; ++option) {
+            const ImVec2 box_from(option_x[option] - 95.0f * u, option_y - 33.0f * u);
+            const ImVec2 box_to(option_x[option] + 95.0f * u, option_y + 33.0f * u);
+            draw->AddRectFilled(box_from, box_to, ImGui::GetColorU32(rgb(kOption)), 10.0f * u);
+            draw->AddRect(box_from, box_to, ImGui::GetColorU32(rgb(kGold)), 10.0f * u, 0, 2.0f * u);
+            centred(36.0f * u, option_x[option], option_y, ImGui::GetColorU32(rgb(kTitle)), option == 0 ? "YES" : "NO");
+        }
+        // The medallions: side by side when both point at the same option.
+        for (int player = 0; player < 2; ++player) {
+            const bool same = choice[0] == choice[1];
+            const float x = option_x[choice[player]] + (same ? (player == 0 ? -48.0f : 48.0f) * u : 0.0f);
+            const float y = option_y - 118.0f * u;
+            const ImU32 ring = ImGui::GetColorU32(locked[player] ? rgb(kGold) : rgb(kCyan));
+            drawGear(draw, ImVec2(x, y), 40.0f * u, 14, 6.0f * u, ImGui::GetColorU32(rgb(kBronze)),
+                     ImGui::GetColorU32(rgb(kBronzeEdge)), 0.2f);
+            draw->AddCircleFilled(ImVec2(x, y), 31.0f * u, ImGui::GetColorU32(rgb(0x101018)));
+            draw->AddCircle(ImVec2(x, y), 31.0f * u, ring, 0, 4.0f * u);
+            const std::string label = std::format("P{}", player + 1);
+            centred(22.0f * u, x, y, ImGui::GetColorU32(rgb(0xd1d5db)), label.c_str());
+            draw->AddTriangleFilled(ImVec2(x - 10.0f * u, y + 44.0f * u), ImVec2(x + 10.0f * u, y + 44.0f * u),
+                                    ImVec2(x, y + 58.0f * u), ring);
+            if (locked[player]) centred(16.0f * u, x, y - 54.0f * u, ImGui::GetColorU32(rgb(0x67e8f9)), "READY");
+        }
+        centred(15.0f * u, mid, to.y - 26.0f * u, ImGui::GetColorU32(rgb(kHint)),
+                "each player moves their own icon - confirm locks it - back to change");
+    }
+    ImGui::End();
+}
+
+void drawRoundBanner(const char* text) {
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+    ImGui::SetNextWindowSize(display);
+    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
+                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground;
+    if (ImGui::Begin("Round banner", nullptr, kFlags)) {
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        ImFont* face = ImGui::GetFont();
+        const float size = display.y * 0.12f;
+        const ImVec2 extent = face->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+        const ImVec2 at((display.x - extent.x) * 0.5f, display.y * 0.36f);
+        // A dark band behind the text, across the screen.
+        draw->AddRectFilled(ImVec2(0.0f, at.y - size * 0.15f), ImVec2(display.x, at.y + extent.y + size * 0.15f),
+                            ImGui::GetColorU32(rgb(kHudBottom, 0.6f)));
+        const float outline = size * 0.04f;
+        const ImU32 dark = ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, 0.9f));
+        for (const ImVec2 offset :
+             {ImVec2(-outline, 0.0f), ImVec2(outline, 0.0f), ImVec2(0.0f, -outline), ImVec2(0.0f, outline)}) {
+            draw->AddText(face, size, ImVec2(at.x + offset.x, at.y + offset.y), dark, text);
+        }
+        const bool ko = text[0] == 'K';
+        draw->AddText(face, size, at, ImGui::GetColorU32(ko ? rgb(kHudKo) : rgb(kHudGold)), text);
+    }
+    ImGui::End();
 }
 
 }  // namespace tox2

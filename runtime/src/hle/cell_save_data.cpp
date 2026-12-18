@@ -60,6 +60,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <span>
@@ -283,6 +284,21 @@ bool usesFuncFixed(Op op) { return op == Op::ListAutoLoad || op == Op::FixedSave
 
 std::uint32_t g_scratch = 0;
 bool g_busy = false;
+// Local VS's save (setNextLoadPick) and the last list pick; guarded by g_pick_mutex.
+std::mutex g_pick_mutex;
+std::string g_next_load_pick;
+std::string g_last_list_load_pick;
+
+std::string takeNextLoadPick() {
+    const std::lock_guard lock(g_pick_mutex);
+    return std::exchange(g_next_load_pick, std::string());
+}
+
+void setLastListLoadPick(const std::string& dir_name) {
+    const std::lock_guard lock(g_pick_mutex);
+    g_last_list_load_pick = dir_name;
+}
+
 std::int32_t g_last_error_dialog = 0;  // last CBRESULT error that raised a dialog (NOREPEAT)
 
 // sysutil_check_name_string on a guest or host string: 0 when valid, -1 for an invalid character
@@ -884,8 +900,21 @@ ListResult runListStep(OpState& s, Op op, std::uint32_t err_dialog, std::uint32_
 
     bool chose_new = false;
     const SaveEntry* chosen = nullptr;
+    if (op == Op::ListLoad) {
+        const std::string wanted = takeNextLoadPick();
+        if (!wanted.empty()) {
+            const auto found = std::find_if(entries.begin(), entries.end(),
+                                            [&wanted](const SaveEntry& entry) { return entry.dir_name == wanted; });
+            if (found != entries.end()) {
+                chosen = &*found;
+                logInfo("tox2: savedata: ListLoad2: '{}' picked for Local VS, no list shown", wanted);
+            } else {
+                logInfo("tox2: savedata: ListLoad2: Local VS save '{}' not found, showing the list", wanted);
+            }
+        }
+    }
     SaveDialogDriver& driver = saveDialogDriver();
-    for (;;) {
+    while (chosen == nullptr) {
         auto list = std::make_shared<SaveDialogContent>();
         list->kind = DialogKind::List;
         list->list_kind = op == Op::ListSave ? SaveListKind::Save : SaveListKind::Load;
@@ -930,6 +959,7 @@ ListResult runListStep(OpState& s, Op op, std::uint32_t err_dialog, std::uint32_
         return {false, kCellOk, new_dir};
     }
     logInfo("tox2: savedata: {}: entry '{}' chosen of {}", opName(op), chosen->dir_name, count);
+    if (op == Op::ListLoad) setLastListLoadPick(chosen->dir_name);
     return {false, kCellOk, chosen->dir_name};
 }
 
@@ -1434,6 +1464,16 @@ void resetCellSaveData() {
     g_last_error_dialog = 0;
     // The scratch block stays allocated; the process allocator is reset by tests that reserve anew.
     g_scratch = 0;
+}
+
+void setNextLoadPick(std::string dir_name) {
+    const std::lock_guard lock(g_pick_mutex);
+    g_next_load_pick = std::move(dir_name);
+}
+
+std::string lastListLoadPick() {
+    const std::lock_guard lock(g_pick_mutex);
+    return g_last_list_load_pick;
 }
 
 }  // namespace tox2

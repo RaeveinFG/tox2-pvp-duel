@@ -123,6 +123,14 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
     (void)addr;
 }
 
+const uint32_t* tox2_function_trace_bits = NULL;
+
+void tox2FunctionTraceHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+
 void tox2StageNameHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
     (void)ctx;
     (void)base;

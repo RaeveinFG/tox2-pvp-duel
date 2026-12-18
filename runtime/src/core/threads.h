@@ -662,6 +662,16 @@ inline std::atomic<bool> g_pvp_freeze{false};
 inline std::atomic<bool> g_pvp_reload_sites{false};
 inline std::atomic<bool> g_pvp_sideline{false};
 inline std::atomic<bool> g_pvp_hide_enemies{false};
+inline std::atomic<bool> g_pvp_place_p2{false};
+inline std::atomic<bool> g_pvp_place_both{false};
+inline std::atomic<bool> g_pvp_revive_downed{false};
+inline std::atomic<bool> g_pvp_tp_hold{false};
+inline std::atomic<bool> g_pvp_local_vs_duel{false};
+inline std::atomic<bool> g_pvp_local_vs_battle{false};
+inline std::atomic<bool> g_pvp_training{false};
+inline std::atomic<bool> g_pvp_training_cpu{false};
+inline std::atomic<std::uint32_t> g_pvp_training_behaviour{0};
+inline std::atomic<std::uint32_t> g_pvp_training_recover{0};
 inline std::atomic<std::uint32_t> g_pvp_hp_limit{0};
 inline std::atomic<bool> g_pvp_hp_refill{false};
 inline std::atomic<std::uint32_t> g_pvp_damage_percent{100};
@@ -744,6 +754,47 @@ inline void requestPvpHpRefill() { detail::g_pvp_hp_refill.store(true); }
 // Moves the enemies under the arena and freezes them there, out of sight.
 inline bool pvpHideEnemies() { return detail::g_pvp_hide_enemies.load(); }
 inline void setPvpHideEnemies(bool hide) { detail::g_pvp_hide_enemies.store(hide); }
+// Local VS only: on the next battle frame, Player 2 is put where the first enemy started, across from the party.
+// F3's match does not ask for this.
+inline void requestPvpPlaceP2() { detail::g_pvp_place_p2.store(true); }
+inline bool takePvpPlaceP2() { return detail::g_pvp_place_p2.exchange(false); }
+// Local VS rematch: both players go back to where they started the battle, facing each other.
+// A Local VS duel is on (its battle, until it ends). Local VS-only rules check this; F3's match does not set it.
+inline void setPvpLocalVsDuel(bool on) { detail::g_pvp_local_vs_duel.store(on); }
+inline bool pvpLocalVsDuel() { return detail::g_pvp_local_vs_duel.load(); }
+inline void requestPvpPlaceBoth() { detail::g_pvp_place_both.store(true); }
+inline bool takePvpPlaceBoth() { return detail::g_pvp_place_both.exchange(false); }
+// Local VS: let the knocked-out fighter stand up (Recall, held since the K.O.) after the move back to the starts.
+inline void requestPvpReviveDowned() { detail::g_pvp_revive_downed.store(true); }
+inline bool takePvpReviveDowned() { return detail::g_pvp_revive_downed.exchange(false); }
+// Local VS: while on, the fighters' TP does not rise above what it was when it went on (the round start's taunt
+// restores TP).
+inline void setPvpTpHold(bool on) { detail::g_pvp_tp_hold.store(on); }
+// Local VS asked for the coming battle: as each fighter other than the two players appears, it is moved far below
+// the arena, before the match freezes it (a frozen actor no longer shows a move).
+inline void setPvpLocalVsBattle(bool on) { detail::g_pvp_local_vs_battle.store(on); }
+// Training (Versus menu): a Local VS duel against an opponent player 1 picked, with endless rounds and no score.
+// The opponent's behaviour: kTrainingStand, kTrainingGuard or kTrainingCpu (the overlay's TrainingBehaviour order).
+// It can change during the duel (F7, the F2 window). With CPU the opponent's party slot gets controller index 3, a
+// port with no pad, so the game's own battle AI plays it instead of controller 2.
+inline constexpr std::uint32_t kTrainingStand = 0, kTrainingGuard = 1, kTrainingCpu = 2;
+inline void setPvpTrainingBehaviour(std::uint32_t behaviour) {
+    detail::g_pvp_training_behaviour.store(behaviour);
+    detail::g_pvp_training_cpu.store(detail::g_pvp_training.load() && behaviour == kTrainingCpu);
+}
+inline void setPvpTraining(bool on, std::uint32_t behaviour) {
+    detail::g_pvp_training.store(on);
+    setPvpTrainingBehaviour(behaviour);
+}
+inline bool pvpTraining() { return detail::g_pvp_training.load(); }
+inline std::uint32_t pvpTrainingBehaviour() { return detail::g_pvp_training_behaviour.load(); }
+inline bool pvpTrainingCpu() { return detail::g_pvp_training_cpu.load(); }
+// Who gets HP back below half during training: kRecoverOpponent, kRecoverBoth or kRecoverOff (the overlay's
+// TrainingRecover order).
+inline constexpr std::uint32_t kRecoverOpponent = 0, kRecoverBoth = 1, kRecoverOff = 2;
+inline void setPvpTrainingRecover(std::uint32_t recover) { detail::g_pvp_training_recover.store(recover); }
+inline std::uint32_t pvpTrainingRecover() { return detail::g_pvp_training_recover.load(); }
+inline bool pvpLocalVsBattle() { return detail::g_pvp_local_vs_battle.load(); }
 inline bool togglePvpHideEnemies() {
     setPvpHideEnemies(!pvpHideEnemies());
     return pvpHideEnemies();
@@ -797,6 +848,9 @@ struct PvpActorInfo {
     std::uint32_t hp = 0;         // party members only; 0 when unknown
     std::uint32_t character = 0;  // party members only: 1 Jude, 2 Milla, 3 Alvin, 4 Elize, 5 Rowen,
                                   // 6 Leia, 7 Gaius, 8 Muzet, 9 Ludger; 0 when unknown
+    std::uint32_t tp = 0;         // party members only: current TP, full TP (character record) and AC
+    std::uint32_t tp_full = 0;
+    std::uint32_t ac = 0;
 };
 std::vector<PvpActorInfo> pvpSnapshot();
 std::string pvpSiteStatus();
