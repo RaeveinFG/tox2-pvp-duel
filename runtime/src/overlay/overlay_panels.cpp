@@ -1481,6 +1481,35 @@ void drawVersusTopBar(bool declined) {
                 }
                 text(18.0f * u, ImVec2(sx(60.0f), y - 18.0f * u), ImGui::GetColorU32(rgb(kCyanText)),
                      std::format("TP {}", tp), left ? 0.0f : 1.0f);
+                // The control mode (Select double tap), above the gauge's middle: lit gold on a dark plate for 1.5 s
+                // after it changes, dim cyan otherwise. Only human players have one: the CPU opponent's controller
+                // index is 3.
+                if (found != actors.end() && found->pad <= 1u && found->control_mode >= 0) {
+                    static std::array<int, 2> shown_mode{-1, -1};
+                    static std::array<std::chrono::steady_clock::time_point, 2> changed_at{};
+                    const auto now = std::chrono::steady_clock::now();
+                    if (shown_mode[player] != found->control_mode) {
+                        // The first value seen in a battle is not a change.
+                        if (shown_mode[player] >= 0) changed_at[player] = now;
+                        shown_mode[player] = found->control_mode;
+                    }
+                    const char* label = found->control_mode == kControlAuto       ? "AUTO"
+                                        : found->control_mode == kControlSemiAuto ? "SEMI-AUTO"
+                                                                                  : "MANUAL";
+                    const bool lit = now - changed_at[player] < std::chrono::milliseconds(1500);
+                    const ImVec2 at(sx(340.0f), y - 18.0f * u);
+                    if (lit) {
+                        const float size = 22.0f * u;
+                        const ImVec2 extent = face->CalcTextSizeA(size, FLT_MAX, 0.0f, label);
+                        draw->AddRectFilled(
+                                ImVec2(at.x - extent.x * 0.5f - 10.0f * u, at.y - extent.y * 0.5f - 3.0f * u),
+                                ImVec2(at.x + extent.x * 0.5f + 10.0f * u, at.y + extent.y * 0.5f + 3.0f * u),
+                                ImGui::GetColorU32(rgb(kDisc, 0.85f)), 6.0f * u);
+                        text(size, at, ImGui::GetColorU32(rgb(kGold)), label, 0.5f);
+                    } else {
+                        text(16.0f * u, at, ImGui::GetColorU32(rgb(kCyanText, 0.75f)), label, 0.5f);
+                    }
+                }
                 // AC in a medallion at the gauge's inner end; its gear teeth overlap the end of the last segment.
                 if (found != actors.end()) {
                     const ImVec2 ac_medal(sx(652.0f), y + 13.0f * u);

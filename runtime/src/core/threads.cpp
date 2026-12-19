@@ -1633,6 +1633,29 @@ std::string g_pvp_site_status = "not loaded";
 std::vector<tox2::PvpActorInfo> g_pvp_snapshot;
 std::chrono::steady_clock::time_point g_pvp_snapshot_at{};  // when the battle actors last updated it
 
+// The control mode of controller `pad` (0-3). The word at 0x010daea0 points at an array of four record pointers, one
+// per controller, with the count (4) in the word before it; each record holds the mode at +0x08 (0 Auto, 1 Semi-Auto,
+// 2 Manual; a Select double tap adds 1 and wraps). Found 2026-12-18 by snapshots around Select double taps, checked
+// against the game's own label; the heap addresses move between runs, the global does not. -1 when the path does not
+// check out.
+std::uint32_t controlModeRecord(std::uint8_t* base, std::uint32_t pad) {
+    constexpr std::uint32_t kControlRecords = 0x010daea0u;
+    if (pad > 3u) return 0u;
+    const tox2::GuestMemory& memory = tox2::process().memory;
+    const std::uint32_t array = tox2Read32(base, kControlRecords);
+    if (array < 4u || !memory.isCommitted(array - 4u, 0x14u) || tox2Read32(base, array - 4u) != 4u) return 0u;
+    const std::uint32_t record = tox2Read32(base, array + pad * 4u);
+    if (record == 0u || !memory.isCommitted(record, 0x0cu)) return 0u;
+    return record;
+}
+
+int controlModeOf(std::uint8_t* base, std::uint32_t pad) {
+    const std::uint32_t record = controlModeRecord(base, pad);
+    if (record == 0u) return -1;
+    const std::uint32_t mode = tox2Read32(base, record + 0x08u);
+    return mode <= 2u ? static_cast<int>(mode) : -1;
+}
+
 void pvpPairSeen(uint32_t site, uint32_t caller) {
     bool listed = false;
     for (std::uint32_t i = 0; i < tox2_pvp_pair_count; i++) {
@@ -2114,6 +2137,27 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     tox2::logInfo("PVP: Local VS, {} game HUD objects made transparent", touched);
                 if (!hide && hudHiddenCount != 0u) tox2::logInfo("PVP: game HUD shown again");
                 hudHiddenCount = hide ? touched : 0u;
+            }
+        }
+        if (actor == slotBase && tox2::pvpLocalVsDuel()) {
+            // Select double tap (seen by the pad code): the mode moves one step, Semi-Auto -> Manual -> Auto, as the
+            // game does with its party plates shown. Two frames are given for the game's own change; when the mode
+            // moved in that time nothing is written, so a tap is never counted twice.
+            static std::array<int, 4> previous{-1, -1, -1, -1};
+            static std::array<int, 4> pending{};
+            static std::array<int, 4> before{-1, -1, -1, -1};
+            for (std::uint32_t port = 0; port < 4u; ++port) {
+                const int mode = controlModeOf(base, port);
+                if (tox2::takeControlModeAdvance(port)) {
+                    pending[port] = 2;
+                    before[port] = previous[port] >= 0 ? previous[port] : mode;
+                }
+                if (pending[port] > 0 && --pending[port] == 0 && mode >= 0 && mode == before[port]) {
+                    const int next = (mode + 1) % 3;
+                    tox2Write32(base, controlModeRecord(base, port) + 0x08u, static_cast<std::uint32_t>(next));
+                    tox2::logInfo("VERSUS: controller {} control mode {} -> {}", port + 1, mode, next);
+                }
+                previous[port] = mode;
             }
         }
         if (actor == slotBase && tox2::pvpLocalVsDuel()) {
@@ -2936,20 +2980,22 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
             for (std::uint32_t k = 0; k < kSlots; k++) {
                 if (role[k] == 0u) continue;
                 const std::uint32_t slot = slotBase + k * kSlotStride;
-                snapshot.push_back(tox2::PvpActorInfo{.slot = k,
-                                                      .actor = slot,
-                                                      .pad = tox2Read32(base, slot + 0x30u),
-                                                      .side = tox2Read32(base, slot + 0x34u),
-                                                      .faction = tox2Read32(base, slot + 0x278u),
-                                                      .target = tox2Read32(base, slot + 0x260u),
-                                                      .enemy = role[k] == 2u,
-                                                      .frozen = frozen[k],
-                                                      .sidelined = k < tox2::kPvpPartySlots && sidelined[k],
-                                                      .hp = k < tox2::kPvpPartySlots ? partyHp[k] : 0u,
-                                                      .character = k < tox2::kPvpPartySlots ? partyCharacter[k] : 0u,
-                                                      .tp = k < tox2::kPvpPartySlots ? partyTp[k] : 0u,
-                                                      .tp_full = k < tox2::kPvpPartySlots ? partyTpFull[k] : 0u,
-                                                      .ac = k < tox2::kPvpPartySlots ? partyAc[k] : 0u});
+                snapshot.push_back(
+                        tox2::PvpActorInfo{.slot = k,
+                                           .actor = slot,
+                                           .pad = tox2Read32(base, slot + 0x30u),
+                                           .side = tox2Read32(base, slot + 0x34u),
+                                           .faction = tox2Read32(base, slot + 0x278u),
+                                           .target = tox2Read32(base, slot + 0x260u),
+                                           .enemy = role[k] == 2u,
+                                           .frozen = frozen[k],
+                                           .sidelined = k < tox2::kPvpPartySlots && sidelined[k],
+                                           .hp = k < tox2::kPvpPartySlots ? partyHp[k] : 0u,
+                                           .character = k < tox2::kPvpPartySlots ? partyCharacter[k] : 0u,
+                                           .tp = k < tox2::kPvpPartySlots ? partyTp[k] : 0u,
+                                           .tp_full = k < tox2::kPvpPartySlots ? partyTpFull[k] : 0u,
+                                           .ac = k < tox2::kPvpPartySlots ? partyAc[k] : 0u,
+                                           .control_mode = controlModeOf(base, tox2Read32(base, slot + 0x30u))});
             }
             const std::lock_guard<std::mutex> status_lock(g_pvp_status_mutex);
             g_pvp_snapshot = std::move(snapshot);
