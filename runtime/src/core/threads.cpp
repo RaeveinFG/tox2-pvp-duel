@@ -2133,6 +2133,46 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     }
                     depth = 0;
                 }
+                // The combo counter (BTL::CInterfaceHitCounter, manager +0xb4, vtable 0x1056258) shows the party's
+                // combo (yellow) and the enemy's (purple) in one place at the right; +0x148 is 1 while it counts the
+                // enemy's. Its draw code (fn_153328) places the text from a layout table that only the counter's
+                // own functions use: the pointer at 0x10b10e0, base position (640, 360) at +4/+8 and each line's
+                // offset after it, read every frame. That places the hit count; the damage line's right edge is a
+                // shared constant 544.0 (0xe5c9b4) reached through the counter's own reference at 0x10b116c. In a
+                // duel, for the party's count, the base moves 904 to the left and the reference points at the
+                // constant -360.0 (0xe5c97c, 544 - 904) instead, so both lines show on the attacker's side; leaving
+                // the duel puts both back.
+                constexpr std::uint32_t kHitCounterVtable = 0x01056258u;
+                constexpr std::uint32_t kComboLayoutRef = 0x010b10e0u;
+                constexpr std::uint32_t kComboBaseX = 0x44200000u;  // 640.0f, the game's own
+                constexpr std::uint32_t kComboLeftX = 0xc3840000u;  // -264.0f: 904 to the left
+                constexpr std::uint32_t kComboDamageRef = 0x010b116cu;
+                constexpr std::uint32_t kComboDamageRight = 0x00e5c9b4u;  // 544.0f
+                constexpr std::uint32_t kComboDamageLeft = 0x00e5c97cu;   // -360.0f
+                constexpr std::uint32_t kMinus360 = 0xc3b40000u;
+                static int comboSide = -1;
+                const std::uint32_t counter = manager != 0u ? tox2Read32(base, manager + 0xb4u) : 0u;
+                const std::uint32_t layout = tox2Read32(base, kComboLayoutRef);
+                if (counter != 0u && tox2::process().memory.isCommitted(counter, 0x150u) &&
+                    tox2Read32(base, counter) == kHitCounterVtable && layout != 0u &&
+                    tox2::process().memory.isCommitted(layout, 0x30u)) {
+                    const bool enemy = tox2Read32(base, counter + 0x148u) != 0u;
+                    const bool left = hide && !enemy;
+                    const std::uint32_t x = tox2Read32(base, layout + 4u);
+                    // Only the two known values are replaced, in case the table is ever something else.
+                    const std::uint32_t damage = tox2Read32(base, kComboDamageRef);
+                    if ((x == kComboBaseX || x == kComboLeftX) &&
+                        (damage == kComboDamageRight || damage == kComboDamageLeft) &&
+                        tox2Read32(base, kComboDamageLeft) == kMinus360) {
+                        tox2Write32(base, layout + 4u, left ? kComboLeftX : kComboBaseX);
+                        tox2Write32(base, kComboDamageRef, left ? kComboDamageLeft : kComboDamageRight);
+                    }
+                    if (static_cast<int>(left) != comboSide) {
+                        tox2::logInfo("PVP: combo counter on the {} (enemy count {}, base x {:#x})",
+                                      left ? "left" : "right", enemy, x);
+                        comboSide = static_cast<int>(left);
+                    }
+                }
                 if (hide && touched != hudHiddenCount)
                     tox2::logInfo("PVP: Local VS, {} game HUD objects made transparent", touched);
                 if (!hide && hudHiddenCount != 0u) tox2::logInfo("PVP: game HUD shown again");
