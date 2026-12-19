@@ -995,10 +995,12 @@ void DebugOverlay::record(VkCommandBuffer cmd, const Presenter::Target& target) 
         }
     }
     if (versus_duel_) {
-        // The battle counts as over after 10 s without fighters: the battle menu also hides them (the actors stop
-        // while it is open), and a short look at it must not end the match. While the flee runs it is never over
-        // by this check. The match settings stay out of the field afterwards: they belong before the battle.
-        constexpr auto kOver = std::chrono::seconds(10);
+        // The battle counts as over once the fighters are gone for a while. The battle menu also hides them (the
+        // actors stop while it is open), and setting up artes there can take minutes, so without a declined
+        // rematch (whose flee is the only way a Versus battle ends) the wait is long. While the flee runs it is
+        // never over by this check. The match settings stay out of the field afterwards: they belong before the
+        // battle.
+        const auto kOver = rematch_declined_ ? std::chrono::seconds(10) : std::chrono::seconds(900);
         const auto clock_now = std::chrono::steady_clock::now();
         if (pvpInBattle() || flee_started_) {
             if (pvpInBattle()) versus_duel_seen_ = true;
