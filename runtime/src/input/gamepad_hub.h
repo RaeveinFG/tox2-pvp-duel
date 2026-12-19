@@ -40,6 +40,8 @@ struct GamepadHubOptions {
     // Route the first two used pads to ports 0 and 1 (the second into the hub's second state)
     // instead of merging every used pad into port 0.
     bool multi_pad = false;
+    // Called on the gamepad thread when a pad's touchpad click goes down; null ignores the touchpad.
+    std::function<void()> on_touchpad = nullptr;
 };
 
 class GamepadHub {
@@ -87,6 +89,7 @@ private:
     std::optional<bool> foreground_;
     std::array<PadButtons, 2> published_buttons_{};
     std::array<PadAnalog, 2> published_analog_{};
+    bool touchpad_down_ = false;  // any used pad's touchpad click, for the press edge
 };
 
 // Kept apart from GamepadHubOptions: the Steam context only exists once the backend has been created
@@ -101,6 +104,7 @@ struct GamepadThreadOptions {
     // The port 1 state for multi_pad; null leaves port 1 without a gamepad.
     std::shared_ptr<KeyboardPadState> second_state = nullptr;
     bool multi_pad = false;
+    std::function<void()> on_touchpad = nullptr;  // as GamepadHubOptions
 };
 
 // Starts a detached host thread that creates the backend (GameInput takes about a second, which must

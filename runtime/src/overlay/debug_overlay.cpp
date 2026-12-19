@@ -76,7 +76,7 @@ void drawTrainingLine(std::string_view behaviour, bool lit) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float u = viewport->Size.y / 900.0f;  // the top bar's unit
     const std::string text = std::format(
-            "Opponent: {}   \xc2\xb7   F2: training settings   \xc2\xb7   F7: reset positions   \xc2\xb7   F8: artes",
+            "Opponent: {}   \xc2\xb7   F2: training settings   \xc2\xb7   F7 or touchpad: reset   \xc2\xb7   F8: artes",
             behaviour);
     ImFont* font = ImGui::GetFont();
     const float size = 19.0f * u;
@@ -826,7 +826,8 @@ bool DebugOverlay::updateTrainingSetup() {
 }
 
 void DebugOverlay::updateTrainingInput() {
-    const bool reset = training_reset_.exchange(false, std::memory_order_relaxed);
+    // F7 or the pad's touchpad click.
+    const bool reset = training_reset_.exchange(false, std::memory_order_relaxed) | takePvpTrainingReset();
     const bool artes = takePvpTrainingArtesMenu();
     if (!training_duel_) return;
     if (artes && !training_artes_started_) {

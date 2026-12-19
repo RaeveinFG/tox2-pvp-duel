@@ -1073,7 +1073,9 @@ int main(int argc, char** argv) {
                  .detect_steam = tox2::detectSteamContext,
                  .probe = opt.pad_probe,
                  .second_state = keyboard_second,
-                 .multi_pad = opt.multi_pad});
+                 .multi_pad = opt.multi_pad,
+                 // Training only: the overlay drops the request outside a training duel.
+                 .on_touchpad = [] { tox2::requestPvpTrainingReset(); }});
     }
 #elif defined(__APPLE__)
     // The framework reports controllers on the main queue, which runWithHostEventLoop below serves.

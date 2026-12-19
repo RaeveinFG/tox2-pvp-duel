@@ -13,7 +13,9 @@ namespace tox2 {
 
 GamepadHub::GamepadHub(std::shared_ptr<GamepadBackend> backend, std::shared_ptr<KeyboardPadState> state,
                        GamepadHubOptions options, std::shared_ptr<KeyboardPadState> second_state)
-    : backend_(std::move(backend)), state_(std::move(state)), second_state_(std::move(second_state)),
+    : backend_(std::move(backend)),
+      state_(std::move(state)),
+      second_state_(std::move(second_state)),
       options_(std::move(options)) {}
 
 void GamepadHub::step(KeyboardPadState::Clock::time_point now) {
@@ -94,9 +96,8 @@ void GamepadHub::updateSlots() {
     // Unassigned devices fill empty slots in enumeration order. A device already in a slot is
     // skipped, so a device is never moved between ports while it stays connected.
     for (const Used& device : used_) {
-        const bool slotted = std::ranges::any_of(slots_, [&](const std::optional<std::uint64_t>& slot) {
-            return slot && *slot == device.id;
-        });
+        const bool slotted = std::ranges::any_of(
+                slots_, [&](const std::optional<std::uint64_t>& slot) { return slot && *slot == device.id; });
         if (slotted) continue;
         for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
             if (!slots_[slot]) {
@@ -137,28 +138,37 @@ void GamepadHub::updateFocus(bool foreground) {
 }
 
 void GamepadHub::publishReadings(KeyboardPadState::Clock::time_point now) {
+    bool touchpad = false;
     if (!multiPad()) {
         mapped_.clear();  // a member, so the 4 ms loop does not allocate
         for (const Used& device : used_) {
             // A device without a reading contributes nothing.
             if (const std::optional<GamepadReading> reading = backend_->read(device.id)) {
                 mapped_.push_back(mapGamepadReading(*reading));
+                touchpad = touchpad || reading->touchpad;
             }
         }
         // With no pad this is MappedPad{}: buttons are released with the normal minimum visible time.
         publishTo(0, mergeMappedPads(mapped_), now);
-        return;
-    }
-    for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
-        if (!slots_[slot]) continue;
-        // A device without a reading publishes the neutral pad, with the same release behaviour as
-        // the merged path.
-        MappedPad mapped;
-        if (const std::optional<GamepadReading> reading = backend_->read(*slots_[slot])) {
-            mapped = mapGamepadReading(*reading);
+    } else {
+        for (std::size_t slot = 0; slot < slots_.size(); ++slot) {
+            if (!slots_[slot]) continue;
+            // A device without a reading publishes the neutral pad, with the same release behaviour as
+            // the merged path.
+            MappedPad mapped;
+            if (const std::optional<GamepadReading> reading = backend_->read(*slots_[slot])) {
+                mapped = mapGamepadReading(*reading);
+                touchpad = touchpad || reading->touchpad;
+            }
+            publishTo(slot, mapped, now);
         }
-        publishTo(slot, mapped, now);
     }
+    // The touchpad is not a PS3 button, so it never reaches the pad; only its press is reported.
+    if (touchpad && !touchpad_down_ && options_.on_touchpad) {
+        logInfo("tox2: pad: touchpad click");
+        options_.on_touchpad();
+    }
+    touchpad_down_ = touchpad;
 }
 
 void GamepadHub::publishTo(std::size_t slot, const MappedPad& mapped, KeyboardPadState::Clock::time_point now) {
@@ -230,7 +240,8 @@ void startGamepadHub(GamepadBackendFactory make_backend, std::shared_ptr<Keyboar
             hub.emplace(*backend, state,
                         GamepadHubOptions{.is_foreground = options.is_foreground,
                                           .steam = steam,
-                                          .multi_pad = options.multi_pad},
+                                          .multi_pad = options.multi_pad,
+                                          .on_touchpad = options.on_touchpad},
                         options.second_state);
         std::optional<GamepadProbe> probe;
         if (options.probe) probe.emplace(*backend);
