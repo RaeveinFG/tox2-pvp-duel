@@ -1,5 +1,6 @@
 #include "overlay/local_vs_model.h"
 
+#include <algorithm>
 #include <charconv>
 #include <string>
 #include <system_error>
@@ -37,23 +38,84 @@ LocalVsModel::LocalVsModel() {
 void LocalVsModel::setWeapons(WeaponCatalog catalog) {
     weapons_ = std::move(catalog);
     for (PlayerPick& pick : picks_) resetWeapon(pick);
+    matchWeapons();
 }
 
 void LocalVsModel::resetWeapon(PlayerPick& pick) const {
-    const WeaponChoices& choices = weapons_[pick.character];
-    pick.weapon_index = choices.default_index < choices.options.size() ? choices.default_index : 0;
+    const auto start = [&](std::uint32_t list) {
+        const WeaponChoices& choices = weapons_[list];
+        return choices.default_index < choices.options.size() ? choices.default_index : 0;
+    };
+    pick.weapon_index = start(pick.character);
+    pick.hammer_index = start(kLudgerHammerList);
+    pick.guns_index = start(kLudgerGunsList);
+    pick.weapon_matched = false;
+}
+
+void LocalVsModel::matchWeapons() {
+    const auto starting_strength = [&](std::uint32_t list) -> std::uint32_t {
+        const WeaponChoices& choices = weapons_[list];
+        return choices.default_index < choices.options.size() ? choices.options[choices.default_index].strength() : 0;
+    };
+    std::uint32_t target = 0;
+    for (const PlayerPick& pick : picks_) {
+        for (const std::uint32_t strong : kStrongStarters) {
+            if (pick.character == strong) target = std::max(target, starting_strength(pick.character));
+        }
+    }
+    // The weapon of `list` closest in strength to the target, when the starting weapon is more than 10% weaker.
+    const auto matched = [&](std::uint32_t list, std::size_t start) {
+        const WeaponChoices& choices = weapons_[list];
+        const std::uint32_t own = starting_strength(list);
+        if (target == 0 || own == 0 || own * 10 >= target * 9) return start;
+        std::size_t best = start;
+        std::uint32_t best_gap = target - own;
+        for (std::size_t i = 0; i < choices.options.size(); ++i) {
+            const std::uint32_t strength = choices.options[i].strength();
+            if (strength == 0) continue;
+            const std::uint32_t gap = strength > target ? strength - target : target - strength;
+            if (gap < best_gap) {
+                best = i;
+                best_gap = gap;
+            }
+        }
+        return best;
+    };
+    for (PlayerPick& pick : picks_) {
+        resetWeapon(pick);
+        const std::size_t start = pick.weapon_index;
+        pick.weapon_index = matched(pick.character, start);
+        pick.weapon_matched = pick.weapon_index != start;
+        if (pick.character == kLudger) {
+            pick.hammer_index = matched(kLudgerHammerList, pick.hammer_index);
+            pick.guns_index = matched(kLudgerGunsList, pick.guns_index);
+        }
+    }
+}
+
+const WeaponOption* LocalVsModel::option(std::uint32_t list, std::size_t index) const {
+    const WeaponChoices& choices = weapons_[list];
+    return index < choices.options.size() ? &choices.options[index] : nullptr;
 }
 
 const WeaponOption* LocalVsModel::weapon(int player) const {
     const PlayerPick& p = pick(player);
-    if (p.character == kLudger) return nullptr;
-    const WeaponChoices& choices = weapons_[p.character];
-    return p.weapon_index < choices.options.size() ? &choices.options[p.weapon_index] : nullptr;
+    return option(p.character, p.weapon_index);
+}
+
+const WeaponOption* LocalVsModel::ludgerHammer(int player) const {
+    const PlayerPick& p = pick(player);
+    return p.character == kLudger ? option(kLudgerHammerList, p.hammer_index) : nullptr;
+}
+
+const WeaponOption* LocalVsModel::ludgerGuns(int player) const {
+    const PlayerPick& p = pick(player);
+    return p.character == kLudger ? option(kLudgerGunsList, p.guns_index) : nullptr;
 }
 
 bool LocalVsModel::rowShown(const PlayerPick& pick, SelectRow row) const {
     if (row == SelectRow::Variant) return pick.character == kLudger;
-    if (row == SelectRow::Weapon) return pick.character != kLudger && !weapons_[pick.character].options.empty();
+    if (row == SelectRow::Weapon) return !weapons_[pick.character].options.empty();
     return true;
 }
 
@@ -80,6 +142,7 @@ void LocalVsModel::change(int player, int step) {
             } while (static_cast<std::uint32_t>(index) + kFirstCharacter == taken);
             pick.character = static_cast<std::uint32_t>(index) + kFirstCharacter;
             resetWeapon(pick);
+            matchWeapons();
             break;
         }
         case SelectRow::Level: {
@@ -96,6 +159,7 @@ void LocalVsModel::change(int player, int step) {
             const auto count = static_cast<int>(weapons_[pick.character].options.size());
             if (count == 0) break;
             pick.weapon_index = static_cast<std::size_t>((static_cast<int>(pick.weapon_index) + step + count) % count);
+            pick.weapon_matched = false;
             break;
         }
         case SelectRow::Ready: break;
@@ -514,14 +578,28 @@ WeaponCatalog parseWeaponTable(std::string_view text, int* skipped) {
         };
         ok = ok && parse(words[0], 16, number) && parse(words[1], 10, character) &&
              (words[2] == "0" || words[2] == "1") && !line.empty() && character >= kFirstCharacter &&
-             character <= kLastCharacter;
+             character <= kLudgerGunsList;
+        // The optional "<P. ATK>/<A. ATK>" word before the name.
+        std::uint32_t p_atk = 0;
+        std::uint32_t a_atk = 0;
+        if (ok) {
+            const std::size_t space = line.find(' ');
+            const std::string_view word = line.substr(0, space);
+            const std::size_t slash = word.find('/');
+            if (space != std::string_view::npos && slash != std::string_view::npos &&
+                parse(word.substr(0, slash), 10, p_atk) && parse(word.substr(slash + 1), 10, a_atk)) {
+                line = line.substr(space + 1);
+            } else {
+                p_atk = a_atk = 0;
+            }
+        }
         if (!ok) {
             ++bad;
             continue;
         }
         WeaponChoices& choices = catalog[character];
         if (words[2] == "1") choices.default_index = choices.options.size();
-        choices.options.push_back({number, std::string(line)});
+        choices.options.push_back({number, std::string(line), p_atk, a_atk});
     }
     if (skipped != nullptr) *skipped = bad;
     return catalog;

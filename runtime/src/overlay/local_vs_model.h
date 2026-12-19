@@ -37,29 +37,43 @@ std::array<const char*, 2> ludgerModeDescription(LudgerMode mode);
 
 enum class SelectAction : std::uint8_t { Up, Down, Left, Right, Accept, Back };
 
-// The rows of one player's half, top to bottom. Variant (which Ludger) shows only for Ludger, Weapon for everyone
-// else (Ludger fights with his three weapons).
-enum class SelectRow : std::uint8_t { Character, Level, Variant, Weapon, Ready };
+// The rows of one player's half, top to bottom. Weapon shows when the character has a weapon list (Ludger's is his
+// dual swords), Variant (which Ludger) only for Ludger.
+enum class SelectRow : std::uint8_t { Character, Level, Weapon, Variant, Ready };
 
-// One weapon a character can be given: its item number (the low bits of the item id 0x01xxxxxx) and its name.
+// One weapon a character can be given: its item number (the low bits of the item id 0x01xxxxxx), its name, and its
+// P. ATK and A. ATK from the game's weapon list (0 when the table does not have them).
 struct WeaponOption {
     std::uint32_t number = 0;
     std::string name;
+    std::uint32_t p_atk = 0;
+    std::uint32_t a_atk = 0;
+
+    std::uint32_t strength() const { return p_atk + a_atk; }
 };
 
-// The weapons each character may pick, indexed by character id, and the one each starts on. The overlay fills it
-// from the game (the save's owned weapons, the weapon table file) when the screen opens.
+// The weapons each list may pick, and the one it starts on. The overlay fills it from the weapon table file when the
+// screen opens.
 struct WeaponChoices {
     std::vector<WeaponOption> options;
     std::size_t default_index = 0;
 };
-using WeaponCatalog = std::array<WeaponChoices, kLastCharacter + 1>;
+// The weapon lists: one per character id (Ludger's is his dual swords), then Ludger's hammers and his guns.
+inline constexpr std::uint32_t kLudgerHammerList = kLastCharacter + 1;
+inline constexpr std::uint32_t kLudgerGunsList = kLastCharacter + 2;
+using WeaponCatalog = std::array<WeaponChoices, kLudgerGunsList + 1>;
+// Milla, Gaius and Muzet join later in the story, so their starting weapons are two to three times as strong as the
+// others'. The opponent of one of them starts on their own weapon closest in strength (see LocalVsModel).
+inline constexpr std::array<std::uint32_t, 3> kStrongStarters = {2, 7, 8};
 
 struct PlayerPick {
     std::uint32_t character = kFirstCharacter;
     std::size_t level_index = 0;  // into kLocalVsLevels
     LudgerMode ludger_mode = LudgerMode::Balanced;
     std::size_t weapon_index = 0;  // into the character's WeaponChoices::options
+    std::size_t hammer_index = 0;  // Ludger: into the kLudgerHammerList options
+    std::size_t guns_index = 0;    // Ludger: into the kLudgerGunsList options
+    bool weapon_matched = false;   // the weapon was raised to match a strong starter's
     SelectRow row = SelectRow::Character;
     bool ready = false;
 
@@ -78,8 +92,12 @@ public:
 
     // Sets the weapons to choose from and puts both players on their character's default weapon.
     void setWeapons(WeaponCatalog catalog);
-    // The weapon `player` has picked, or nothing (Ludger, or no weapon known for the character).
+    // The weapon `player` has picked (Ludger: his dual swords), or nothing (no weapon known for the character).
     const WeaponOption* weapon(int player) const;
+    // Ludger's hammer and guns for `player`: matched like the swords, with no row of their own. Nothing when the
+    // player is not Ludger or the table has no such list.
+    const WeaponOption* ludgerHammer(int player) const;
+    const WeaponOption* ludgerGuns(int player) const;
 
     // Applies one action of `player` (0 or 1). Ignored once the select has started or is cancelled.
     void apply(int player, SelectAction action);
@@ -105,6 +123,11 @@ private:
     void moveRow(PlayerPick& pick, int step);
     void change(int player, int step);
     void resetWeapon(PlayerPick& pick) const;
+    // Puts each player on their starting weapons, then raises the weapons of the opponent of a strong starter
+    // (kStrongStarters) to their own weapon closest in strength to the strongest starting weapon in the match. Runs
+    // whenever a character changes, so a weapon picked by hand lasts until either player changes character.
+    void matchWeapons();
+    const WeaponOption* option(std::uint32_t list, std::size_t index) const;
 
     std::array<PlayerPick, 2> picks_{};
     WeaponCatalog weapons_{};
@@ -273,9 +296,19 @@ inline constexpr const char* kVersusBuildFile = "versus-build.bin";
 // weapon's values from it every frame, so writing it equips the weapon.
 inline constexpr std::uint32_t kWeaponSlotOffset = 0xf0;
 inline constexpr std::uint32_t kWeaponItemBase = 0x01000000;
+// Ludger: each weapon's arte set (ludgerArteSet) starts with that weapon's item id, and +0x6f9c holds a second copy of
+// the dual swords in hand; his weapon row picks the swords. The hammer and the guns have stats of their own, so they
+// are set to his first ones like everyone's starting weapon. Item numbers from the game's weapon list (DSWORD_000,
+// HAMMER_000, GUN_000); kLudgerStartSwords also stands in for a weapon table made before his swords were listed.
+inline constexpr std::uint32_t kLudgerSwordsCopy = 0x6f9c;
+inline constexpr std::uint32_t kLudgerStartSwords = 0x89;
+inline constexpr std::uint32_t kLudgerStartHammer = 0x8c;
+inline constexpr std::uint32_t kLudgerStartGuns = 0x88;
 
 // The Local VS weapon table, read from localvs-weapons.txt. One line per weapon, in the game's own order:
-//   <item number, hex> <character id> <starting weapon: 1/0> <name ...>   ('#' starts a comment)
+//   <item number, hex> <list> <starting weapon: 1/0> [<P. ATK>/<A. ATK>] <name ...>   ('#' starts a comment)
+// The list is the character id, or kLudgerHammerList / kLudgerGunsList. Tables without the attack values still
+// load; their weapons are then not matched.
 // catalog() lists each character's weapons and defaults to the starting weapon (the first one if none is marked).
 // Malformed lines are skipped and counted in skipped().
 WeaponCatalog parseWeaponTable(std::string_view text, int* skipped = nullptr);

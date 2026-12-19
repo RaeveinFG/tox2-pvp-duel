@@ -506,6 +506,8 @@ WeaponCatalog loadLocalVsWeapons() {
     std::fclose(file);
     int skipped = 0;
     WeaponCatalog catalog = parseWeaponTable(text, &skipped);
+    // A table made before Ludger's swords were listed: he still gets his starting swords, not the save's.
+    if (catalog[kLudger].options.empty()) catalog[kLudger].options = {{kLudgerStartSwords, "Starting swords", 0, 0}};
     std::size_t total = 0;
     for (const WeaponChoices& choices : catalog) total += choices.options.size();
     logInfo("LOCALVS: {} weapons in {}, {} lines skipped", total, kLocalVsWeaponsFile, skipped);
@@ -618,7 +620,18 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
         // The game works the weapon's values out from the slot every frame; All Gear keeps the bag stocked.
         const WeaponOption* weapon = model.weapon(player);
         if (weapon == nullptr) continue;
-        const LevelFields slot = {{kWeaponSlotOffset, kWeaponItemBase | weapon->number}};
+        const std::uint32_t item = kWeaponItemBase | weapon->number;
+        LevelFields slot = {{kWeaponSlotOffset, item}};
+        if (model.pick(player).character == kLudger) {
+            slot.push_back({kLudgerSwordsCopy, item});
+            slot.push_back({ludgerArteSet(LudgerWeapon::DualSwords), item});
+            const WeaponOption* hammer = model.ludgerHammer(player);
+            const WeaponOption* guns = model.ludgerGuns(player);
+            slot.push_back({ludgerArteSet(LudgerWeapon::Hammer),
+                            kWeaponItemBase | (hammer ? hammer->number : kLudgerStartHammer)});
+            slot.push_back(
+                    {ludgerArteSet(LudgerWeapon::Guns), kWeaponItemBase | (guns ? guns->number : kLudgerStartGuns)});
+        }
         if (!writeCharacterFields(model.pick(player).character, slot)) return "The weapon could not be equipped.";
     }
     for (int player = 0; player < 2; ++player) {
@@ -627,9 +640,15 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model) {
     for (int player = 0; player < 2; ++player) {
         const PlayerPick& pick = model.pick(player);
         std::string extra = pick.character == kLudger ? std::format(", {}", ludgerModeName(pick.ludger_mode)) : "";
-        if (const WeaponOption* weapon = model.weapon(player)) {
-            extra += std::format(", weapon {:#x} {}", weapon->number, weapon->name);
-        }
+        const auto describe = [](const char* what, const WeaponOption* weapon) {
+            if (weapon == nullptr) return std::string();
+            return std::format(", {} {:#x} {} ({}/{})", what, weapon->number, weapon->name, weapon->p_atk,
+                               weapon->a_atk);
+        };
+        extra += describe("weapon", model.weapon(player));
+        extra += describe("hammer", model.ludgerHammer(player));
+        extra += describe("guns", model.ludgerGuns(player));
+        if (pick.weapon_matched) extra += " (matched)";
         logInfo("LOCALVS: P{} {} level {}{}", player + 1, characterName(pick.character), pick.level(), extra);
     }
     return std::nullopt;

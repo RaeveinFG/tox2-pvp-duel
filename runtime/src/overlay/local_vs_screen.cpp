@@ -91,8 +91,8 @@ float noteHeight() { return 2.0f * kNoteSize * kNoteLine + 12.0f; }
 // A half's height in layout pixels: Ludger has the Version row and its two explanation lines.
 float cardHeight(const PlayerPick& pick, const WeaponOption* weapon) {
     const bool ludger = pick.character == kLudger;
-    // Character, Level, Ready, plus Ludger's version or the weapon.
-    const float rows = 3.0f + (ludger || weapon != nullptr ? 1.0f : 0.0f);
+    // Character, Level, Ready, plus Ludger's version and the weapon.
+    const float rows = 3.0f + (ludger ? 1.0f : 0.0f) + (weapon != nullptr ? 1.0f : 0.0f);
     return kCardPadTop + kTagSize * 1.2f + kTagGap + rowHeight() * rows + (ludger ? noteHeight() : 0.0f) +
            kCardPadBottom;
 }
@@ -114,8 +114,10 @@ void drawCard(const Painter& p, const PlayerPick& pick, const WeaponOption* weap
     std::vector<Row> rows;
     rows.push_back({SelectRow::Character, "Character", characterName(pick.character)});
     rows.push_back({SelectRow::Level, "Level", std::format("{}", pick.level())});
+    if (weapon != nullptr) {
+        rows.push_back({SelectRow::Weapon, "Weapon", pick.weapon_matched ? weapon->name + " (matched)" : weapon->name});
+    }
     if (pick.character == kLudger) rows.push_back({SelectRow::Variant, "Version", ludgerModeName(pick.ludger_mode)});
-    if (weapon != nullptr) rows.push_back({SelectRow::Weapon, "Weapon", weapon->name});
     rows.push_back({SelectRow::Ready, pick.ready ? "READY" : "Ready", pick.ready ? cancel_hint : ""});
 
     const float left = from.x + p.px(kCardPadSide);

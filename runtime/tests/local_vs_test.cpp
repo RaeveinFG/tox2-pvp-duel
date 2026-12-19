@@ -258,7 +258,7 @@ void weaponRowFollowsTheCharacter() {
     catalog[2].default_index = 1;
     LocalVsModel model;
     model.setWeapons(catalog);
-    CHECK(model.weapon(0) == nullptr);  // P1 starts on Ludger: no weapon row
+    CHECK(model.weapon(0) == nullptr);  // P1 starts on Ludger, who has no swords in this catalog: no weapon row
     CHECK(model.weapon(1) != nullptr && model.weapon(1)->number == 1);
     // P2: Down, Down reaches Weapon (Character -> Level -> Weapon); right changes it.
     model.apply(1, SelectAction::Down);
@@ -273,12 +273,78 @@ void weaponRowFollowsTheCharacter() {
     model.apply(1, SelectAction::Right);
     CHECK(model.pick(1).character == 2);
     CHECK(model.weapon(1)->number == 0x19);
-    // Ludger has no weapon row: the cursor goes from Version to Ready.
+    // Ludger without swords in the catalog has no weapon row: the cursor goes from Version to Ready.
     model.apply(0, SelectAction::Down);
     model.apply(0, SelectAction::Down);
     CHECK(model.pick(0).row == SelectRow::Variant);
     model.apply(0, SelectAction::Down);
     CHECK(model.pick(0).row == SelectRow::Ready);
+}
+
+void ludgerWeaponRowPicksHisSwords() {
+    tox2::WeaponCatalog catalog{};
+    catalog[1].options = {{1, "Knuckle A"}};
+    catalog[tox2::kLudger].options = {{0x89, "Swords A"}, {0x8a, "Swords B"}};
+    LocalVsModel model;
+    model.setWeapons(catalog);
+    // Ludger starts on his default swords; his rows are Character, Level, Weapon, Version, Ready.
+    CHECK(model.weapon(0) != nullptr && model.weapon(0)->number == 0x89);
+    model.apply(0, SelectAction::Down);
+    model.apply(0, SelectAction::Down);
+    CHECK(model.pick(0).row == SelectRow::Weapon);
+    model.apply(0, SelectAction::Right);
+    CHECK(model.weapon(0)->number == 0x8a);
+    model.apply(0, SelectAction::Down);
+    CHECK(model.pick(0).row == SelectRow::Variant);
+    model.apply(0, SelectAction::Down);
+    CHECK(model.pick(0).row == SelectRow::Ready);
+}
+
+void weaponTableReadsAttackValues() {
+    int skipped = -1;
+    const tox2::WeaponCatalog catalog = tox2::parseWeaponTable(
+            "1 1 1 97/97 Knuckle A\n8c 10 1 176/162 Hammer A\n88 11 1 Guns A\n5 12 0 Bad\n", &skipped);
+    CHECK(skipped == 1);
+    CHECK(catalog[1].options[0].p_atk == 97 && catalog[1].options[0].name == "Knuckle A");
+    CHECK(catalog[tox2::kLudgerHammerList].options[0].strength() == 338);
+    CHECK(catalog[tox2::kLudgerGunsList].options[0].strength() == 0 &&
+          catalog[tox2::kLudgerGunsList].options[0].name == "Guns A");
+}
+
+void strongStarterRaisesTheOpponent() {
+    tox2::WeaponCatalog catalog{};
+    catalog[1].options = {{1, "Knuckle A", 97, 97}, {2, "Knuckle B", 300, 300}, {3, "Knuckle C", 440, 440}};
+    catalog[7].options = {{0x86, "Gaius sword", 447, 420}};
+    catalog[tox2::kLudger].options = {{0x89, "Swords A", 97, 97}, {0x8a, "Swords B", 430, 430}};
+    catalog[tox2::kLudgerHammerList].options = {{0x8c, "Hammer A", 176, 162}, {0xbe, "Hammer B", 450, 420}};
+    catalog[tox2::kLudgerGunsList].options = {{0x88, "Guns A", 167, 172}};
+    LocalVsModel model;
+    model.setWeapons(catalog);
+    // Ludger against Jude: nobody is a strong starter, both keep their starting weapons.
+    CHECK(model.weapon(0)->number == 0x89 && model.ludgerHammer(0)->number == 0x8c);
+    CHECK(model.weapon(1)->number == 1 && !model.pick(1).weapon_matched);
+    // Jude picks a weapon himself, then P1 goes to Gaius (Ludger -> Jude taken -> Milla ... ): step left from 9 to 8,
+    // 7 is Gaius.
+    model.apply(0, SelectAction::Left);
+    model.apply(0, SelectAction::Left);
+    CHECK(model.pick(0).character == 7);
+    // Jude is raised to the knuckles closest to 867.
+    CHECK(model.weapon(1)->number == 3 && model.pick(1).weapon_matched);
+    // A weapon picked by hand lasts until a character changes; then the weapons are matched again.
+    model.apply(1, SelectAction::Down);
+    model.apply(1, SelectAction::Down);
+    CHECK(model.pick(1).row == SelectRow::Weapon);
+    model.apply(1, SelectAction::Left);
+    CHECK(model.weapon(1)->number == 2 && !model.pick(1).weapon_matched);
+    model.apply(0, SelectAction::Left);  // Gaius -> Leia: no strong starter left
+    CHECK(model.weapon(1)->number == 1);
+    // P2 goes to Ludger against Gaius: swords and hammer raised, guns have nothing stronger.
+    model.apply(0, SelectAction::Right);  // back to Gaius
+    model.apply(1, SelectAction::Back);
+    model.apply(1, SelectAction::Left);  // Jude -> Ludger (wraps)
+    CHECK(model.pick(1).character == tox2::kLudger);
+    CHECK(model.weapon(1)->number == 0x8a && model.ludgerHammer(1)->number == 0xbe);
+    CHECK(model.ludgerGuns(1)->number == 0x88);
 }
 
 void rulesRowsChangeAndContinue() {
@@ -351,6 +417,9 @@ int main() {
     startsOnDifferentCharacters();
     characterSkipsTheOtherPlayers();
     variantRowOnlyForLudger();
+    ludgerWeaponRowPicksHisSwords();
+    weaponTableReadsAttackValues();
+    strongStarterRaisesTheOpponent();
     ludgerVariantCycles();
     levelCycles();
     versusEntrySkipsOnline();

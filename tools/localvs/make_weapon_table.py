@@ -1,7 +1,7 @@
 """Writes localvs-weapons.txt, the Local VS weapon table, from the player's own game files.
 
-The table lists every weapon a character can be given on the Local VS screen: its item number, the character, whether
-it is the character's starting weapon, and its name. The names are game text, so the table is made on each player's
+The table lists every weapon a character can be given on the Local VS screen: its item number, the character (or
+Ludger's hammer or gun list), whether it is the starting weapon, its P. ATK and A. ATK, and its name. The names are game text, so the table is made on each player's
 PC and never shipped.
 
 Usage: python -I make_weapon_table.py --itmdb <weapon .ITMDB> --usrdir <install USRDIR> --out localvs-weapons.txt
@@ -15,10 +15,11 @@ import struct
 WEAPON_STRINGS = 0xF06A3597  # the string table holding STR_WEAPON_ITEM_*_NAME
 FILE_ARRAY = 1754608  # BLJS10188 FILEHEADER file array start
 RECORD = 0x6C
-# Weapon type (from the ITEM_NO_<TYPE>_<NNN> key) -> character id (1 Jude .. 8 Muzet). Ludger's types are left out:
-# he fights with his three weapon sets.
+# Weapon type (from the ITEM_NO_<TYPE>_<NNN> key) -> weapon list: the character id (1 Jude .. 9 Ludger, whose list is
+# his dual swords), then 10 Ludger's hammers and 11 his guns (kLudgerHammerList, kLudgerGunsList in the runtime).
 CHARACTER_OF_TYPE = {'KNUCKLE': 1, 'SWORD': 2, 'BLADE': 3, 'WAND': 4, 'RAPIER': 5, 'STICK': 6, 'JSWORD': 7,
-                     'CHARM': 8}
+                     'CHARM': 8, 'DSWORD': 9, 'HAMMER': 10, 'GUN': 11}
+P_ATK, A_ATK = 16, 17  # record words holding the weapon's P. ATK and A. ATK
 
 
 def cstr(data, pos):
@@ -59,7 +60,8 @@ def main():
     args = parser.parse_args()
     names = weapon_names(args.usrdir)
     data = open(args.itmdb, 'rb').read()
-    lines = ['# Local VS weapons: <item number> <character> <start 1/0> <name>. Made from your own game files.']
+    lines = ['# Local VS weapons: <item number> <list> <start 1/0> <P. ATK>/<A. ATK> <name>. '
+             'Made from your own game files.']
     for i in range(struct.unpack('>I', data[4:8])[0]):
         record = 8 + i * RECORD
         words = struct.unpack('>27I', data[record:record + RECORD])
@@ -71,7 +73,8 @@ def main():
         if character is None or len(parts) > 2 or (len(parts) == 2 and parts[1] in ('SYS', 'DUMMY')):
             continue
         start = 1 if len(parts) == 2 and parts[1] == '000' else 0
-        lines.append(f'{words[0] & 0xFFFFFF:x} {character} {start} {names.get(name_key, name_key)}')
+        lines.append(f'{words[0] & 0xFFFFFF:x} {character} {start} {words[P_ATK]}/{words[A_ATK]} '
+                     f'{names.get(name_key, name_key)}')
     open(args.out, 'w', encoding='utf-8', newline='\n').write('\n'.join(lines) + '\n')
     print(f'{len(lines) - 1} weapons -> {args.out}')
 
