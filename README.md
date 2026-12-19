@@ -5,25 +5,31 @@ A fan-made launcher and mod for Tales of Xillia 2 (via yuias'
 mode — any party member vs any other — and, as of 1.2.0, it can also build a complete English version of the
 game on your own PC.
 
-**Tools only — this project ships no game data.** Everything is built locally from copies you own.
+**Tools only — this project ships no game data.** The launcher can't read a PS3 disc from a disc tray. You bring
+a decrypted copy you made yourself from your own disc (Japanese BLJS10188 as the base, American BLUS31397 for the
+English text), as a folder or `.iso`, plus the official PS3 firmware file from Sony's site. The launcher program
+itself contains no keys. To recompile the game, the build it runs decrypts the game's executable (`EBOOT.BIN`) and
+one firmware module (`libsre`) on your computer, with key files it downloads from the RPCS3 project. Encrypted DLC
+is refused. Nothing from the game is included or downloaded.
 
 ## What it does
 
 - **Versus mode** — 1v1 duels with the full playable cast, round scoring (Best of 3 / Best of 5), a clickable
   in-fight settings panel, and a trainer foundation underneath.
 - **Vanilla / Versus start screen** — one launcher, both games, same saves either way.
-- **English text built in (1.2.0)** — point the launcher at your Japanese disc (BLJS10188) and your American
-  disc (BLUS31397) and it merges the English text in locally: 1,013 text tables, 84.1% of strings in English
+- **English text built in (1.2.0)** — point the launcher at your decrypted copies of the Japanese
+  (BLJS10188) and American (BLUS31397) discs and it merges the English text in locally: 1,013 text tables, 84.1% of strings in English
   (the rest have no American counterpart and stay Japanese). Japanese voices; English voices are in research for a later release.
 - **English DLC (1.2.0)** — the 76 DLC text lines were hand-translated for this project (no English source
-  exists). Bring your own DLC files already decrypted (for example with RPCS3); the launcher verifies them by SHA-256 and merges the
-  translation in. Any subset of the 14 packs works. The launcher contains no decryption code and no keys.
-- **ISO support** — reads your disc images in place; paths you enter are remembered for next time.
+  exists). Bring your own DLC files already decrypted; the launcher verifies them by SHA-256 and merges the translation
+  in. Any subset of the 14 packs works. The launcher does not decrypt the DLC: encrypted DLC files are refused.
+- **ISO support** — a decrypted disc image (`.iso`) you made yourself is read in place; paths you enter are
+  remembered for next time.
 
 ## What you need
 
-- Your own Japanese copy of Tales of Xillia 2 (BLJS10188) — the base.
-- Your own American copy (BLUS31397) — the English donor.
+- A decrypted copy of your own Japanese disc of Tales of Xillia 2 (BLJS10188), as a folder or `.iso` — the base.
+- A decrypted copy of your own American disc (BLUS31397), as a folder or `.iso` — the English donor.
   - The official PS3 system software update file (PS3UPDAT.PUP), downloaded from Sony's official PlayStation
   support page: https://www.playstation.com/en-us/support/hardware/ps3/system-software/ (version 4.93 is the one
   this build is verified with). The firmware is Sony's software, so it is not included here — the launcher
