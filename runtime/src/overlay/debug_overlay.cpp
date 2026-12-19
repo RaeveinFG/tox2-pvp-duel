@@ -75,8 +75,9 @@ void recordVkResult(VkResult result) {
 void drawTrainingLine(std::string_view behaviour, bool lit) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float u = viewport->Size.y / 900.0f;  // the top bar's unit
-    const std::string text =
-            std::format("Opponent: {}   \xc2\xb7   F2: training settings   \xc2\xb7   F7: reset positions", behaviour);
+    const std::string text = std::format(
+            "Opponent: {}   \xc2\xb7   F2: training settings   \xc2\xb7   F7: reset positions   \xc2\xb7   F8: artes",
+            behaviour);
     ImFont* font = ImGui::GetFont();
     const float size = 19.0f * u;
     const ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str());
@@ -200,6 +201,11 @@ MessageRoute DebugOverlay::onWindowMessage(const WindowMessage& message) {
     }
     if (key && key->scan_code == kTrainingCycleScanCode && versusMode()) {
         if (key->down && !key->repeat) training_reset_.store(true, std::memory_order_relaxed);
+        route.withhold_key = true;
+        return route;
+    }
+    if (key && key->scan_code == kTrainingArtesScanCode && versusMode()) {
+        if (key->down && !key->repeat) requestPvpTrainingArtesMenu();
         route.withhold_key = true;
         return route;
     }
@@ -821,7 +827,41 @@ bool DebugOverlay::updateTrainingSetup() {
 
 void DebugOverlay::updateTrainingInput() {
     const bool reset = training_reset_.exchange(false, std::memory_order_relaxed);
+    const bool artes = takePvpTrainingArtesMenu();
     if (!training_duel_) return;
+    if (artes && !training_artes_started_) {
+        training_artes_started_ = std::chrono::steady_clock::now();
+        logInfo("TRAINING: artes menu requested");
+    }
+    if (training_artes_started_) {
+        // Triangle opens the battle menu. Its cursor stays where it was last (Items, say), so Up moves it to Artes
+        // at the top, the confirm button opens that page and a second confirm opens its arte list. The menu takes input
+        // only after its opening animation, so each step waits; each press is held 150 ms. Player 1's pad is ignored
+        // meanwhile.
+        using std::chrono::milliseconds;
+        const auto at = std::chrono::steady_clock::now() - *training_artes_started_;
+        const std::uint16_t confirm = dialogButtons().enter == PadButton::Circle ? 0x20 : 0x40;  // digital2
+        constexpr std::uint16_t kTriangle = 0x10;                                                // digital2
+        constexpr std::uint16_t kUp = 0x10;                                                      // digital1
+        if (at < milliseconds(150)) {
+            setPadScriptHeld(0, 0, kTriangle);
+        } else if (at < milliseconds(1000)) {
+            setPadScriptHeld(0, 0, 0);
+        } else if (at < milliseconds(1150)) {
+            setPadScriptHeld(0, kUp, 0);
+        } else if (at < milliseconds(1450)) {
+            setPadScriptHeld(0, 0, 0);
+        } else if (at < milliseconds(1600)) {
+            setPadScriptHeld(0, 0, confirm);
+        } else if (at < milliseconds(2000)) {
+            setPadScriptHeld(0, 0, 0);
+        } else if (at < milliseconds(2150)) {
+            setPadScriptHeld(0, 0, confirm);
+        } else {
+            setPadScriptOn(0, 0, 0);
+            training_artes_started_.reset();
+        }
+    }
     if (reset) {
         // The rematch's move: player 2 at the arena enemy's start, player 1 at their own, facing each other; the
         // round reset revives and refills both.
@@ -839,7 +879,11 @@ void DebugOverlay::updateTrainingInput() {
     }
     if (!versus_duel_) {
         training_duel_ = false;
-        training_ = false;  // the Local VS key opens Local VS again, not training
+        training_ = false;
+        if (training_artes_started_) {
+            setPadScriptOn(0, 0, 0);
+            training_artes_started_.reset();
+        }  // the Local VS key opens Local VS again, not training
         setPvpTraining(false, kTrainingStand);
         setPadScriptOn(1, 0, 0);
         logInfo("TRAINING: duel over, player 2's port given back");

@@ -814,6 +814,9 @@ public:
                 requestPvpRoundReset();
                 logInfo("TRAINING: F2 window -> both back at their starts");
             }
+            // The same as F8: the battle menu's artes page for player 1.
+            pvp::rowLabel("Artes");
+            if (pvp::choice(theme, "Open menu (F8)##training", false)) requestPvpTrainingArtesMenu();
         }
         // Everyone fights with the characters from pvp-characters.bin; the save's own come back when switched off.
         static bool characters_failed = false;

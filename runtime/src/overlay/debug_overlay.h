@@ -38,6 +38,8 @@ inline constexpr std::uint32_t kPvpHudToggleScanCode = 0x3F;    // F5: the PvP H
 inline constexpr std::uint32_t kLocalVsToggleScanCode = 0x40;
 // F7: during a training duel, both fighters back at their start positions and refilled (Versus only).
 inline constexpr std::uint32_t kTrainingCycleScanCode = 0x41;
+// F8: during a training duel, opens the battle menu's artes page for player 1 (Versus only).
+inline constexpr std::uint32_t kTrainingArtesScanCode = 0x42;
 
 class DebugOverlay final : public PresentOverlay {
 public:
@@ -133,6 +135,8 @@ private:
     // Local VS: F6 from the window thread asks to open or close; the renderer's thread owns the rest.
     std::atomic<bool> local_vs_toggle_{false};
     std::atomic<bool> training_reset_{false};  // F7 pressed; the renderer resets the positions
+    // F8 or the F2 window asked for the artes page: when the button presses started (renderer's thread).
+    std::optional<std::chrono::steady_clock::time_point> training_artes_started_;
     // When the F2 window last switched the behaviour: the on-screen line is lit for a moment.
     std::optional<std::chrono::steady_clock::time_point> training_switched_at_;
     std::atomic<bool> local_vs_open_{false};

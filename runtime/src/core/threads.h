@@ -667,6 +667,7 @@ inline std::atomic<bool> g_pvp_place_both{false};
 inline std::atomic<bool> g_pvp_revive_downed{false};
 inline std::atomic<bool> g_pvp_tp_hold{false};
 inline std::atomic<bool> g_pvp_local_vs_duel{false};
+inline std::atomic<bool> g_pvp_training_artes_request{false};
 inline std::atomic<bool> g_pvp_local_vs_battle{false};
 inline std::atomic<bool> g_pvp_training{false};
 inline std::atomic<bool> g_pvp_training_cpu{false};
@@ -787,6 +788,9 @@ inline void setPvpTraining(bool on, std::uint32_t behaviour) {
     setPvpTrainingBehaviour(behaviour);
 }
 inline bool pvpTraining() { return detail::g_pvp_training.load(); }
+// Training: open the battle menu's artes page (F8 or the F2 window); the overlay presses the buttons for player 1.
+inline void requestPvpTrainingArtesMenu() { detail::g_pvp_training_artes_request.store(true); }
+inline bool takePvpTrainingArtesMenu() { return detail::g_pvp_training_artes_request.exchange(false); }
 inline std::uint32_t pvpTrainingBehaviour() { return detail::g_pvp_training_behaviour.load(); }
 inline bool pvpTrainingCpu() { return detail::g_pvp_training_cpu.load(); }
 // Who gets HP back below half during training: kRecoverOpponent, kRecoverBoth or kRecoverOff (the overlay's
