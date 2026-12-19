@@ -611,14 +611,16 @@ void DebugOverlay::updateTitleLoad() {
     using std::chrono::milliseconds;
     const auto at = std::chrono::steady_clock::now() - *title_load_started_;
     // Back from the Versus menu the title's cursor is on Continue again (seen 2026-12-18), so only the confirm button
-    // is pressed, held 150 ms, once the title takes input again.
+    // is pressed, held 150 ms, once the title takes input again. Player 1's pad is ignored until then: a press of
+    // their own during the wait moved the cursor to New Game.
     const std::uint16_t confirm = dialogButtons().enter == PadButton::Circle ? 0x20 : 0x40;  // digital2
     if (at >= milliseconds(2500) && at < milliseconds(2650)) {
-        setPadScript(0, confirm);
+        setPadScriptHeld(0, 0, confirm);
     } else {
-        setPadScript(0, 0);
+        setPadScriptHeld(0, 0, 0);
     }
     if (at >= milliseconds(2800)) {
+        setPadScriptOn(0, 0, 0);
         title_load_started_.reset();
         logInfo("VERSUS: title Continue pressed for Local VS");
     }
