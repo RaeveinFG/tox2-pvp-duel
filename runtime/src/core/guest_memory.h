@@ -62,6 +62,10 @@ public:
     // asking the OS (VirtualQuery on Windows) costs hundreds of microseconds inside a large block.
     bool isCommitted(std::uint32_t addr, std::uint32_t size) const;
 
+    // Bytes of guest RAM currently committed (4 KiB logical pages), counted from the page bitmap.
+    // Snapshot sizing (TOX2_SNAP_MEASURE).
+    std::uint64_t committedBytes() const;
+
     // True when `host` points into the reservation, including the guard tail.
     bool containsHost(const void* host) const;
 
@@ -73,6 +77,12 @@ public:
     // range is not committed or the OS call fails; the caller then treats the whole range as written. One calling
     // thread at a time; markWritten may run on any thread meanwhile.
     bool collectWrites(std::uint32_t addr, std::uint32_t size, std::vector<std::uint32_t>& pages);
+    // Step71b (TOX2_DIRTY_MEASURE): like collectWrites, for every committed 4 KiB guest page of [begin, end),
+    // except the RSX local range [kRsxLocalBegin, kRsxLocalEnd) which the RSX frame builder collects itself.
+    // The committed pages are split into contiguous runs; each run takes one OS collection. `runs` gets the
+    // number of OS collections. One calling thread at a time (same rule as collectWrites).
+    bool collectWritesRuns(std::uint32_t begin, std::uint32_t end, std::vector<std::uint32_t>& pages,
+                           std::uint32_t& runs);
     // Records a write the OS write watch may not report (a file read into guest memory, commit, decommit). Call after
     // the write is complete. Only the RSX local range [kRsxLocalBegin, kRsxLocalEnd), the only range anything collects,
     // is recorded; the rest of the range is ignored. Thread-safe.

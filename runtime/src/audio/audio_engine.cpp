@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -80,6 +81,15 @@ bool isNonSilent(std::span<const float> block) {
 }
 
 constexpr AudioBlock kSilentBlock{};
+
+// TOX2_TEST_QUIET=1: the device plays silence, so a test run has the timing of a real device without the noise.
+bool quietTest() {
+    static const bool quiet = [] {
+        const char* value = std::getenv("TOX2_TEST_QUIET");  // NOLINT(concurrency-mt-unsafe): read once
+        return value != nullptr && value[0] == '1';
+    }();
+    return quiet;
+}
 
 // One debug line per this many correction updates (seconds).
 constexpr unsigned kClockLogEvery = 10;
@@ -200,7 +210,7 @@ private:
             dump_warned_ = true;
             logWarn("tox2: audio: writing the dump failed; the dump stops here");
         }
-        output_->submit(block);
+        output_->submit(quietTest() ? std::span<const float>(kSilentBlock) : block);
     }
 
     void run() {

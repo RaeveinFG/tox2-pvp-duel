@@ -95,7 +95,8 @@ void setFatalDump(FatalDumpFn fn, const void* subject);
 // fault boxes) so that a headless run always ends with an exit code. Call first thing in main().
 void installProcessSettings();
 
-// Directory of the running executable; empty if Windows cannot report it.
+// The running executable, and the directory it is in; empty if Windows cannot report it.
+std::filesystem::path executablePath();
 std::filesystem::path executableDirectory();
 
 }  // namespace tox2

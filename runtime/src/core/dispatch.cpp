@@ -1,6 +1,7 @@
 // Dynamic transfers: guest address -> generated function through flat tables with one slot per
 // 4-byte instruction address, one table (span) per image.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -12,6 +13,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/call_order_trace.h"
 #include "core/census.h"
 #include "core/dispatch.h"
 #include "core/fatal.h"
@@ -246,9 +248,13 @@ static void traceNative(const Tox2PpuContext* ctx) {
 // TOX2_TRACE_FUNCTIONS=<hex addr>,<hex addr>,...: logs each entry of those functions with r3..r6, the caller and
 // the last function entries, the first 20 times per function. A research diagnostic; off by default.
 const uint32_t* tox2_function_trace_bits = []() -> const uint32_t* {
+    static std::vector<uint32_t> bits(0x01000000u / 4u / 32u);
+    if (tox2::callOrderTraced()) {
+        std::ranges::fill(bits, 0xffffffffu);
+        return bits.data();
+    }
     const char* value = std::getenv("TOX2_TRACE_FUNCTIONS");  // NOLINT(concurrency-mt-unsafe): read once at load
     if (value == nullptr || value[0] == '\0') return nullptr;
-    static std::vector<uint32_t> bits(0x01000000u / 4u / 32u);
     for (const char* p = value; *p != '\0';) {
         char* end = nullptr;
         const unsigned long addr = std::strtoul(p, &end, 16);
@@ -260,7 +266,12 @@ const uint32_t* tox2_function_trace_bits = []() -> const uint32_t* {
 }();
 
 void tox2FunctionTraceHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    if (tox2::callOrderTraced()) {
+        tox2::callOrderEntry(ctx, base, addr);
+        return;
+    }
     if (addr == tox2::kBattleSwitch) tox2::logBattleSettings(ctx, base);
+    tox2::logTrainingHit(ctx, base, addr);
     static std::mutex mutex;
     static std::unordered_map<uint32_t, int> seen;
     {

@@ -250,6 +250,12 @@ void applyEvent(const PadScriptEvent& event, KeyboardPadState& state) {
     state.setButtons(InputSource::Script, event.buttons, event.down, KeyboardPadState::Clock::now());
 }
 
+// Port 1 events go to the second state when there is one; without it they are dropped.
+KeyboardPadState* targetFor(const PadScriptEvent& event, KeyboardPadState& state, KeyboardPadState* second) {
+    if (event.port == 0) return &state;
+    return second;
+}
+
 }  // namespace
 
 std::expected<PadScript, std::string> parsePadScript(std::string_view text) {
@@ -266,9 +272,21 @@ std::expected<PadScript, std::string> parsePadScript(std::string_view text) {
         line = line.substr(0, line.find('#'));
         const std::vector<std::string_view> tokens = splitTokens(line);
         if (tokens.empty()) continue;
-        if (const std::optional<std::string> error = parseLine(tokens, clock, script.events)) {
+        // Optional `<time> port <0|1> <command> ...`: the port token is removed, and its events get the port.
+        std::vector<std::string_view> command = tokens;
+        std::uint32_t port = 0;
+        if (tokens.size() >= 3 && tokens[1] == "port") {
+            if (tokens[2] != "0" && tokens[2] != "1") {
+                return std::unexpected(std::format("line {}: port must be 0 or 1", line_number));
+            }
+            port = tokens[2] == "1" ? 1u : 0u;
+            command.erase(command.begin() + 1, command.begin() + 3);
+        }
+        const std::size_t first_new = script.events.size();
+        if (const std::optional<std::string> error = parseLine(command, clock, script.events)) {
             return std::unexpected(std::format("line {}: {}", line_number, *error));
         }
+        for (std::size_t i = first_new; i < script.events.size(); i++) script.events[i].port = port;
     }
     script.clock = clock.value_or(PadScriptClock::Seconds);
     // Button releases first at equal times, so a release and a press of the same button at one
@@ -289,11 +307,16 @@ std::expected<PadScript, std::string> loadPadScript(const std::filesystem::path&
     return parsePadScript(text);
 }
 
+bool padScriptUsesPort1(const PadScript& script) {
+    return std::ranges::any_of(script.events, [](const PadScriptEvent& e) { return e.port == 1; });
+}
+
 void playPadScript(const PadScript& script, KeyboardPadState& state,
-                   const std::function<void(std::int64_t)>& wait_until) {
+                   const std::function<void(std::int64_t)>& wait_until, KeyboardPadState* second) {
     for (const PadScriptEvent& event : script.events) {
         wait_until(event.at);
-        applyEvent(event, state);
+        KeyboardPadState* target = targetFor(event, state, second);
+        if (target) applyEvent(event, *target);
         if (script.clock == PadScriptClock::Flips) {
             logInfo("tox2: pad: script f{}: {}", event.at, describeEvent(event));
         } else {
@@ -304,16 +327,17 @@ void playPadScript(const PadScript& script, KeyboardPadState& state,
     }
 }
 
-void startPadScript(PadScript script, std::shared_ptr<KeyboardPadState> state) {
+void startPadScript(PadScript script, std::shared_ptr<KeyboardPadState> state, std::shared_ptr<KeyboardPadState> second) {
     if (script.events.empty() || !state) return;
     const KeyboardPadState::Clock::time_point origin = KeyboardPadState::Clock::now();
-    std::thread([origin, script = std::move(script), state = std::move(state)] {
+    std::thread([origin, script = std::move(script), state = std::move(state), second = std::move(second)] {
         if (script.clock == PadScriptClock::Flips) {
-            playPadScript(script, *state, [](std::int64_t at) { waitRsxFlipCount(static_cast<std::uint64_t>(at)); });
+            playPadScript(script, *state, [](std::int64_t at) { waitRsxFlipCount(static_cast<std::uint64_t>(at)); },
+                          second.get());
         } else {
             playPadScript(script, *state, [origin](std::int64_t at) {
                 std::this_thread::sleep_until(origin + std::chrono::milliseconds(at));
-            });
+            }, second.get());
         }
     }).detach();
 }

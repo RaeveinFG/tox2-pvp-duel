@@ -2,8 +2,10 @@
 
 #include <atomic>
 #include <bit>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <expected>
 #include <filesystem>
@@ -41,6 +43,7 @@
 #include "core/guest_memory.h"
 #include "core/host_priority.h"
 #include "core/log.h"
+#include "core/online_fight.h"
 #include "core/param_sfo.h"
 #include "core/perf_log.h"
 #include "core/reservation.h"
@@ -297,6 +300,26 @@ std::unique_ptr<tox2::RsxExecutor> createVulkanExecutor(const tox2::GameOptions&
     tox2::RenderOptions render_options;
     render_options.dump_dir = opt.dump_frames;
     render_options.dump_every = opt.dump_frames_every;
+    // TOX2_DUMP_FLIPS="16520-16620,18940-19100": dump only these flips (run-test setting, like TOX2_PAD_REPLAY).
+    if (const char* ranges = std::getenv("TOX2_DUMP_FLIPS"); ranges != nullptr && ranges[0] != '\0') {
+        std::string_view rest = ranges;
+        while (!rest.empty()) {
+            const std::size_t comma = rest.find(',');
+            const std::string_view item = rest.substr(0, comma);
+            const std::size_t dash = item.find('-');
+            std::uint64_t first = 0, last = 0;
+            const std::string_view a = item.substr(0, dash),
+                                   b = dash == std::string_view::npos ? a : item.substr(dash + 1);
+            if (std::from_chars(a.data(), a.data() + a.size(), first).ec != std::errc{} ||
+                std::from_chars(b.data(), b.data() + b.size(), last).ec != std::errc{} || last < first) {
+                tox2::logWarn("tox2: render: TOX2_DUMP_FLIPS item '{}' is not first-last; ignored", std::string(item));
+                break;
+            }
+            render_options.dump_flip_ranges.emplace_back(first, last);
+            if (comma == std::string_view::npos) break;
+            rest.remove_prefix(comma + 1);
+        }
+    }
     render_options.resolution_scale = opt.resolution_scale;
     render_options.aa_mode = opt.aa_mode;
     render_options.anisotropy = opt.anisotropy;
@@ -318,6 +341,7 @@ std::unique_ptr<tox2::RsxExecutor> createVulkanExecutor(const tox2::GameOptions&
     if (opt.window) {
         tox2::OverlaySources overlay_sources = tox2::makeRuntimeOverlaySources();
         overlay_sources.setting_changed = saveOverlaySetting;
+        overlay_sources.font_candidates = ui_font_candidates;
         overlay = std::make_unique<tox2::DebugOverlay>(*context, std::move(overlay_sources));
         save_overlay = std::make_unique<tox2::SaveDialogOverlay>(
                 *context, tox2::saveDialogBoard(),
@@ -333,6 +357,12 @@ std::unique_ptr<tox2::RsxExecutor> createVulkanExecutor(const tox2::GameOptions&
             if (g_settings_store != nullptr) g_settings_store->set("fullscreen", fullscreen ? "on" : "off");
         };
         presenter_options.on_close = [] {
+            // The other player should read at once that this one left, instead of waiting for a lost connection.
+            if (tox2::onlineMatch() != nullptr) {
+                tox2::saveFightReport();
+                tox2::closeOnlineMatch();
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
             tox2::stopProcess(tox2::ExitCode::ProcessExit, "tox2: stop: window closed");
         };
         const bool use_keyboard = keyboard && tox2::padUsesKeyboard(opt.pad);
@@ -351,7 +381,7 @@ std::unique_ptr<tox2::RsxExecutor> createVulkanExecutor(const tox2::GameOptions&
             if (key.down && !key.repeat && key.scan_code == 0x44) tox2::requestTestBattle();
             // PvP sandbox: F4 (0x3e) toggles freezing the enemies; the actor watch applies it on the next frame.
             // F3 (the 1v1 match) and F5 (the PvP HUD) belong to the overlay.
-            if (key.down && !key.repeat && key.scan_code == 0x3e && tox2::versusMode()) {
+            if (key.down && !key.repeat && key.scan_code == 0x3e && tox2::versusMode() && !tox2::onlineDuelRuns()) {
                 tox2::logInfo("PVP: F4 pressed, enemy freeze {}", tox2::togglePvpFreeze() ? "on" : "off");
             }
             if (!use_keyboard) return;
@@ -815,6 +845,9 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "error: cannot open log file %s\n", opt.log_file.string().c_str());
         return static_cast<int>(tox2::ExitCode::Usage);
     }
+    // Step71: the PvP hidden enemy body-push skip switch (TOX2_PVP_HIDDEN_PUSH), logged at startup
+    // (after the log file is set: the earlier call before setLogFile went to the console only).
+    tox2::logPvpHiddenPush();
     if (disc_image) tox2::logInfo("tox2: disc: reading the disc image {}", opt.game_dir.string());
 
     if (!opt.settings_file.empty()) {
@@ -1026,6 +1059,11 @@ int main(int argc, char** argv) {
         if (opt.multi_pad && tox2::padUsesGamepad(opt.pad)) {
             keyboard_second = std::make_shared<tox2::KeyboardPadState>();
         }
+        // A script with `port 1` lines drives port 1 with its own state, connected for the whole run.
+        if (!keyboard_second && tox2::padScriptUsesPort1(opt.pad_script_data)) {
+            keyboard_second = std::make_shared<tox2::KeyboardPadState>();
+            keyboard_second->setGamepadConnected(true);
+        }
         // With the keyboard in the pad, port 0 is always there; a gamepad-only pad follows the hardware.
         tox2::setPadProvider(tox2::makeKeyboardPadProvider(keyboard, {}, {.always_connected = opt.pad != "gamepad"},
                                                            keyboard_second));
@@ -1040,6 +1078,7 @@ int main(int argc, char** argv) {
     } else {
         tox2::setPadBackend(opt.pad);
     }
+    tox2::startOnlineFromEnvironment();
 
     configureAudio(opt);
     installSaveDialogDriver(opt);
@@ -1059,7 +1098,7 @@ int main(int argc, char** argv) {
     // RPCS3 passes this VFS path as argv[0] (`Emu/System.cpp` `Emulator::Load`, "Fake arg").
     // A seconds script starts here so that it matches --seconds within a few milliseconds; a flip script
     // follows the process-wide flip count.
-    if (keyboard && !opt.pad_script.empty()) tox2::startPadScript(opt.pad_script_data, keyboard);
+    if (keyboard && !opt.pad_script.empty()) tox2::startPadScript(opt.pad_script_data, keyboard, keyboard_second);
     // GameInput takes about a second to initialise, so the gamepad thread creates the backend itself.
     // The probe alone (no gamepad in the pad) runs the thread without a state to write.
 #if defined(_WIN32)

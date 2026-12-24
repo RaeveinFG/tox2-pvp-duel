@@ -1,5 +1,6 @@
 #include "overlay/ui_font.h"
 
+#include <algorithm>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -47,19 +48,6 @@ FontCheck checkFont(const std::vector<std::uint8_t>& bytes) {
     return stbtt_FindGlyphIndex(&info, kProbeCodePoint) != 0 ? FontCheck::Ok : FontCheck::NoKana;
 }
 
-void addText(std::set<ImWchar>& out, std::string_view text) {
-    const char* p = text.data();
-    const char* end = p + text.size();
-    while (p < end) {
-        unsigned int c = 0;
-        const int used = ImTextCharFromUtf8(&c, p, end);
-        if (used <= 0) break;
-        p += used;
-        // Control characters (newline) draw no glyph.
-        if (c >= 0x20) out.insert(static_cast<ImWchar>(c));
-    }
-}
-
 }  // namespace
 
 std::vector<std::filesystem::path> uiFontCandidates(const std::filesystem::path& explicit_path,
@@ -90,6 +78,24 @@ std::optional<UiFontFile> loadUiFont(std::span<const std::filesystem::path> cand
     return std::nullopt;
 }
 
+void addCodePoints(std::set<ImWchar>& out, std::string_view text) {
+    const char* p = text.data();
+    const char* end = p + text.size();
+    while (p < end) {
+        unsigned int c = 0;
+        const int used = ImTextCharFromUtf8(&c, p, end);
+        if (used <= 0) break;
+        p += used;
+        // Control characters (newline) draw no glyph.
+        if (c >= 0x20) out.insert(static_cast<ImWchar>(c));
+    }
+}
+
+bool beyondLatin1(std::string_view text) {
+    // In UTF-8 the code points up to U+00FF begin with a byte up to 0xC3; bytes inside a character are 0x80 to 0xBF.
+    return std::ranges::any_of(text, [](char c) { return static_cast<unsigned char>(c) > 0xc3; });
+}
+
 std::set<ImWchar> dialogCodePoints(const SaveDialogContent& content) {
     std::set<ImWchar> out;
     for (ImWchar c = 0x20; c <= 0x7E; ++c) out.insert(c);
@@ -99,14 +105,14 @@ std::set<ImWchar> dialogCodePoints(const SaveDialogContent& content) {
           kConfirmOverwrite, kConfirmLoad, kConfirmDelete, kErrorNoSpace,   kErrorNeedSpaceLabel,
           kErrorFailure,     kErrorBroken, kErrorNoData,   kButtonYes,      kButtonNo,
           kButtonOk}) {
-        addText(out, text);
+        addCodePoints(out, text);
     }
     for (const SaveDialogRow& row : content.rows) {
-        addText(out, row.title);
-        addText(out, row.info);
-        addText(out, row.detail);
+        addCodePoints(out, row.title);
+        addCodePoints(out, row.info);
+        addCodePoints(out, row.detail);
     }
-    addText(out, content.message);
+    addCodePoints(out, content.message);
     return out;
 }
 

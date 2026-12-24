@@ -25,6 +25,9 @@ inline constexpr BattleRequest kLocalVsBattle = {0x33, 0, 0, 0x2d5, 0, 0, 1, 0, 
 void requestBattle(const BattleRequest& request);
 // Window thread: queue the TOX2_BATTLE_TEST request (F10).
 void requestTestBattle();
+// Any thread: have the game throw out the files it has finished with, before the next queued battle. It keeps them and
+// finds them again by name, so after a change between Yuri and Ludger the new one would get the other's moves.
+void requestUnusedFilesDropped();
 // Any thread: queue moving an actor to (x, y, z), given as float bits; the next script native on the game thread
 // does it through the game's own position setter, so the move sticks.
 // With face_like set, the actor also takes that actor's facing (research: see runQueuedMove).

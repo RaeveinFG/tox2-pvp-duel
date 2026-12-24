@@ -62,3 +62,6 @@ __pycache__/
 /tools/launcher/*.exe
 /tools/launcher/tox2-launcher
 !/tools/launcher/internal/build/
+
+# Wrangler's local state and sign-in cache for the relay
+/relay/.wrangler/

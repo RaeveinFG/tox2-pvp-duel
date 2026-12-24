@@ -1,5 +1,6 @@
 #include "core/guest_dump.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <charconv>
@@ -8,13 +9,19 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <ranges>
+#include <span>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <vector>
 
 #include "core/fatal.h"
 #include "core/guest_memory.h"
+#include "core/level_stats.h"
 #include "core/log.h"
+#include "core/versus_fighters.h"
 #include "crypto/host_crypto.h"
 
 namespace tox2 {
@@ -179,15 +186,28 @@ std::uint32_t readGuestId(const std::uint8_t* p) {
     return (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16) | (std::uint32_t{p[2]} << 8) | p[3];
 }
 
+void writeGuestWord(std::uint8_t* p, std::uint32_t value) {
+    p[0] = static_cast<std::uint8_t>(value >> 24);
+    p[1] = static_cast<std::uint8_t>(value >> 16);
+    p[2] = static_cast<std::uint8_t>(value >> 8);
+    p[3] = static_cast<std::uint8_t>(value);
+}
+
 }  // namespace
 
 namespace {
 
-constexpr std::uint32_t kPartyListCopies[2] = {0x33750028u, 0x337500dcu};
+// Holds the address of the word that points at the party manager; the manager's second word points at the party block.
+constexpr std::uint32_t kPartyManagerPointer = 0x010b2de4u;
+// The block's address with the game's own data tables, used while the pointers are not set yet.
+constexpr std::uint32_t kUsualPartyBlock = 0x33750020u;
+// Where the two copies of the party list are in the block.
+constexpr std::uint32_t kPartyListOffsets[2] = {0x8u, 0xbcu};
 
 bool partyListValid() {
     const GuestMemory& memory = process().memory;
-    for (const std::uint32_t list : kPartyListCopies) {
+    for (const std::uint32_t offset : kPartyListOffsets) {
+        const std::uint32_t list = partyBlock() + offset;
         if (!memory.isCommitted(list, kPartyListSlots * 4)) return false;
         for (std::uint32_t i = 0; i < kPartyListSlots; i++) {
             if (readGuestId(memory.base() + list + i * 4) > 9) return false;
@@ -198,19 +218,34 @@ bool partyListValid() {
 
 }  // namespace
 
+std::uint32_t partyBlock() {
+    const GuestMemory& memory = process().memory;
+    std::uint32_t at = kPartyManagerPointer;
+    for (const std::uint32_t next : {0u, 4u, 0u}) {
+        if (at == 0 || !memory.isCommitted(at, 4)) return kUsualPartyBlock;
+        at = readGuestId(memory.base() + at);
+        if (at != 0) at += next;
+    }
+    return at != 0 ? at : kUsualPartyBlock;
+}
+
+std::uint32_t characterRecord(std::uint32_t character) {
+    return partyBlock() + kCharacterRecordsOffset + (character - 1u) * kCharacterRecordStride;
+}
+
 std::optional<std::vector<std::uint32_t>> readPartyList() {
     if (!partyListValid()) return std::nullopt;
     std::vector<std::uint32_t> ids;
     for (std::uint32_t i = 0; i < kPartyListSlots; i++) {
-        ids.push_back(readGuestId(process().memory.base() + kPartyListCopies[0] + i * 4));
+        ids.push_back(readGuestId(process().memory.base() + partyBlock() + kPartyListOffsets[0] + i * 4));
     }
     return ids;
 }
 
 bool writePartyMember(std::uint32_t position, std::uint32_t character) {
     if (position >= kPartyListSlots || character > 9 || !partyListValid()) return false;
-    for (const std::uint32_t list : kPartyListCopies) {
-        std::uint8_t* p = process().memory.base() + list + position * 4;
+    for (const std::uint32_t offset : kPartyListOffsets) {
+        std::uint8_t* p = process().memory.base() + partyBlock() + offset + position * 4;
         p[0] = 0;
         p[1] = 0;
         p[2] = 0;
@@ -225,10 +260,9 @@ constexpr std::uint32_t kCharacterCount = 9;
 constexpr std::array<char, 4> kRecordsMagic = {'X', '2', 'C', 'R'};
 // Bytes copied on load: everything before the record's trailing container.
 constexpr std::uint32_t kCharacterRecordCopyBytes = 0x6fa0u;
-
-std::uint32_t characterRecord(std::uint32_t character) {
-    return kCharacterRecordFirst + (character - 1u) * kCharacterRecordStride;
-}
+// Words of a record that hold addresses inside the record itself. The first one is always kRecordOwnPart into it.
+constexpr std::array<std::uint32_t, 4> kRecordOwnAddresses = {0x6e80u, 0x6e84u, 0x6f6cu, 0x6f70u};
+constexpr std::uint32_t kRecordOwnPart = 0x53d4u;
 
 // A record is used only when it is committed and carries its own id at +0x08.
 bool characterRecordValid(std::uint32_t character) {
@@ -236,6 +270,22 @@ bool characterRecordValid(std::uint32_t character) {
     const std::uint32_t record = characterRecord(character);
     return memory.isCommitted(record, kCharacterRecordBytes) &&
            readGuestId(memory.base() + record + 0x08u) == character;
+}
+
+// Puts a stored record in the character's place. The addresses inside it move along when it was stored in a run whose
+// party block was somewhere else. One that leads out of the record is not taken over: the record may come from another
+// PC (online).
+void placeCharacterRecord(std::uint32_t character, const std::uint8_t* stored) {
+    const std::uint32_t record = characterRecord(character);
+    const std::uint32_t old_record = readGuestId(stored + kRecordOwnAddresses[0]) - kRecordOwnPart;
+    std::uint8_t* to = process().memory.base() + record;
+    std::array<std::uint32_t, kRecordOwnAddresses.size()> addresses{};
+    for (std::size_t i = 0; i < addresses.size(); ++i) {
+        const std::uint32_t inside = readGuestId(stored + kRecordOwnAddresses[i]) - old_record;
+        addresses[i] = inside < kCharacterRecordBytes ? record + inside : readGuestId(to + kRecordOwnAddresses[i]);
+    }
+    std::memcpy(to, stored, kCharacterRecordCopyBytes);
+    for (std::size_t i = 0; i < addresses.size(); ++i) writeGuestWord(to + kRecordOwnAddresses[i], addresses[i]);
 }
 
 }  // namespace
@@ -283,7 +333,7 @@ bool loadCharacterRecords(const std::string& path) {
         const std::uint8_t* stored = bytes.data() + std::size_t{c - 1u} * kCharacterRecordBytes;
         // The record ends in a container (+0x6fac: type word, count, then begin/end pointers into the game's heap)
         // whose pointers belong to the save that is loaded; copying another save's pointers crashed the game.
-        std::memcpy(process().memory.base() + characterRecord(c), stored, kCharacterRecordCopyBytes);
+        placeCharacterRecord(c, stored);
         logInfo("CHARACTERS: loaded {} level {} weapon 0x{:x}", c, readGuestId(stored + 0x0cu),
                 readGuestId(stored + 0xf0u));
     }
@@ -349,9 +399,7 @@ bool setPvpCharacters(bool on, const std::string& path) {
         g_records_unrestored.store(true);
     } else {
         for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
-            std::memcpy(process().memory.base() + characterRecord(c),
-                        g_kept_records.data() + std::size_t{c - 1u} * kCharacterRecordCopyBytes,
-                        kCharacterRecordCopyBytes);
+            placeCharacterRecord(c, g_kept_records.data() + std::size_t{c - 1u} * kCharacterRecordCopyBytes);
         }
         logInfo("CHARACTERS: PvP characters off, the save's own characters put back");
     }
@@ -379,15 +427,18 @@ bool itemTableAt(std::uint32_t table) {
     return readGuestId(p - 0x08u) == 0x3970u && begin < table && table < end;
 }
 
-// The table moves between runs (0x33829160 in one, 0x33829190 in the next), so it is searched for near there,
-// at most once a second while it is not found.
+// The table moves between runs (0x33829160 in one, 0x33829190 in the next), and lies 0x20000 further from the party
+// block when the game runs without its update and DLC. So it is searched for around the usual place, at most once a
+// second while it is not found.
 std::uint32_t itemTable() {
     if (g_item_table != 0 && itemTableAt(g_item_table)) return g_item_table;
     g_item_table = 0;
     const auto now = std::chrono::steady_clock::now();
     if (now < g_item_search_at) return 0;
     g_item_search_at = now + std::chrono::seconds(1);
-    for (std::uint32_t table = kItemTable - 0x10000u; table < kItemTable + 0x10000u; table += 0x10u) {
+    const std::uint32_t usual = partyBlock() + kItemTableOffset;
+    constexpr std::uint32_t kReach = 0x40000;
+    for (std::uint32_t table = usual - kReach; table < usual + kReach; table += 0x10u) {
         if (itemTableAt(table)) {
             g_item_table = table;
             logInfo("ITEMS: table at 0x{:x}", table);
@@ -527,18 +578,11 @@ bool g_records_touched = false;
 
 std::uint8_t* recordPointer(std::uint32_t character) {
     if (character < 1u || character > 9u) return nullptr;
-    const std::uint32_t at = kCharacterRecordFirst + (character - 1u) * kCharacterRecordStride;
+    const std::uint32_t at = characterRecord(character);
     GuestMemory& memory = process().memory;
     if (!memory.isCommitted(at, 0x30u)) return nullptr;
     std::uint8_t* record = memory.base() + at;
     return readGuestId(record + 0x08u) == character ? record : nullptr;
-}
-
-void writeGuestWord(std::uint8_t* p, std::uint32_t value) {
-    p[0] = static_cast<std::uint8_t>(value >> 24);
-    p[1] = static_cast<std::uint8_t>(value >> 16);
-    p[2] = static_cast<std::uint8_t>(value >> 8);
-    p[3] = static_cast<std::uint8_t>(value);
 }
 
 }  // namespace
@@ -565,11 +609,17 @@ std::optional<std::vector<std::uint32_t>> readCharacterWords(std::uint32_t chara
         offset > kCharacterRecordBytes - count * 4u) {
         return std::nullopt;
     }
-    const std::uint32_t at = kCharacterRecordFirst + (character - 1u) * kCharacterRecordStride + offset;
+    const std::uint32_t at = characterRecord(character) + offset;
     if (!process().memory.isCommitted(at, count * 4u)) return std::nullopt;
     std::vector<std::uint32_t> words(count);
     for (std::uint32_t i = 0; i < count; ++i) words[i] = readGuestId(record + offset + i * 4u);
     return words;
+}
+
+std::optional<std::uint32_t> readGuestWord(std::uint32_t address) {
+    GuestMemory& memory = process().memory;
+    if (address % 4u != 0u || !memory.isCommitted(address, 4u)) return std::nullopt;
+    return readGuestId(memory.base() + address);
 }
 
 namespace {
@@ -580,18 +630,159 @@ void setLudgerL1Lock(bool on) { g_ludger_l1_lock.store(on); }
 
 bool ludgerL1Lock() { return g_ludger_l1_lock.load(); }
 
-bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std::uint32_t, std::uint32_t>> fields) {
+bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std::uint32_t, std::uint32_t>> fields,
+                          bool blocks_saving) {
     std::uint8_t* record = recordPointer(character);
     if (record == nullptr) return false;
     const GuestMemory& memory = process().memory;
-    const std::uint32_t at = kCharacterRecordFirst + (character - 1u) * kCharacterRecordStride;
+    const std::uint32_t at = characterRecord(character);
     for (const auto& [offset, value] : fields) {
         if (offset > kCharacterRecordBytes - 4u || !memory.isCommitted(at + offset, 4u)) return false;
     }
     for (const auto& [offset, value] : fields) writeGuestWord(record + offset, value);
-    g_records_touched = true;
+    if (blocks_saving) g_records_touched = true;
     logInfo("CHARACTERS: {} record fields written ({})", character, fields.size());
     return true;
+}
+
+namespace {
+
+// The game copies names into this field of a record with a limit of 0x40 bytes, the closing zero included.
+constexpr std::uint32_t kNameOffset = 0x479du;
+constexpr std::size_t kNameBytes = 0x40u;
+
+std::uint8_t* namePointer(std::uint32_t character) {
+    std::uint8_t* record = recordPointer(character);
+    if (record == nullptr || !process().memory.isCommitted(characterRecord(character) + kNameOffset, kNameBytes)) {
+        return nullptr;
+    }
+    return record + kNameOffset;
+}
+
+}  // namespace
+
+bool writeCharacterName(std::uint32_t character, std::string_view name) {
+    std::uint8_t* field = namePointer(character);
+    if (field == nullptr || name.size() >= kNameBytes) return false;
+    std::memset(field, 0, kNameBytes);
+    std::memcpy(field, name.data(), name.size());
+    g_records_touched = true;
+    logInfo("CHARACTERS: {} is named {}", character, name);
+    return true;
+}
+
+std::string readCharacterName(std::uint32_t character) {
+    const std::uint8_t* field = namePointer(character);
+    if (field == nullptr) return {};
+    return {field, std::find(field, field + kNameBytes, std::uint8_t{0})};
+}
+
+namespace {
+
+// The weapon item file as the game keeps it in memory: {8, record count}, then the records. Text offsets in a record
+// count from their own field.
+constexpr std::uint32_t kWeaponFileCount = 0x14bu;
+constexpr std::uint32_t kWeaponFileFirstItem = 0x01000089u;
+constexpr std::uint32_t kWeaponFileRecord = 0x6cu;
+constexpr std::uint32_t kWeaponFileModelName = 0x3cu;
+constexpr std::uint32_t kWeaponFileBytes = 0x18538u;
+// Seen at 0x337b.... in one run; heap blocks move a little between runs, so it is searched for around there.
+constexpr std::uint32_t kWeaponFileSearchFirst = 0x33600000u;
+constexpr std::uint32_t kWeaponFileSearchEnd = 0x33a00000u;
+
+std::uint32_t g_weapon_file = 0;
+struct OwnLook {
+    std::uint32_t address = 0;
+    std::vector<std::uint8_t> bytes;  // what was there before the first change
+};
+std::vector<OwnLook> g_own_looks;
+
+// Writes `bytes` at `address` in the list, and keeps what was there for resetWeaponLooks().
+void changeLook(std::uint32_t address, std::span<const std::uint8_t> bytes) {
+    std::uint8_t* at = process().memory.base() + address;
+    g_own_looks.push_back({.address = address, .bytes = {at, at + bytes.size()}});
+    std::ranges::copy(bytes, at);
+}
+
+bool weaponFileAt(std::uint32_t at) {
+    const GuestMemory& memory = process().memory;
+    if (!memory.isCommitted(at, kWeaponFileBytes)) return false;
+    const std::uint8_t* p = memory.base() + at;
+    return readGuestId(p) == 8u && readGuestId(p + 4u) == kWeaponFileCount &&
+           readGuestId(p + 8u) == kWeaponFileFirstItem;
+}
+
+std::uint32_t weaponFile() {
+    if (g_weapon_file != 0 && weaponFileAt(g_weapon_file)) return g_weapon_file;
+    g_weapon_file = 0;
+    const GuestMemory& memory = process().memory;
+    constexpr std::uint32_t kPage = 0x1000u;
+    for (std::uint32_t page = kWeaponFileSearchFirst; page < kWeaponFileSearchEnd; page += kPage) {
+        if (!memory.isCommitted(page, kPage)) continue;
+        for (std::uint32_t at = page; at < page + kPage; at += 4u) {
+            if (readGuestId(memory.base() + at) != 8u || !weaponFileAt(at)) continue;
+            g_weapon_file = at;
+            logInfo("ITEMS: weapon list at 0x{:x}", at);
+            return at;
+        }
+    }
+    return 0;
+}
+
+// Where the model name offset of `item` is, or 0.
+std::uint32_t weaponModelField(std::uint32_t file, std::uint32_t item) {
+    const std::uint8_t* base = process().memory.base();
+    for (std::uint32_t i = 0; i < kWeaponFileCount; ++i) {
+        const std::uint32_t record = file + 8u + i * kWeaponFileRecord;
+        if (readGuestId(base + record) == item) return record + kWeaponFileModelName;
+    }
+    return 0;
+}
+
+}  // namespace
+
+bool setWeaponLook(std::uint32_t item, std::uint32_t look) {
+    const std::uint32_t file = weaponFile();
+    if (file == 0) {
+        logInfo("ITEMS: weapon list not found, no weapon skin");
+        return false;
+    }
+    const std::uint32_t field = weaponModelField(file, item);
+    const std::uint32_t from = weaponModelField(file, look);
+    if (field == 0 || from == 0) return false;
+    const std::uint32_t name = from + readGuestId(process().memory.base() + from);
+    if (name < file || name >= file + kWeaponFileBytes) return false;
+    std::array<std::uint8_t, 4> offset{};
+    writeGuestWord(offset.data(), name - field);
+    changeLook(field, offset);
+    logInfo("ITEMS: weapon {:#x} looks like {:#x}", item, look);
+    return true;
+}
+
+bool setWeaponModel(std::uint32_t item, std::string_view model) {
+    const std::uint32_t file = weaponFile();
+    const std::uint32_t field = file != 0 ? weaponModelField(file, item) : 0;
+    if (field == 0) return false;
+    const std::uint8_t* base = process().memory.base();
+    const std::uint32_t name = field + readGuestId(base + field);
+    if (name < file || name + model.size() >= file + kWeaponFileBytes) return false;
+    const std::uint8_t* end = base + name + model.size();
+    if (std::find(base + name, end, std::uint8_t{0}) != end || *end != 0) return false;
+    const std::string own(reinterpret_cast<const char*>(base) + name, model.size());
+    changeLook(name, {reinterpret_cast<const std::uint8_t*>(model.data()), model.size()});
+    logInfo("ITEMS: weapon {:#x} has the model {} instead of {}", item, model, own);
+    return true;
+}
+
+void resetWeaponLooks() {
+    // Loading another save may have moved the list; its fresh copy holds the own models again.
+    if (!g_own_looks.empty() && g_weapon_file != 0 && weaponFileAt(g_weapon_file)) {
+        // Backwards, so a weapon changed twice ends on what it had first.
+        for (const OwnLook& own : std::views::reverse(g_own_looks)) {
+            std::ranges::copy(own.bytes, process().memory.base() + own.address);
+        }
+    }
+    g_own_looks.clear();
 }
 
 bool setCharacterExp(std::uint32_t character, std::uint32_t exp) {
@@ -610,47 +801,6 @@ bool setCharacterExp(std::uint32_t character, std::uint32_t exp) {
     return true;
 }
 
-namespace {
-
-// Every character's EXP curve is Ludger's plus `per_level` for each level plus `offset`, read from each one's status
-// screen. Indexed by character id; 0 is unused.
-struct ExpCurve {
-    std::uint32_t per_level;
-    std::uint32_t offset;
-};
-constexpr std::array<ExpCurve, 10> kExpCurves = {{
-        {0u, 0u},
-        {10u, 80u},   // 1 Jude
-        {12u, 226u},  // 2 Milla
-        {15u, 170u},  // 3 Alvin
-        {5u, 290u},   // 4 Elize
-        {30u, 290u},  // 5 Rowen
-        {18u, 114u},  // 6 Leia
-        {8u, 34u},    // 7 Gaius
-        {24u, 402u},  // 8 Muzet
-        {0u, 0u},     // 9 Ludger
-}};
-
-// Total EXP at which Ludger reaches each PvP level.
-std::optional<std::uint32_t> ludgerLevelStart(std::uint32_t level) {
-    switch (level) {
-        case 30u: return 27831u;
-        case 50u: return 178902u;
-        case 100u: return 3938361u;
-        default: return std::nullopt;
-    }
-}
-
-}  // namespace
-
-std::optional<std::uint32_t> pvpLevelExp(std::uint32_t character, std::uint32_t level) {
-    if (character < 1u || character > 9u) return std::nullopt;
-    const std::optional<std::uint32_t> ludger = ludgerLevelStart(level);
-    if (!ludger) return std::nullopt;
-    const ExpCurve& curve = kExpCurves[character];
-    return *ludger + curve.per_level * level + curve.offset;
-}
-
 int levelCharactersTo(std::uint32_t level) {
     // Only characters on the party list: giving EXP to one who has not joined yet crashed the game at the end of
     // the next battle (pvp90), while the same jump for party members levels them normally (pvp91).
@@ -660,10 +810,10 @@ int levelCharactersTo(std::uint32_t level) {
     for (const std::uint32_t character : *party) {
         if (character == 0u) continue;
         const std::optional<CharacterProgress> progress = characterProgress(character);
-        const std::optional<std::uint32_t> target = pvpLevelExp(character, level);
+        const std::optional<LevelStats> target = levelStats(growthTable(character), level);
         if (!progress || !target) continue;
-        if (progress->level >= level || progress->exp >= *target) continue;
-        if (setCharacterExp(character, *target)) ++raised;
+        if (progress->level >= level || progress->exp >= target->exp) continue;
+        if (setCharacterExp(character, target->exp)) ++raised;
     }
     logInfo("CHARACTERS: EXP raised to level {} for {} characters; they level up after the next battle", level, raised);
     return raised;
@@ -684,6 +834,7 @@ namespace {
 
 constexpr std::array<char, 4> kBuildMagic = {'X', '2', 'V', 'B'};
 constexpr std::uint32_t kBuildVersion = 1;
+constexpr std::size_t kBuildHeaderBytes = 8;  // the four letters and the version
 constexpr std::size_t kBuildRecordsBytes = std::size_t{kCharacterCount} * kCharacterRecordCopyBytes;
 constexpr std::size_t kBuildItemBytes = std::size_t{kItemIds} * 2u;
 
@@ -692,6 +843,24 @@ std::uint64_t buildHash(std::span<const std::uint8_t> bytes) {
     std::uint64_t hash = 0xcbf29ce484222325ull;
     for (const std::uint8_t byte : bytes) hash = (hash ^ byte) * 0x100000001b3ull;
     return hash;
+}
+
+// Whether `file` is a build of this version with every character in its place.
+bool buildChecksOut(std::span<const std::uint8_t> file, std::string_view from) {
+    if (file.size() != kBuildHeaderBytes + kBuildRecordsBytes + kBuildItemBytes ||
+        std::memcmp(file.data(), kBuildMagic.data(), kBuildMagic.size()) != 0 ||
+        readGuestId(file.data() + kBuildMagic.size()) != kBuildVersion) {
+        logInfo("BUILD: {} missing or not a version {} build", from, kBuildVersion);
+        return false;
+    }
+    for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+        const std::size_t record = kBuildHeaderBytes + std::size_t{c - 1u} * kCharacterRecordCopyBytes;
+        if (readGuestId(file.data() + record + 0x08u) != c) {
+            logInfo("BUILD: record {} in {} does not check out", c, from);
+            return false;
+        }
+    }
+    return true;
 }
 
 bool allRecordsValid() {
@@ -706,66 +875,63 @@ bool allRecordsValid() {
 
 }  // namespace
 
-bool saveVersusBuild(const std::string& path) {
+std::size_t versusBuildSize() { return kBuildHeaderBytes + kBuildRecordsBytes + kBuildItemBytes; }
+
+std::optional<std::vector<std::uint8_t>> makeVersusBuild(
+        const std::array<std::span<const std::uint16_t>, kCharacterCount>& artes) {
     const std::uint32_t items = itemTable();
     if (!allRecordsValid() || items == 0) {
-        logInfo("BUILD: the loaded save's characters or items are not there, no build written");
-        return false;
+        logInfo("BUILD: the loaded save's characters or items are not there, no build made");
+        return std::nullopt;
     }
-    std::vector<std::uint8_t> bytes = copyRecords();
-    const std::uint8_t* table = process().memory.base() + items;
-    bytes.insert(bytes.end(), table, table + kBuildItemBytes);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    const std::array<std::uint8_t, 4> version = {0, 0, 0, static_cast<std::uint8_t>(kBuildVersion)};
-    out.write(kBuildMagic.data(), kBuildMagic.size());
-    out.write(reinterpret_cast<const char*>(version.data()), version.size());
-    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    if (!out) {
-        logInfo("BUILD: writing {} failed", path);
-        return false;
-    }
-    logInfo("BUILD: {} written from the loaded save, hash {:016x}", path, buildHash(bytes));
-    return true;
-}
-
-bool applyVersusBuild(const std::string& path, std::uint64_t* hash) {
-    std::ifstream in(path, std::ios::binary);
-    std::array<char, 4> magic{};
-    std::array<std::uint8_t, 4> version{};
-    std::vector<std::uint8_t> bytes(kBuildRecordsBytes + kBuildItemBytes);
-    in.read(magic.data(), magic.size());
-    in.read(reinterpret_cast<char*>(version.data()), version.size());
-    in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-    if (!in || magic != kBuildMagic || version[3] != kBuildVersion || version[0] != 0 || version[1] != 0 ||
-        version[2] != 0) {
-        logInfo("BUILD: {} missing or not a version {} build", path, kBuildVersion);
-        return false;
-    }
+    std::vector<std::uint8_t> file(kBuildMagic.begin(), kBuildMagic.end());
+    file.insert(file.end(), {0, 0, 0, static_cast<std::uint8_t>(kBuildVersion)});
+    const std::vector<std::uint8_t> records = copyRecords();
+    file.insert(file.end(), records.begin(), records.end());
     for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
-        if (readGuestId(bytes.data() + std::size_t{c - 1u} * kCharacterRecordCopyBytes + 0x08u) != c) {
-            logInfo("BUILD: record {} in {} does not check out, nothing applied", c, path);
-            return false;
+        const std::span<std::uint8_t> record = std::span(file).subspan(
+                kBuildHeaderBytes + std::size_t{c - 1u} * kCharacterRecordCopyBytes, kCharacterRecordCopyBytes);
+        makeVersusFighter(record, artes[c - 1u]);
+        // Neither a name a player has typed nor where this run keeps the records may make a difference.
+        std::ranges::fill(record.subspan(kNameOffset, kNameBytes), std::uint8_t{0});
+        const std::uint32_t here = readGuestId(record.data() + kRecordOwnAddresses[0]) - kRecordOwnPart;
+        for (const std::uint32_t at : kRecordOwnAddresses) {
+            writeGuestWord(record.data() + at, readGuestId(record.data() + at) - here);
         }
     }
+    // An empty bag; All Gear fills it. Its first entry stands for no item and is never 0.
+    file.resize(versusBuildSize());
+    std::memcpy(file.data() + kBuildHeaderBytes + kBuildRecordsBytes, process().memory.base() + items, 2);
+    return file;
+}
+
+bool applyVersusBuild(std::span<const std::uint8_t> file, std::string_view from) {
+    if (!buildChecksOut(file, from)) return false;
+    const std::span<const std::uint8_t> bytes = file.subspan(kBuildHeaderBytes);
     const std::uint32_t items = itemTable();
     if (!allRecordsValid() || items == 0) {
         logInfo("BUILD: the loaded save's characters or items are not there, nothing applied");
         return false;
     }
     for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+        const std::uint8_t* record = bytes.data() + std::size_t{c - 1u} * kCharacterRecordCopyBytes;
+        std::array<std::uint8_t, kNameBytes> name{};
+        std::uint8_t* const field = record[kNameOffset] == 0 ? namePointer(c) : nullptr;
+        if (field != nullptr) std::memcpy(name.data(), field, name.size());
         // Only up to the trailing container: its pointers belong to the loaded save (see loadCharacterRecords).
-        std::memcpy(process().memory.base() + characterRecord(c),
-                    bytes.data() + std::size_t{c - 1u} * kCharacterRecordCopyBytes, kCharacterRecordCopyBytes);
+        placeCharacterRecord(c, record);
+        if (field != nullptr) std::memcpy(field, name.data(), name.size());
     }
     std::uint8_t* table = process().memory.base() + items;
     if (g_kept_items.empty()) g_kept_items.assign(table, table + kBuildItemBytes);
     std::memcpy(table, bytes.data() + kBuildRecordsBytes, kBuildItemBytes);
     g_records_touched = true;
     g_items_touched = true;
+    // The records hold the build's own max AC now. Putting back what the last duel's fighters had would change it, and
+    // online on one side only: there the last duel may have been a training alone, with this PC's own build.
+    g_max_ac_forgotten.store(true);
     g_all_gear.store(false);  // the bag is the build's now
-    const std::uint64_t value = buildHash(bytes);
-    if (hash != nullptr) *hash = value;
-    logInfo("BUILD: {} applied, hash {:016x}", path, value);
+    logInfo("BUILD: {} applied, hash {:016x}", from, buildHash(bytes));
     return true;
 }
 

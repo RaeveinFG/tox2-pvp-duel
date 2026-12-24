@@ -1,9 +1,8 @@
 #include "overlay/local_vs_model.h"
 
 #include <algorithm>
-#include <charconv>
+#include <array>
 #include <string>
-#include <system_error>
 #include <utility>
 
 namespace tox2 {
@@ -14,21 +13,42 @@ const char* characterName(std::uint32_t character) {
     return character < kNames.size() ? kNames[character] : "?";
 }
 
-const char* ludgerModeName(LudgerMode mode) {
+const char* controlModeName(ControlMode mode) {
     switch (mode) {
-        case LudgerMode::Balanced: return "Balanced Ludger";
-        case LudgerMode::Unleashed: return "Ludger Unleashed";
+        case ControlMode::Auto: return "Auto";
+        case ControlMode::SemiAuto: return "Semi-Auto";
+        case ControlMode::Manual: return "Manual";
+    }
+    return "";
+}
+
+const char* characterVersionName(std::uint32_t character, CharacterVersion version) {
+    const bool ludger = character == kLudger;
+    switch (version) {
+        case CharacterVersion::Balanced: return ludger ? "Balanced Ludger" : "Balanced";
+        case CharacterVersion::Chaos: return ludger ? "Chaos Ludger" : "Chaos";
     }
     return "?";
 }
 
-std::array<const char*, 2> ludgerModeDescription(LudgerMode mode) {
-    switch (mode) {
-        case LudgerMode::Balanced: return {"24 artes: 3 weapons x 8", "(arte button + right stick), none with L1."};
-        case LudgerMode::Unleashed: return {"48 artes: 3 weapons x 16", "(arte button + right stick, with L1 too)."};
+std::array<const char*, 2> characterVersionDescription(std::uint32_t character, CharacterVersion version) {
+    if (character == kLudger) {
+        switch (version) {
+            case CharacterVersion::Balanced: return {"Versus rules. 24 artes: 3 weapons x 8,", "none with L1."};
+            case CharacterVersion::Chaos:
+                return {"Game's ailment rules. 48 artes, L1 too;", "artes still follow the Balanced rules."};
+        }
+    }
+    switch (version) {
+        case CharacterVersion::Balanced:
+            return {"Versus rules: ailments last half as long,", "Stun limits, no Confusion."};
+        case CharacterVersion::Chaos:
+            return {"The game's own ailment rules (full length);", "artes still follow the Balanced rules."};
     }
     return {"", ""};
 }
+
+const char* pickName(const PlayerPick& pick) { return pick.yuri ? "Yuri" : characterName(pick.character); }
 
 LocalVsModel::LocalVsModel() {
     picks_[0].character = kLudger;
@@ -37,85 +57,65 @@ LocalVsModel::LocalVsModel() {
 
 void LocalVsModel::setWeapons(WeaponCatalog catalog) {
     weapons_ = std::move(catalog);
-    for (PlayerPick& pick : picks_) resetWeapon(pick);
-    matchWeapons();
+    for (PlayerPick& pick : picks_) pick.skin_index = 0;
 }
 
-void LocalVsModel::resetWeapon(PlayerPick& pick) const {
-    const auto start = [&](std::uint32_t list) {
-        const WeaponChoices& choices = weapons_[list];
-        return choices.default_index < choices.options.size() ? choices.default_index : 0;
-    };
-    pick.weapon_index = start(pick.character);
-    pick.hammer_index = start(kLudgerHammerList);
-    pick.guns_index = start(kLudgerGunsList);
-    pick.weapon_matched = false;
-}
-
-void LocalVsModel::matchWeapons() {
-    const auto starting_strength = [&](std::uint32_t list) -> std::uint32_t {
-        const WeaponChoices& choices = weapons_[list];
-        return choices.default_index < choices.options.size() ? choices.options[choices.default_index].strength() : 0;
-    };
-    std::uint32_t target = 0;
-    for (const PlayerPick& pick : picks_) {
-        for (const std::uint32_t strong : kStrongStarters) {
-            if (pick.character == strong) target = std::max(target, starting_strength(pick.character));
-        }
-    }
-    // The weapon of `list` closest in strength to the target, when the starting weapon is more than 10% weaker.
-    const auto matched = [&](std::uint32_t list, std::size_t start) {
-        const WeaponChoices& choices = weapons_[list];
-        const std::uint32_t own = starting_strength(list);
-        if (target == 0 || own == 0 || own * 10 >= target * 9) return start;
-        std::size_t best = start;
-        std::uint32_t best_gap = target - own;
-        for (std::size_t i = 0; i < choices.options.size(); ++i) {
-            const std::uint32_t strength = choices.options[i].strength();
-            if (strength == 0) continue;
-            const std::uint32_t gap = strength > target ? strength - target : target - strength;
-            if (gap < best_gap) {
-                best = i;
-                best_gap = gap;
-            }
-        }
-        return best;
-    };
-    for (PlayerPick& pick : picks_) {
-        resetWeapon(pick);
-        const std::size_t start = pick.weapon_index;
-        pick.weapon_index = matched(pick.character, start);
-        pick.weapon_matched = pick.weapon_index != start;
-        if (pick.character == kLudger) {
-            pick.hammer_index = matched(kLudgerHammerList, pick.hammer_index);
-            pick.guns_index = matched(kLudgerGunsList, pick.guns_index);
-        }
-    }
-}
-
-const WeaponOption* LocalVsModel::option(std::uint32_t list, std::size_t index) const {
+const WeaponOption* LocalVsModel::startingWeapon(std::uint32_t list) const {
     const WeaponChoices& choices = weapons_[list];
-    return index < choices.options.size() ? &choices.options[index] : nullptr;
+    if (choices.options.empty()) return nullptr;
+    return &choices.options[choices.default_index < choices.options.size() ? choices.default_index : 0];
 }
 
-const WeaponOption* LocalVsModel::weapon(int player) const {
-    const PlayerPick& p = pick(player);
-    return option(p.character, p.weapon_index);
+void LocalVsModel::setCostumes(CostumeCatalog catalog) {
+    costumes_ = std::move(catalog);
+    for (PlayerPick& pick : picks_) pick.costume_index = 0;
 }
 
-const WeaponOption* LocalVsModel::ludgerHammer(int player) const {
-    const PlayerPick& p = pick(player);
-    return p.character == kLudger ? option(kLudgerHammerList, p.hammer_index) : nullptr;
+void LocalVsModel::setYuriAvailable(bool available) {
+    yuri_available_ = available;
+    if (available) return;
+    for (PlayerPick& pick : picks_) pick.yuri = false;
 }
 
-const WeaponOption* LocalVsModel::ludgerGuns(int player) const {
+void LocalVsModel::setYuriSwords(std::vector<WeaponOption> swords) {
+    yuri_swords_ = std::move(swords);
+    for (PlayerPick& pick : picks_) {
+        if (pick.yuri) pick.skin_index = 0;
+    }
+}
+
+const CostumeOption* LocalVsModel::costume(int player) const {
     const PlayerPick& p = pick(player);
-    return p.character == kLudger ? option(kLudgerGunsList, p.guns_index) : nullptr;
+    const std::vector<CostumeOption>& options = costumes_[p.character];
+    return p.costume_index < options.size() ? &options[p.costume_index] : nullptr;
+}
+
+const WeaponOption* LocalVsModel::skin(int player) const {
+    const PlayerPick& p = pick(player);
+    if (p.yuri) return p.skin_index < yuri_swords_.size() ? &yuri_swords_[p.skin_index] : nullptr;
+    const std::vector<WeaponOption>& options = weapons_[p.character].options;
+    return p.skin_index == 0 || p.skin_index > options.size() ? nullptr : &options[p.skin_index - 1];
+}
+
+std::optional<std::uint32_t> LocalVsModel::seenWeapon(int player) const {
+    const PlayerPick& p = pick(player);
+    if (p.yuri) return std::nullopt;
+    if (const WeaponOption* picked = skin(player)) return picked->number;
+    if (const std::optional<RecordFields> gear = gearFields(p.character, p.level(), p.version)) {
+        const auto weapon =
+                std::ranges::find(*gear, kWeaponSlotOffset, &std::pair<std::uint32_t, std::uint32_t>::first);
+        if (weapon != gear->end()) return weapon->second - kWeaponItemBase;
+    }
+    const WeaponOption* starting = startingWeapon(p.character);
+    return starting != nullptr ? std::optional(starting->number) : std::nullopt;
 }
 
 bool LocalVsModel::rowShown(const PlayerPick& pick, SelectRow row) const {
-    if (row == SelectRow::Variant) return pick.character == kLudger;
-    if (row == SelectRow::Weapon) return !weapons_[pick.character].options.empty();
+    // Yuri has the one look and swords of his own.
+    if (pick.yuri && row == SelectRow::Skin) return yuri_swords_.size() > 1;
+    if (pick.yuri && row == SelectRow::Costume) return false;
+    if (row == SelectRow::Skin) return weapons_[pick.character].options.size() > 1;
+    if (row == SelectRow::Costume) return costumes_[pick.character].size() > 1;
     return true;
 }
 
@@ -135,14 +135,20 @@ void LocalVsModel::change(int player, int step) {
         case SelectRow::Character: {
             // The party holds each character once, so the other player's character is skipped.
             const std::uint32_t taken = picks_[1 - player].character;
-            constexpr auto kCount = static_cast<int>(kLastCharacter - kFirstCharacter + 1);
-            int index = static_cast<int>(pick.character - kFirstCharacter);
+            // Yuri stands after Ludger and needs his place in the party, so the two cannot meet.
+            constexpr auto kCharacters = static_cast<int>(kLastCharacter - kFirstCharacter + 1);
+            const int count = kCharacters + (yuri_available_ ? 1 : 0);
+            const auto character_at = [](int at) {
+                return at == kCharacters ? kLudger : static_cast<std::uint32_t>(at) + kFirstCharacter;
+            };
+            int index = pick.yuri ? kCharacters : static_cast<int>(pick.character - kFirstCharacter);
             do {
-                index = (index + step + kCount) % kCount;
-            } while (static_cast<std::uint32_t>(index) + kFirstCharacter == taken);
-            pick.character = static_cast<std::uint32_t>(index) + kFirstCharacter;
-            resetWeapon(pick);
-            matchWeapons();
+                index = (index + step + count) % count;
+            } while (character_at(index) == taken);
+            pick.character = character_at(index);
+            pick.yuri = index == kCharacters;
+            pick.costume_index = 0;
+            pick.skin_index = 0;
             break;
         }
         case SelectRow::Level: {
@@ -151,19 +157,61 @@ void LocalVsModel::change(int player, int step) {
             break;
         }
         case SelectRow::Variant: {
-            const auto count = static_cast<int>(kLudgerModeCount);
-            pick.ludger_mode = static_cast<LudgerMode>((static_cast<int>(pick.ludger_mode) + step + count) % count);
+            const auto count = static_cast<int>(kCharacterVersionCount);
+            pick.version = static_cast<CharacterVersion>((static_cast<int>(pick.version) + step + count) % count);
             break;
         }
-        case SelectRow::Weapon: {
-            const auto count = static_cast<int>(weapons_[pick.character].options.size());
+        case SelectRow::Control: {
+            // Right goes Semi-Auto -> Manual -> Auto, the way the game's Select does.
+            const auto count = static_cast<int>(kControlModeCount);
+            pick.control = static_cast<ControlMode>((static_cast<int>(pick.control) + step + count) % count);
+            break;
+        }
+        case SelectRow::Skin: {
+            const auto count =
+                    static_cast<int>(pick.yuri ? yuri_swords_.size() : weapons_[pick.character].options.size() + 1);
             if (count == 0) break;
-            pick.weapon_index = static_cast<std::size_t>((static_cast<int>(pick.weapon_index) + step + count) % count);
-            pick.weapon_matched = false;
+            pick.skin_index = static_cast<std::size_t>((static_cast<int>(pick.skin_index) + step + count) % count);
+            break;
+        }
+        case SelectRow::Costume: {
+            const auto count = static_cast<int>(costumes_[pick.character].size());
+            if (count == 0) break;
+            pick.costume_index =
+                    static_cast<std::size_t>((static_cast<int>(pick.costume_index) + step + count) % count);
             break;
         }
         case SelectRow::Ready: break;
     }
+}
+
+bool LocalVsModel::onLists(const PlayerPick& pick) const {
+    if (pick.character < kFirstCharacter || pick.character > kLastCharacter) return false;
+    if (pick.level_index >= kLocalVsLevels.size()) return false;
+    if (pick.yuri && (!yuri_available_ || pick.character != kLudger)) return false;
+    // Index 0 also stands for "nothing to pick from".
+    const auto listed = [](std::size_t index, std::size_t count) { return index == 0 || index < count; };
+    const std::size_t skins = pick.yuri ? yuri_swords_.size() : weapons_[pick.character].options.size() + 1;
+    return listed(pick.skin_index, skins) && listed(pick.costume_index, costumes_[pick.character].size());
+}
+
+bool LocalVsModel::setPick(int player, const PlayerPick& pick) {
+    if (!onLists(pick)) return false;
+    picks_[player == 0 ? 0 : 1] = pick;
+    return true;
+}
+
+bool LocalVsModel::setPicks(const std::array<PlayerPick, 2>& picks) {
+    if (!onLists(picks[0]) || !onLists(picks[1])) return false;
+    picks_ = picks;
+    return true;
+}
+
+void LocalVsModel::moveOn(int player) {
+    PlayerPick& pick = picks_[player == 0 ? 0 : 1];
+    pick.ready = false;
+    pick.row = SelectRow::Character;
+    change(player == 0 ? 0 : 1, 1);
 }
 
 void LocalVsModel::apply(int player, SelectAction action) {
@@ -195,18 +243,18 @@ void LocalVsModel::apply(int player, SelectAction action) {
             }
             break;
     }
-    // A row that a character change hid (Ludger's version, the weapon) sends a cursor still on it down to Ready.
+    // A row that a character change hid (the skin, the costume) sends a cursor still on it down to Ready.
     if (!rowShown(pick, pick.row)) pick.row = SelectRow::Ready;
 }
 
-void LocalVsModel::tick(Clock::time_point now) {
+void LocalVsModel::tick(Clock::time_point now, bool may_start) {
     if (started_) return;
-    if (!bothReady()) {
+    if (!bothReady() || sameCharacter()) {
         both_ready_since_.reset();
         return;
     }
     if (!both_ready_since_) both_ready_since_ = now;
-    if (now - *both_ready_since_ >= kLocalVsStartDelay) started_ = true;
+    if (may_start && now - *both_ready_since_ >= kLocalVsStartDelay) started_ = true;
 }
 
 int LocalVsModel::secondsLeft(Clock::time_point now) const {
@@ -223,124 +271,111 @@ void LocalVsModel::unready() {
     both_ready_since_.reset();
 }
 
-std::vector<SelectAction> SelectInput::update(const SelectSample& sample, Clock::time_point now) {
-    const std::array<bool, 6> pressed = {sample.up, sample.down, sample.left, sample.right, sample.accept, sample.back};
-    std::vector<SelectAction> actions;
-    for (std::size_t i = 0; i < keys_.size(); ++i) {
-        Key& key = keys_[i];
-        const auto action = static_cast<SelectAction>(i);
-        const bool repeats = action != SelectAction::Accept && action != SelectAction::Back;
-        if (!pressed[i]) {
-            key.held = false;
-            key.next_repeat = Clock::time_point::max();
-            continue;
-        }
-        if (!key.held) {
-            key.held = true;
-            key.next_repeat = repeats ? now + kRepeatDelay : Clock::time_point::max();
-            actions.push_back(action);
-        } else if (now >= key.next_repeat) {
-            key.next_repeat = now + kRepeatInterval;
-            actions.push_back(action);
-        }
+RecordFields levelFields(const LevelStats& stats, std::uint32_t level) {
+    RecordFields fields = {{0x0c, level},     {0x10, stats.hp}, {0x14, stats.tp},
+                           {0x20, stats.exp}, {0x24, stats.hp}, {0x28, stats.tp}};
+    const std::array<std::uint32_t, 6> six = {stats.str, stats.intel, stats.vit, stats.dex, stats.agi, stats.psy};
+    // The boosts from herbs: HP, TP and the six stats.
+    for (const std::uint32_t boost : {0xa8u, 0xacu, 0xb4u, 0xb8u, 0xbcu, 0xc0u, 0xc4u, 0xc8u})
+        fields.emplace_back(boost, 0u);
+    // What the game works out of all that, and does again only when a level or a piece of gear changes.
+    fields.emplace_back(0x6ef4, stats.hp);
+    fields.emplace_back(0x6ef8, stats.tp);
+    for (std::uint32_t i = 0; i < six.size(); ++i) {
+        fields.emplace_back(0x34 + i * 4, six[i]);
+        fields.emplace_back(0x6f04 + i * 4, six[i]);
     }
-    return actions;
+    return fields;
 }
 
 namespace {
 
-// Parses a hex number without prefix or sign; false on anything else, including overflow past 32 bits.
-bool parseHex(std::string_view text, std::uint32_t& out) {
-    if (text.empty() || text.size() > 8) return false;
-    std::uint32_t value = 0;
-    for (const char c : text) {
-        int digit = 0;
-        if (c >= '0' && c <= '9') {
-            digit = c - '0';
-        } else if (c >= 'a' && c <= 'f') {
-            digit = c - 'a' + 10;
-        } else if (c >= 'A' && c <= 'F') {
-            digit = c - 'A' + 10;
-        } else {
-            return false;
-        }
-        value = value * 16u + static_cast<std::uint32_t>(digit);
-    }
-    out = value;
-    return true;
-}
+struct GearSet {
+    std::uint32_t character;
+    std::uint32_t level;
+    // Numbers of the items, without their kind.
+    std::uint32_t weapon;
+    std::uint32_t body;
+    std::uint32_t head;
+    // Ludger's other two weapons.
+    std::uint32_t hammer = 0;
+    std::uint32_t guns = 0;
+};
 
-bool parseDecimal(std::string_view text, std::uint32_t& out) {
-    if (text.empty() || text.size() > 9) return false;
-    std::uint32_t value = 0;
-    for (const char c : text) {
-        if (c < '0' || c > '9') return false;
-        value = value * 10u + static_cast<std::uint32_t>(c - '0');
-    }
-    out = value;
-    return true;
-}
+constexpr std::array<GearSet, 18> kGearSets = {{
+        {1, 50, 0x06, 0x08, 0x77},
+        {1, 100, 0x0e, 0x0e, 0x60},
+        {2, 50, 0x1d, 0x1e, 0x9b},
+        {2, 100, 0x23, 0x26, 0x8c},
+        {3, 50, 0x36, 0x32, 0x6f},
+        {3, 100, 0x3d, 0x3c, 0x62},
+        {4, 50, 0x49, 0x46, 0x84},
+        {4, 100, 0x52, 0x4d, 0xa5},
+        {5, 50, 0x6e, 0x1e, 0x77},
+        {5, 100, 0x6a, 0x27, 0x7c},
+        {6, 50, 0x78, 0x09, 0x9b},
+        {6, 100, 0x7b, 0x0e, 0x8c},
+        {7, 50, 0xe3, 0x32, 0x6f},
+        {7, 100, 0xed, 0x3c, 0x7c},
+        {8, 50, 0x8e, 0x46, 0x84},
+        {8, 100, 0x96, 0x4d, 0x8a},
+        {9, 50, 0x9f, 0x09, 0x6f, 0xb6, 0xd2},
+        {9, 100, 0xa2, 0x10, 0x7c, 0xfe, 0x105},
+}};
 
-std::vector<std::string_view> splitWords(std::string_view line) {
-    std::vector<std::string_view> words;
-    std::size_t at = 0;
-    while (at < line.size()) {
-        while (at < line.size() && (line[at] == ' ' || line[at] == '\t' || line[at] == '\r')) ++at;
-        std::size_t end = at;
-        while (end < line.size() && line[end] != ' ' && line[end] != '\t' && line[end] != '\r') ++end;
-        if (end > at) words.push_back(line.substr(at, end - at));
-        at = end;
-    }
-    return words;
-}
+struct ChaosArmor {
+    std::uint32_t character;
+    std::uint32_t body;
+    std::uint32_t head;
+    std::uint32_t accessory;
+};
+
+// Chaos wore the armor of the loaded save at first. These are the pieces in the save it was tested with, from the end
+// of the story, so that they no longer depend on how far a player got.
+constexpr std::array<ChaosArmor, 9> kChaosArmor = {{
+        {1, 0xa8, 0xb6, 0x47},
+        {2, 0xac, 0xba, 0x47},
+        {3, 0xaf, 0xb5, 0x47},
+        {4, 0xb1, 0xbd, 0x47},
+        {5, 0xab, 0xb8, 0x69},
+        {6, 0xa9, 0xbb, 0x69},
+        {7, 0xae, 0xb4, 0x47},
+        {8, 0xb2, 0xbe, 0x47},
+        {9, 0xa7, 0xb3, 0x47},
+}};
 
 }  // namespace
 
-LevelTable LevelTable::parse(std::string_view text) {
-    LevelTable table;
-    while (!text.empty()) {
-        const std::size_t newline = text.find('\n');
-        std::string_view line = text.substr(0, newline);
-        text = newline == std::string_view::npos ? std::string_view{} : text.substr(newline + 1);
-        if (const std::size_t hash = line.find('#'); hash != std::string_view::npos) line = line.substr(0, hash);
-        const std::vector<std::string_view> words = splitWords(line);
-        if (words.empty()) continue;
-        std::uint32_t character = 0;
-        std::uint32_t level = 0;
-        bool ok = words.size() >= 3 && parseDecimal(words[0], character) && parseDecimal(words[1], level) &&
-                  character >= kFirstCharacter && character <= kLastCharacter && level >= 1u && level <= 200u;
-        LevelFields fields;
-        for (std::size_t i = 2; ok && i < words.size(); ++i) {
-            const std::size_t equals = words[i].find('=');
-            std::uint32_t offset = 0;
-            std::uint32_t value = 0;
-            ok = equals != std::string_view::npos && parseHex(words[i].substr(0, equals), offset) &&
-                 parseHex(words[i].substr(equals + 1), value) && offset % 4u == 0u;
-            if (ok) fields.emplace_back(offset, value);
-        }
-        if (!ok) {
-            ++table.skipped_;
-            continue;
-        }
-        table.entries_.push_back(Entry{character, static_cast<int>(level), std::move(fields)});
+std::optional<RecordFields> gearFields(std::uint32_t character, std::uint32_t level, CharacterVersion version) {
+    const auto set = std::ranges::find_if(
+            kGearSets, [&](const GearSet& gear) { return gear.character == character && gear.level == level; });
+    if (set == kGearSets.end()) return std::nullopt;
+    RecordFields fields = {{kWeaponSlotOffset, kWeaponItemBase | set->weapon}};
+    if (character == kLudger) {
+        fields.emplace_back(kLudgerSwordsCopy, kWeaponItemBase | set->weapon);
+        fields.emplace_back(ludgerArteSet(LudgerWeapon::DualSwords), kWeaponItemBase | set->weapon);
+        fields.emplace_back(ludgerArteSet(LudgerWeapon::Hammer), kWeaponItemBase | set->hammer);
+        fields.emplace_back(ludgerArteSet(LudgerWeapon::Guns), kWeaponItemBase | set->guns);
     }
-    return table;
-}
-
-std::optional<LevelFields> LevelTable::find(std::uint32_t character, int level) const {
-    // A later line for the same character and level replaces an earlier one.
-    for (auto it = entries_.rbegin(); it != entries_.rend(); ++it) {
-        if (it->character == character && it->level == level) return it->fields;
+    if (version == CharacterVersion::Balanced) {
+        fields.emplace_back(kBodySlotOffset, kArmorItemBase | set->body);
+        fields.emplace_back(kHeadSlotOffset, kArmorItemBase | set->head);
+        fields.emplace_back(kAccessorySlotOffset, 0u);
+        return fields;
     }
-    return std::nullopt;
+    const auto armor = std::ranges::find(kChaosArmor, character, &ChaosArmor::character);
+    fields.emplace_back(kBodySlotOffset, kArmorItemBase | armor->body);
+    fields.emplace_back(kHeadSlotOffset, kArmorItemBase | armor->head);
+    fields.emplace_back(kAccessorySlotOffset, kAccessoryItemBase | armor->accessory);
+    return fields;
 }
 
 std::uint32_t ludgerArteSet(LudgerWeapon weapon) {
     return kLudgerArteSetFirst + static_cast<std::uint32_t>(weapon) * kLudgerArteSetStride;
 }
 
-LevelFields ludgerL1ClearFields() {
-    LevelFields fields;
+RecordFields ludgerL1ClearFields() {
+    RecordFields fields;
     const auto clear = [&fields](std::uint32_t set) {
         for (const std::uint32_t group :
              {kArteSetL1Offset, kArteSetL1ShortcutTypesOffset, kArteSetL1ShortcutIdsOffset}) {
@@ -354,11 +389,12 @@ LevelFields ludgerL1ClearFields() {
 
 std::string_view trainingBehaviourName(TrainingBehaviour behaviour) {
     switch (behaviour) {
-        case TrainingBehaviour::Stand: return "Stand";
-        case TrainingBehaviour::Guard: return "Guard";
+        case TrainingBehaviour::Stand: return "Dummy";
         case TrainingBehaviour::Cpu: return "CPU";
+        case TrainingBehaviour::RunAway: return "Run away (WIP)";
+        case TrainingBehaviour::Human: return "Player 2";
     }
-    return "Stand";
+    return "Dummy";
 }
 
 std::string_view trainingRecoverName(TrainingRecover recover) {
@@ -366,6 +402,7 @@ std::string_view trainingRecoverName(TrainingRecover recover) {
         case TrainingRecover::Dummy: return "Opponent";
         case TrainingRecover::Both: return "Both";
         case TrainingRecover::Off: return "Off";
+        case TrainingRecover::Player1: return "Player 1";
     }
     return "Opponent";
 }
@@ -422,9 +459,12 @@ std::string_view TrainingSetup::note() const {
     switch (row_) {
         case TrainingRow::Behaviour:
             switch (behaviour_) {
-                case TrainingBehaviour::Stand: return "The opponent stands still.";
-                case TrainingBehaviour::Guard: return "The opponent holds guard.";
+                case TrainingBehaviour::Stand:
+                    return "A dummy: set its stance, guard and air tech on the training page (hold Select).";
                 case TrainingBehaviour::Cpu: return "The game's battle AI plays the opponent.";
+                case TrainingBehaviour::RunAway:
+                    return "The game's battle AI plays the opponent and keeps its distance once its HP is below 75%.";
+                case TrainingBehaviour::Human: return "Player 2 plays the opponent with the second controller.";
             }
             return "";
         case TrainingRow::Recover:
@@ -432,6 +472,7 @@ std::string_view TrainingSetup::note() const {
                 case TrainingRecover::Dummy: return "The opponent fills up below half HP and never goes down.";
                 case TrainingRecover::Both: return "Both fill up below half HP: nobody goes down.";
                 case TrainingRecover::Off: return "A KO is a KO; the fighter stands up again after 3 seconds.";
+                case TrainingRecover::Player1: return "Only player 1 fills up below half HP.";
             }
             return "";
         case TrainingRow::Continue: return "Next: pick both fighters. F2 in the duel: damage, TP and the other rules.";
@@ -440,20 +481,26 @@ std::string_view TrainingSetup::note() const {
 }
 
 std::optional<VersusEntryChoice> VersusEntryMenu::apply(SelectAction action) {
+    if (asks_for_save_) {
+        if (action == SelectAction::Accept || action == SelectAction::Back) asks_for_save_ = false;
+        return std::nullopt;
+    }
     const auto step = [this](int delta) {
-        auto index = static_cast<int>(row_);
-        do {
-            index = (index + delta + static_cast<int>(kVersusEntryRowCount)) % static_cast<int>(kVersusEntryRowCount);
-        } while (!available(static_cast<VersusEntryRow>(index)));
-        row_ = static_cast<VersusEntryRow>(index);
+        constexpr int kRows = static_cast<int>(kVersusEntryRowCount);
+        row_ = static_cast<VersusEntryRow>((static_cast<int>(row_) + delta + kRows) % kRows);
     };
     switch (action) {
         case SelectAction::Up: step(-1); break;
         case SelectAction::Down: step(1); break;
         case SelectAction::Accept:
+            if (!has_save_ && row_ != VersusEntryRow::Back) {
+                asks_for_save_ = true;
+                return std::nullopt;
+            }
             switch (row_) {
                 case VersusEntryRow::LocalVs: return VersusEntryChoice::LocalVs;
                 case VersusEntryRow::Training: return VersusEntryChoice::Training;
+                case VersusEntryRow::Online: return VersusEntryChoice::Online;
                 default: return VersusEntryChoice::Back;
             }
         case SelectAction::Back: return VersusEntryChoice::Back;
@@ -497,7 +544,7 @@ void LocalVsRules::change(RulesRow row, int step) {
     switch (row) {
         case RulesRow::Rounds: values_.rounds_to_win = values_.rounds_to_win == 2 ? 3 : 2; break;
         case RulesRow::EvenStats: values_.even_stats = !values_.even_stats; break;
-        case RulesRow::Hp: values_.hp_limit = stepOption(kLocalVsHpLimits, values_.hp_limit, step); break;
+        case RulesRow::Hp: values_.hp_percent = stepOption(kLocalVsHpPercents, values_.hp_percent, step); break;
         case RulesRow::Damage:
             values_.damage_percent = stepOption(kLocalVsDamagePercents, values_.damage_percent, step);
             break;
@@ -524,8 +571,10 @@ std::string LocalVsRules::valueText(RulesRow row) const {
     switch (row) {
         case RulesRow::Rounds: return values_.rounds_to_win == 2 ? "Best of 3" : "Best of 5";
         case RulesRow::EvenStats: return values_.even_stats ? "On" : "Off";
-        case RulesRow::Hp: return values_.hp_limit == 0 ? "Full" : std::to_string(values_.hp_limit);
-        case RulesRow::Damage: return std::to_string(values_.damage_percent) + "%";
+        case RulesRow::Hp: return std::to_string(values_.hp_percent) + "%";
+        case RulesRow::Damage:
+            return values_.damage_percent == kDamageAuto ? std::string("Auto")
+                                                         : std::to_string(values_.damage_percent) + "%";
         case RulesRow::Tp: return values_.infinite_tp ? "Infinite" : "Normal";
         case RulesRow::Ac: return values_.ac_limit ? "Balance" : "Chaos";
         case RulesRow::Continue: return "";
@@ -537,72 +586,14 @@ const char* LocalVsRules::note(RulesRow row) {
     switch (row) {
         case RulesRow::Rounds: return "Rounds a player must win to take the set.";
         case RulesRow::EvenStats: return "P2's stats are set to P1's for the whole match.";
-        case RulesRow::Hp: return "Both fighters' HP: their own full HP, or capped at this value.";
-        case RulesRow::Damage: return "Every hit's damage, scaled. 100% is the game's damage.";
+        case RulesRow::Hp: return "Both fighters' HP, as a share of their own full HP.";
+        case RulesRow::Damage:
+            return "Every hit's damage, scaled. 100% is the game's damage. Auto: Lv 50 25%, Lv 100 50%, Lv 200 100%.";
         case RulesRow::Tp: return "Infinite: TP never drops below the most it has been this battle.";
         case RulesRow::Ac: return "Balance: max 5 AC, crits and dodges add. Chaos: the game's own AC.";
         case RulesRow::Continue: return "On to the character select.";
     }
     return "";
-}
-
-WeaponCatalog parseWeaponTable(std::string_view text, int* skipped) {
-    WeaponCatalog catalog{};
-    int bad = 0;
-    while (!text.empty()) {
-        const std::size_t end = text.find('\n');
-        std::string_view line = text.substr(0, end);
-        text = end == std::string_view::npos ? std::string_view{} : text.substr(end + 1);
-        if (const std::size_t hash = line.find('#'); hash != std::string_view::npos) line = line.substr(0, hash);
-        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
-        while (!line.empty() && line.front() == ' ') line.remove_prefix(1);
-        if (line.empty()) continue;
-        // Three words, then the name (which may hold spaces).
-        std::array<std::string_view, 3> words{};
-        bool ok = true;
-        for (std::string_view& word : words) {
-            const std::size_t space = line.find(' ');
-            if (space == std::string_view::npos) {
-                ok = false;
-                break;
-            }
-            word = line.substr(0, space);
-            line = line.substr(space + 1);
-        }
-        std::uint32_t number = 0;
-        std::uint32_t character = 0;
-        const auto parse = [](std::string_view word, int radix, std::uint32_t& value) {
-            const char* last = word.data() + word.size();
-            const auto result = std::from_chars(word.data(), last, value, radix);
-            return result.ec == std::errc{} && result.ptr == last;
-        };
-        ok = ok && parse(words[0], 16, number) && parse(words[1], 10, character) &&
-             (words[2] == "0" || words[2] == "1") && !line.empty() && character >= kFirstCharacter &&
-             character <= kLudgerGunsList;
-        // The optional "<P. ATK>/<A. ATK>" word before the name.
-        std::uint32_t p_atk = 0;
-        std::uint32_t a_atk = 0;
-        if (ok) {
-            const std::size_t space = line.find(' ');
-            const std::string_view word = line.substr(0, space);
-            const std::size_t slash = word.find('/');
-            if (space != std::string_view::npos && slash != std::string_view::npos &&
-                parse(word.substr(0, slash), 10, p_atk) && parse(word.substr(slash + 1), 10, a_atk)) {
-                line = line.substr(space + 1);
-            } else {
-                p_atk = a_atk = 0;
-            }
-        }
-        if (!ok) {
-            ++bad;
-            continue;
-        }
-        WeaponChoices& choices = catalog[character];
-        if (words[2] == "1") choices.default_index = choices.options.size();
-        choices.options.push_back({number, std::string(line), p_atk, a_atk});
-    }
-    if (skipped != nullptr) *skipped = bad;
-    return catalog;
 }
 
 }  // namespace tox2

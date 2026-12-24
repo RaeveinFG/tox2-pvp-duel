@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <span>
 #include <string>
 #include <string_view>
@@ -67,6 +68,9 @@ void setNextLoadPick(std::string dir_name);
 // The directory name of the save the last ListLoad2 picked (by the player or by setNextLoadPick); empty before the
 // first. Any thread.
 std::string lastListLoadPick();
+
+// Whether there is a save of the game to load. Reads the folder; any thread.
+bool gameSaveExists();
 
 // Forgets the dialog state. Intended for tests.
 void resetCellNetCtl();
@@ -183,9 +187,9 @@ public:
 // Neutral standard pad: sticks centred, no button pressed, sensors at rest.
 inline constexpr std::uint32_t kPadCapabilityStandard = 0x1f;  // conformity, pressure, sensor, HP stick, actuator
 PadPortState neutralPadState();
-// Lets controller input reach the game. Until then cellPadGetData reports no buttons held: input during
-// the boot logos freezes the game. The second save data call (the title screen's save list) opens it,
-// and so does a timeout counted from the first pad poll.
+// Lets controller input reach the game. Until then cellPadGetData reports no buttons held: a button pressed while one
+// boot logo follows the other can leave the game waiting forever. The first pad poll comes with the first logo, and the
+// game's DLC check right after the last one opens the gate. A timeout counted from the first poll opens it as well.
 void openPadBootGate();
 
 // Replaces the pad input source (null: no pad connected on any port). Call before the guest runs
@@ -210,19 +214,30 @@ void setPadHeldByOverlay(bool held);
 void setPadScript(std::uint16_t digital1, std::uint16_t digital2);
 // The same on port 0 or 1; it also runs while the overlay holds the pads.
 void setPadScriptOn(std::uint32_t port, std::uint16_t digital1, std::uint16_t digital2);
+// The left stick (x, y; 0x80 centred, y 0x00 up) while port's script runs; empty for centred.
+void setPadScriptStick(std::uint32_t port, std::optional<std::pair<std::uint8_t, std::uint8_t>> stick);
 // A script that runs even with no button pressed (the training opponent standing still); setPadScriptOn(port, 0, 0)
 // ends it. A scripted port counts as connected, so it works without a second pad.
 void setPadScriptHeld(std::uint32_t port, std::uint16_t digital1, std::uint16_t digital2);
+// Research (TOX2_ONE_PAD), for a Local VS match without a second controller: 0 off, 1 the first pad plays both players,
+// 2 the same, but player 1 stands still during the fight.
+int onePadMode();
 // Ports (bit n = port n) on which L3 and R3 held together reach the game as both released: Local VS blocks Ludger's
 // transformation, which takes the opponent out of the fight. Any thread (atomic).
 void setPadTransformBlock(std::uint32_t ports);
 
 // The provider's state of `port` without touching what the game was told (no change detection, no
 // connect/assign flags). For system dialogs that read the host pad directly. Under the kernel lock.
+// In an online match port 0 is the player's pad (pollPlayersPad) and there is no other.
 PadPortState pollHostPad(std::uint32_t port);
 
-// Forgets the init state, the interception and restores the default provider. Intended for tests.
-void resetCellPad();
+// The pad of this PC's player in an online match. They may hold either controller of the PC: the one with the latest
+// press counts. Any thread.
+PadPortState pollPlayersPad();
+
+// Forgets the init state, the interception and restores the default provider. Intended for tests, which begin after the
+// boot logos unless `logos_over` is false.
+void resetCellPad(bool logos_over = true);
 
 // Handlers of the cellPngDec imports: Create, Destroy, ExtOpen, ExtReadHeader, ExtSetParameter,
 // ExtDecodeData and Close.

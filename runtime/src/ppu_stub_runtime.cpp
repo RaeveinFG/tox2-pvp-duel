@@ -131,10 +131,191 @@ void tox2FunctionTraceHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
     (void)addr;
 }
 
+void tox2StateProbeHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+
 void tox2StageNameHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
     (void)ctx;
     (void)base;
     (void)addr;
+}
+
+void tox2HitRollHook(Tox2PpuContext* ctx, uint8_t* base) {
+    (void)ctx;
+    (void)base;
+}
+
+void tox2HitEffectsHook(Tox2PpuContext* ctx, uint8_t* base) {
+    (void)ctx;
+    (void)base;
+}
+
+void tox2TraceEnter(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+
+void tox2TraceVmExit(uint8_t* base, uint32_t vm) {
+    (void)base;
+    (void)vm;
+}
+
+void tox2RngHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+
+void tox2RngPostCall(Tox2PpuContext* ctx) { (void)ctx; }
+
+void tox2DispatchTraceHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+
+void tox2DcTraceHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+void tox2Step56ReturnHook(Tox2PpuContext* ctx, uint32_t ret) {
+    (void)ctx;
+    (void)ret;
+}
+TOX2_TLS int tox2Step56RetArmed = 0;
+TOX2_TLS int tox2RngPostArmed = 0;
+
+TOX2_TLS Tox2PpuContext* tox2CurCtx = nullptr;
+TOX2_TLS bool tox2TraceReadOn = false;
+void tox2TraceReadHook(uint32_t size, uint32_t ea, uint64_t value) {
+    (void)size;
+    (void)ea;
+    (void)value;
+}
+void tox2TraceReadVrHook(uint32_t ea, uint64_t hi, uint64_t lo) {
+    (void)ea;
+    (void)hi;
+    (void)lo;
+}
+uint32_t tox2WatchLo = 0;
+uint32_t tox2WatchHi = 0;
+uint32_t tox2TraceWriteAddr = 0;
+uint32_t tox2GmtWatch = 0;
+uint32_t tox2GmtLo[2] = {0, 0};
+uint32_t tox2GmtHi[2] = {0, 0};
+TOX2_TLS bool tox2UpdReadOn = false;
+uint32_t tox2UpdTraceOn = 0;
+uint32_t tox2Step45TraceOn = 0;
+uint32_t tox2Step46TraceOn = 0;
+uint32_t tox2Step48TraceOn = 0;
+uint32_t tox2Step50TraceOn = 0;
+uint32_t tox2Step51TraceOn = 0;
+uint32_t tox2Step52TraceOn = 0;
+uint32_t tox2Step54TraceOn = 0;
+uint32_t tox2Step56TraceOn = 0;
+uint32_t tox2S57On = 0;
+uint32_t tox2S57WriteOn = 0;
+uint32_t tox2S64On = 0;
+uint32_t tox2DrainGateOn = 0;
+void tox2DrainGateHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+void tox2S57VecHook(const uint8_t* base, uint32_t ea) {
+    (void)base;
+    (void)ea;
+}
+void tox2S57EnterHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+uint32_t tox2TraceHooksOn = 0;
+// Step71b: determinism harness hooks (TOX2_STATE_HASH or TOX2_NETPLAY); state_hash.cpp defines it in the game.
+uint32_t tox2DetHooksOn = 0;
+uint32_t tox2P2WatchOn = 0;
+uint32_t tox2P2WatchLo = 0;
+uint32_t tox2P2WatchHi = 0;
+uint32_t tox2P2WatchElemLo = 0;
+uint32_t tox2P2WatchElemHi = 0;
+uint32_t tox2S57WatchOn = 0;
+void tox2P2WatchHook(const uint8_t* base, uint32_t size, uint32_t ea, uint64_t value) {
+    (void)base;
+    (void)size;
+    (void)ea;
+    (void)value;
+}
+void tox2P2VecHook(const uint8_t* base, uint32_t ea, Tox2U8x16 bytes) {
+    (void)base;
+    (void)ea;
+    (void)bytes;
+}
+void tox2S57WatchHook(const uint8_t* base, uint32_t size, uint32_t ea, uint64_t value) {
+    (void)base;
+    (void)size;
+    (void)ea;
+    (void)value;
+}
+void tox2UpdTraceHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+void tox2Step45EnterHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+void tox2Step46EnterHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+void tox2Step48EnterHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+void tox2Step50EnterHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+void tox2Step51EnterHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+void tox2Step52EnterHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+void tox2Step56EnterHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+void tox2Step54EnterHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
+    (void)ctx;
+    (void)base;
+    (void)addr;
+}
+void tox2TraceWriteHook(const uint8_t* base, uint32_t size, uint32_t ea, uint64_t value) {
+    (void)base;
+    (void)size;
+    (void)ea;
+    (void)value;
+}
+void tox2StateWriteWatch(uint32_t ea, uint32_t value) {
+    (void)ea;
+    (void)value;
 }
 
 void tox2Unhandled(Tox2PpuContext* ctx, uint8_t* base, uint32_t site, uint32_t word) {
@@ -225,3 +406,82 @@ void tox2Mtfsb(Tox2PpuContext* ctx, uint32_t bit, uint32_t value) {
 
 // The override wrappers in runtime/src/ppu_overrides/field_hud.c read this; nothing hides the HUD here.
 extern "C" bool tox2FieldHudHidden(void) { return false; }
+
+// Asked by runtime/src/ppu_overrides/field_hold.c; no Versus page is open here.
+extern "C" bool tox2FieldHeld(void) { return false; }
+
+// Asked by runtime/src/ppu_overrides/duel_answers.c; the save answers here.
+extern "C" bool tox2DuelAsks(const Tox2PpuContext*) { return false; }
+extern "C" uint32_t tox2DuelDifficulty(void) { return 0; }
+extern "C" bool tox2DuelStoryFlag(uint32_t, bool*) { return false; }
+
+// Read by runtime/src/ppu_overrides/body_push.c; there is no battle here.
+extern "C" bool tox2HiddenEnemyBody(uint32_t) { return false; }
+extern "C" bool tox2DuelPlayers(uint32_t, uint32_t) { return false; }
+extern "C" bool tox2HoldsGround(uint32_t, uint32_t) { return false; }
+extern "C" void tox2AddPlayerPush(uint32_t, float, float) {}
+
+// Called by runtime/src/ppu_overrides/load_gate.c; no files are loaded here.
+extern "C" bool tox2LoadMoreFiles(const uint8_t*) { return false; }
+
+// Read by runtime/src/ppu_overrides/body_size.c; no other PC runs the same fight here.
+extern "C" bool tox2MeasureAtOrigin(void) { return false; }
+
+// Read by runtime/src/ppu_overrides/fight_random.c; the game's own random numbers are used here.
+extern "C" bool tox2FightDraws(const Tox2PpuContext*) { return false; }
+extern "C" uint32_t tox2FightDraw(const Tox2PpuContext*) { return 0; }
+extern "C" double tox2FightFraction(const Tox2PpuContext*, double least, double) { return least; }
+extern "C" int32_t tox2FightNumber(const Tox2PpuContext*, int32_t least, int32_t) { return least; }
+
+// Read by runtime/src/ppu_overrides/voice_clock.c; the audio device decides when a sound is over.
+extern "C" int tox2VoiceState(const uint8_t*, uint32_t, uint32_t) { return 0; }
+extern "C" void tox2VoiceStopped(const uint8_t*, uint32_t) {}
+extern "C" int tox2StreamState(const uint8_t*, uint32_t, int state) { return state; }
+extern "C" void tox2StreamWait(const uint8_t*, uint32_t) {}
+extern "C" void tox2StreamStarted(uint32_t) {}
+extern "C" void tox2StreamStopped(const uint8_t*, uint32_t, int32_t) {}
+
+// Read by runtime/src/ppu_overrides/versus_combo.c; there is no duel here.
+extern "C" bool tox2ArteUsedInCombo(const uint8_t*, uint32_t, uint32_t) { return false; }
+extern "C" bool tox2HardKnockdown(uint32_t) { return false; }
+extern "C" void tox2NoteAttacksOut(const uint8_t*, uint32_t) {}
+extern "C" bool tox2DuelOpponents(uint32_t, uint32_t) { return false; }
+extern "C" uint32_t tox2YuriHitReaction(const uint8_t*, uint32_t, uint32_t) { return 0; }
+extern "C" bool tox2YuriAirHit(const uint8_t*, uint32_t, uint32_t, uint32_t*) { return false; }
+extern "C" bool tox2YuriTaunts(const uint8_t*, uint32_t, uint32_t) { return false; }
+extern "C" bool tox2VersusDuel() { return false; }
+extern "C" bool tox2IsYuri(const uint8_t*, uint32_t) { return false; }
+extern "C" uint32_t tox2RoundPose(uint32_t) { return 0; }
+extern "C" bool tox2YuriTextKey(uint8_t*, uint32_t, uint32_t, uint32_t) { return false; }
+extern "C" bool tox2YuriHits(const uint8_t*, uint32_t) { return false; }
+extern "C" uint32_t tox2BattleSoundsRoom(uint32_t) { return 0; }
+extern "C" bool tox2BreaksKnockdown(const uint8_t*, uint32_t) { return false; }
+extern "C" uint32_t tox2AlteredArte(const uint8_t*, uint32_t, uint32_t) { return 0; }
+extern "C" void tox2NoteTriggers(const uint8_t*, uint32_t, bool) {}
+extern "C" void tox2NoteQueuedArte(const uint8_t*, uint32_t) {}
+extern "C" bool tox2BreaksLimits(const uint8_t*, uint32_t) { return false; }
+extern "C" void tox2LimitBreakPaid(const uint8_t*, uint32_t, bool) {}
+extern "C" bool tox2NoWeaponElement(const uint8_t*, uint32_t, uint32_t) { return false; }
+extern "C" bool tox2BlockedNoAilment(const uint8_t*, uint32_t, uint32_t) { return false; }
+extern "C" void tox2ArmorTakesGuard(uint8_t*, uint32_t) {}
+extern "C" Tox2Armor tox2ArmorAgainst(uint8_t*, uint32_t, uint32_t) { return kTox2ArmorNone; }
+extern "C" bool tox2StepCancel(const uint8_t*, uint32_t) { return false; }
+extern "C" bool tox2HitKeepsStanding(const uint8_t*, uint32_t, uint32_t) { return false; }
+extern "C" float tox2TakeStandingHitStun(uint32_t) { return 0.0f; }
+extern "C" uint32_t tox2VersusDamage(const uint8_t*, uint32_t, uint32_t full, uint32_t) { return full; }
+extern "C" bool tox2StaysInPlace(const uint8_t*, uint32_t) { return false; }
+extern "C" bool tox2CritBonusUsed(const uint8_t*, uint32_t) { return false; }
+// The AI skip wrappers in runtime/src/ppu_overrides/pvp_enemy_ai.c read this; nothing is skipped here.
+extern "C" bool tox2PvpSkipEnemyAi(uint32_t actor) {
+    (void)actor;
+    return false;
+}
+
+// The Step71 body-push skip wrapper in pvp_enemy_ai.c reads this; nothing is skipped here.
+extern "C" bool tox2PvpSkipHiddenPush(uint32_t actor) {
+    (void)actor;
+    return false;
+}
+
+// Trace stub for the same wrappers; no trace in the link test.
+extern "C" void tox2TraceSkipActor(uint32_t actor) { (void)actor; }

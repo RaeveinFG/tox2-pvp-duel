@@ -22,6 +22,7 @@
 #include <system_error>
 #include <vector>
 
+#include "core/directory_swap.h"
 #include "core/fatal.h"
 #include "core/host_file.h"
 #include "core/log.h"
@@ -253,8 +254,7 @@ void gameContentPermit(Tox2PpuContext* ctx, std::uint8_t* base) {
             out.close();
         }
         if (ok) {
-            std::filesystem::rename(g_permission.temp, real_dir, ec);
-            ok = !ec;
+            ok = moveDirectory(g_permission.temp, real_dir, ec);
         }
         if (ok) {
             logInfo("tox2: game: directory '{}' has been created", dir);

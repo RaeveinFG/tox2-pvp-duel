@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -44,12 +45,18 @@ std::optional<std::vector<std::uint32_t>> readPartyList();
 // Writes `character` (0-9) at `position` in both copies; false when the list is not there.
 bool writePartyMember(std::uint32_t position, std::uint32_t character);
 
+// The block with the party lists and the character records. The game allocates it after its data tables, so the
+// address changes with their sizes (Yuri's tables are larger than the game's). Read from the game's own pointer.
+std::uint32_t partyBlock();
+
 // Character records: one block of kCharacterRecordBytes per character id 1-9, kCharacterRecordStride apart from
-// kCharacterRecordFirst (Jude). Each holds the character's level, HP/TP, stats and equipment (weapon at +0xf0); a
-// battle fighter's +0x4c points at its record. Found by comparing the records battles log, on the user's saves.
-inline constexpr std::uint32_t kCharacterRecordFirst = 0x33750160u;
+// Jude's, which is kCharacterRecordsOffset into the party block. Each holds the character's level, HP/TP, stats and
+// equipment (weapon at +0xf0); a battle fighter's +0x4c points at its record. Found by comparing the records battles
+// log, on the user's saves.
+inline constexpr std::uint32_t kCharacterRecordsOffset = 0x140u;
 inline constexpr std::uint32_t kCharacterRecordStride = 0x6fe0u;
 inline constexpr std::uint32_t kCharacterRecordBytes = 0x6fe0u;
+std::uint32_t characterRecord(std::uint32_t character);
 // Writes the nine records to `path`; false when a record is missing or does not carry its id at +0x08.
 bool saveCharacterRecords(const std::string& path);
 // Writes the records from `path` into the loaded save's memory (not to disk); false when the file or the
@@ -61,11 +68,11 @@ bool loadCharacterRecords(const std::string& path);
 bool setPvpCharacters(bool on, const std::string& path);
 bool pvpCharactersOn();
 
-// The item table: 2 bytes per item id (count, then a byte not understood yet) from kItemTable, found by using
+// The item table: 2 bytes per item id (count, then a byte not understood yet), found by using
 // Apple Gels between snapshots (ids 1 Apple Gel, 2 Orange Gel, 7 Life Bottle). It moves a little between runs and
-// is found near kItemTable by its header (begin and end pointers, then 0x3970); past about id 0xc00 the block holds
-// other data.
-inline constexpr std::uint32_t kItemTable = 0x33829160u;
+// is found near kItemTableOffset from the party block by its header (begin and end pointers, then 0x3970); past about
+// id 0xc00 the block holds other data.
+inline constexpr std::uint32_t kItemTableOffset = 0xd9140u;
 inline constexpr std::uint32_t kItemIds = 0xc00u;
 // The count of `id`, or nothing when the table is not there.
 std::optional<std::uint32_t> itemCount(std::uint32_t id);
@@ -100,36 +107,57 @@ std::optional<CharacterProgress> characterProgress(std::uint32_t character);
 bool setCharacterLevelField(std::uint32_t character, std::uint32_t level);
 // Only raises EXP: the game adds growth for each level crossed and never removes it.
 bool setCharacterExp(std::uint32_t character, std::uint32_t exp);
-// Total EXP at which `character` reaches `level`; known for the PvP levels 30, 50 and 100.
-std::optional<std::uint32_t> pvpLevelExp(std::uint32_t character, std::uint32_t level);
 // Reads `count` big-endian words from `character`'s record starting at `offset`. Empty when the record is not there
 // or the range leaves the record.
 std::optional<std::vector<std::uint32_t>> readCharacterWords(std::uint32_t character, std::uint32_t offset,
                                                              std::uint32_t count);
+// One big-endian word at a guest address; empty when that memory is not committed.
+std::optional<std::uint32_t> readGuestWord(std::uint32_t address);
 // Balanced Ludger's L1 lock: on from a Local VS pick until a save is loaded. While on, the overlay empties any arte a
 // player assigns to Ludger with L1 held (arte button or right stick).
 void setLudgerL1Lock(bool on);
 bool ludgerL1Lock();
 // Writes big-endian words into `character`'s record at the given offsets (each below kCharacterRecordBytes - 4),
-// for the Local VS level table: level, HP/TP, EXP and stats captured from a real level-up. Blocks saving until a
-// save is loaded, like the other record changes. False when the record is not there or an offset is out of range.
-bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std::uint32_t, std::uint32_t>> fields);
+// for the picks of a Versus fight: level, stats, gear. Blocks saving until a save is loaded, like the other record
+// changes. False when the record is not there or an offset is out of range.
+// `blocks_saving` false: the values are ones a save may keep (arte use counts), so the write alone does not block
+// saving; anything else that blocks it still does.
+bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std::uint32_t, std::uint32_t>> fields,
+                          bool blocks_saving = true);
+// Writes the name in `character`'s record (UTF-8, up to 63 bytes), which the game's own menus show; the battle screen
+// takes its names from the text tables. Blocks saving until a save is loaded, like the other record changes. False when
+// the record is not there or the name does not fit.
+bool writeCharacterName(std::uint32_t character, std::string_view name);
+// The name in the record; empty when the record is not there.
+std::string readCharacterName(std::uint32_t character);
+// Makes weapon item `item` (a full id, 0x01xxxxxx) use the model of `look` from the next battle on. Only the model name
+// in the game's loaded item list changes: stats, sound and the item itself stay. False when either item or the list is
+// not there. resetWeaponLooks() puts every changed weapon back to its own model.
+bool setWeaponLook(std::uint32_t item, std::uint32_t look);
+// The same with a model by its name, for one that no item of the game has. The name must be as long as the item's own.
+bool setWeaponModel(std::uint32_t item, std::string_view model);
+void resetWeaponLooks();
 // Raises the EXP of every character on the party list below `level` to that level's start, so the game's own level-up
 // gives them the real stats after the next battle. Characters at or above it are left alone. Returns how many were
 // raised.
 int levelCharactersTo(std::uint32_t level);
-// The AC limit changes the max AC in the players' records during 1v1: saving is blocked while it does, and a save
-// loaded meanwhile means the old values are not put back (takeMaxAcForgotten() reports that once).
+// The AC limit changes the max AC in the players' records during 1v1: saving is blocked while it does. A save loaded or
+// a Versus build applied meanwhile means the old values are not put back (takeMaxAcForgotten() reports that once).
 void setMaxAcChanged(bool changed);
 bool takeMaxAcForgotten();
-// The Versus build: the nine character records (without their trailing heap container) and the whole item table,
-// so two players start a Local VS match from identical characters whatever save each loaded. File layout: "X2VB",
-// a version word, then the records and the table as they sit in guest memory.
-// saveVersusBuild() writes the loaded save's records and items to `path`; applyVersusBuild() writes the file's into
-// memory (not to disk) and blocks saving until a save is loaded. Both are false (with a log line) when the records
-// or the item table are not there or the file does not check out. The hash covers the file's records and items.
-bool saveVersusBuild(const std::string& path);
-bool applyVersusBuild(const std::string& path, std::uint64_t* hash);
+// The Versus build: the nine character records (without their trailing heap container) and the whole item table, so two
+// players start a match from identical characters whatever save each loaded. Layout: "X2VB", a version word, then the
+// records and the table as they sit in guest memory.
+// The one of this PC, made from the loaded save's records with core/versus_fighters.h: the same for every save. `artes`
+// are each character's. Nothing (with a log line) when the records or the item table are not there.
+std::optional<std::vector<std::uint8_t>> makeVersusBuild(
+        const std::array<std::span<const std::uint16_t>, 9>& artes);
+// Writes a build into memory (not to disk) and blocks saving until a save is loaded. `from` says in the log where it
+// comes from. A character that has no name in it keeps the one in memory. False (with a log line) when the records or
+// the item table are not there or the build does not check out.
+bool applyVersusBuild(std::span<const std::uint8_t> file, std::string_view from);
+// The bytes of every build.
+std::size_t versusBuildSize();
 // True while memory holds characters or items the loaded save does not have, so the game must not save.
 bool savingBlocked();
 // Called when the game loads a save: memory holds that save's own characters and items again.

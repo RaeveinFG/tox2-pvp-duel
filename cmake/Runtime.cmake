@@ -155,12 +155,21 @@ function(tox2_runtime_add_core)
     runtime/src/core/boot.cpp
     runtime/src/core/census.cpp
     runtime/src/core/cpu_hooks.cpp
+    runtime/src/core/directory_swap.cpp
     runtime/src/core/dispatch.cpp
+    runtime/src/core/duel_answers.cpp
     runtime/src/core/versus_title.cpp
+    runtime/src/core/guest_fighter.cpp
+    runtime/src/core/versus_labels.cpp
     runtime/src/core/elf_loader.cpp
     runtime/src/core/event_history.cpp
     runtime/src/core/fatal.cpp
+    runtime/src/core/field_hold.cpp
     runtime/src/core/field_hud.cpp
+    runtime/src/core/body_push.cpp
+    runtime/src/core/body_size.cpp
+    runtime/src/core/versus_combo.cpp
+    runtime/src/core/packed_bytes.cpp
     runtime/src/core/guest_dump.cpp
     runtime/src/core/guest_memory.cpp
     ${host_file_provider}
@@ -170,14 +179,34 @@ function(tox2_runtime_add_core)
     runtime/src/core/host_priority.cpp
     runtime/src/core/latency_stats.cpp
     runtime/src/core/log.cpp
+    runtime/src/core/call_order_trace.cpp
+    runtime/src/core/fight_random.cpp
+    runtime/src/core/file_wait.cpp
+    runtime/src/core/fight_record.cpp
+    runtime/src/core/match_flow.cpp
+    runtime/src/core/match_rounds.cpp
+    runtime/src/core/online_fight.cpp
     runtime/src/core/param_sfo.cpp
     runtime/src/core/perf_log.cpp
     runtime/src/core/png_image.cpp
     runtime/src/core/lzma_decode.cpp
+    runtime/src/core/game_archive.cpp
     runtime/src/core/game_faces.cpp
+    runtime/src/core/menu_art.cpp
+    runtime/src/core/game_items.cpp
+    runtime/src/core/level_stats.cpp
+    runtime/src/core/versus_fighters.cpp
     runtime/src/core/reservation.cpp
+    runtime/src/core/fight_state.cpp
+    runtime/src/core/state_hash.cpp
+    runtime/src/core/voice_clock.cpp
     runtime/src/core/thread_cpu.cpp
     runtime/src/core/threads.cpp
+    runtime/src/core/frame_meter.cpp
+    runtime/src/core/training_displays.cpp
+    runtime/src/core/training_dummy.cpp
+    runtime/src/core/training_frames.cpp
+    runtime/src/core/training_options.cpp
     ${timer_resolution_provider}
     runtime/src/hle/cell_atrac.cpp
     runtime/src/hle/cell_atrac_stream.cpp
@@ -202,6 +231,7 @@ function(tox2_runtime_add_core)
     runtime/src/hle/sail_service.cpp
     runtime/src/hle/save_dialog.cpp
     runtime/src/hle/save_dialog_model.cpp
+    runtime/src/hle/select_pads.cpp
     runtime/src/hle/save_dialog_text.cpp
     runtime/src/hle/sce_np.cpp
     runtime/src/hle/cell_net_ctl.cpp
@@ -229,6 +259,18 @@ function(tox2_runtime_add_core)
     runtime/src/media/at3_file.cpp
     runtime/src/media/movie_player.cpp
     runtime/src/media/pamf.cpp
+    runtime/src/net/frame_offset.cpp
+    runtime/src/net/line_simulator.cpp
+    runtime/src/net/match_maker.cpp
+    runtime/src/net/match_session.cpp
+    runtime/src/net/net_packet.cpp
+    runtime/src/net/online_match.cpp
+    runtime/src/net/player_finder.cpp
+    runtime/src/net/player_list.cpp
+    runtime/src/net/relay_client.cpp
+    runtime/src/net/udp_socket.cpp
+    runtime/src/net/web_socket.cpp
+    runtime/src/net/windows_firewall.cpp
     runtime/src/rsx/fifo_parser.cpp
     runtime/src/rsx/gcm_interrupts.cpp
     runtime/src/rsx/rsx_capture.cpp
@@ -259,11 +301,15 @@ function(tox2_runtime_add_core)
     target_link_libraries(tox2_runtime_core PRIVATE winmm)
     # WaitOnAddress / WakeByAddressAll (core/reservation.cpp).
     target_link_libraries(tox2_runtime_core PRIVATE synchronization)
+    # Sockets (net/udp_socket.cpp).
+    target_link_libraries(tox2_runtime_core PRIVATE ws2_32 iphlpapi)
+    # WebSockets (net/web_socket.cpp).
+    target_link_libraries(tox2_runtime_core PRIVATE winhttp)
   endif()
   # PRIVATE: spdlog types stay out of core/log.h, so consumers never compile against its headers.
   target_link_libraries(tox2_runtime_core PRIVATE spdlog::spdlog)
   # PRIVATE as well: the PNG codec stays inside cell_png_dec.cpp.
-  target_link_libraries(tox2_runtime_core PRIVATE png_static)
+  target_link_libraries(tox2_runtime_core PRIVATE png_static zlibstatic)
   # PRIVATE as well: JSON types stay inside config_file.cpp, vfs_config.cpp and rsx_census.cpp.
   target_link_libraries(tox2_runtime_core PRIVATE yyjson)
   # PRIVATE as well: xxhash.h stays out of the runtime headers.
@@ -306,6 +352,93 @@ function(tox2_runtime_add_core)
   add_test(NAME game_options COMMAND tox2_game_options_tests)
   set_tests_properties(game_options PROPERTIES
     PASS_REGULAR_EXPRESSION "game options tests: [0-9]+ passed, 0 failed")
+
+  # The online match's packets and session over a made-up line, without sockets and without a clock.
+  add_executable(tox2_match_session_tests runtime/tests/match_session_test.cpp)
+  target_compile_options(tox2_match_session_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_match_session_tests PRIVATE tox2_runtime_core)
+
+  add_test(NAME match_session COMMAND tox2_match_session_tests)
+  set_tests_properties(match_session PROPERTIES
+    PASS_REGULAR_EXPRESSION "match session tests: [0-9]+ passed, 0 failed")
+
+  # The list of players who are online and the questions between them, over made-up lines.
+  add_executable(tox2_player_list_tests runtime/tests/player_list_test.cpp)
+  target_compile_options(tox2_player_list_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_player_list_tests PRIVATE tox2_runtime_core)
+
+  add_test(NAME player_list COMMAND tox2_player_list_tests)
+  set_tests_properties(player_list PROPERTIES
+    PASS_REGULAR_EXPRESSION "player list tests: [0-9]+ passed, 0 failed")
+
+  # The game's archives and its lists of weapons and costumes, with made-up files.
+  add_executable(tox2_game_items_tests runtime/tests/game_items_test.cpp)
+  target_compile_options(tox2_game_items_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_game_items_tests PRIVATE tox2_runtime_core)
+
+  add_test(NAME game_items COMMAND tox2_game_items_tests)
+  set_tests_properties(game_items PROPERTIES
+    PASS_REGULAR_EXPRESSION "game items tests: [0-9]+ passed, 0 failed")
+
+  # The characters everyone fights with in Versus, on made-up records.
+  add_executable(tox2_versus_fighters_tests runtime/tests/versus_fighters_test.cpp)
+  target_compile_options(tox2_versus_fighters_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_versus_fighters_tests PRIVATE tox2_runtime_core)
+
+  add_test(NAME versus_fighters COMMAND tox2_versus_fighters_tests)
+  set_tests_properties(versus_fighters PROPERTIES
+    PASS_REGULAR_EXPRESSION "versus fighters tests: [0-9]+ passed, 0 failed")
+
+  # The rounds, K.O. and rematch of a Local VS match, without the game.
+  add_executable(tox2_match_flow_tests runtime/tests/match_flow_test.cpp)
+  target_compile_options(tox2_match_flow_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_match_flow_tests PRIVATE tox2_runtime_core)
+
+  add_test(NAME match_flow COMMAND tox2_match_flow_tests)
+  set_tests_properties(match_flow PROPERTIES
+    PASS_REGULAR_EXPRESSION "match flow tests: [0-9]+ passed, 0 failed")
+
+  add_executable(tox2_frame_meter_tests runtime/tests/frame_meter_test.cpp)
+  target_compile_options(tox2_frame_meter_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_frame_meter_tests PRIVATE tox2_runtime_core)
+
+  add_executable(tox2_training_dummy_tests runtime/tests/training_dummy_test.cpp)
+  target_compile_options(tox2_training_dummy_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_training_dummy_tests PRIVATE tox2_runtime_core)
+
+  add_test(NAME training_dummy COMMAND tox2_training_dummy_tests)
+  set_tests_properties(training_dummy PROPERTIES
+    PASS_REGULAR_EXPRESSION "training dummy tests: [0-9]+ passed, 0 failed")
+
+  add_test(NAME frame_meter COMMAND tox2_frame_meter_tests)
+  set_tests_properties(frame_meter PROPERTIES
+    PASS_REGULAR_EXPRESSION "frame meter tests: [0-9]+ passed, 0 failed")
+
+  # Two matches over real sockets on this PC (127.0.0.1).
+  add_executable(tox2_online_match_tests runtime/tests/online_match_test.cpp)
+  target_compile_options(tox2_online_match_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_online_match_tests PRIVATE tox2_runtime_core)
+
+  add_test(NAME online_match COMMAND tox2_online_match_tests)
+  set_tests_properties(online_match PROPERTIES
+    PASS_REGULAR_EXPRESSION "online match tests: [0-9]+ passed, 0 failed")
+
+  # Players and matches over a made-up relay, partly with threads and a real clock.
+  add_executable(tox2_relay_tests runtime/tests/relay_test.cpp)
+  target_compile_options(tox2_relay_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_relay_tests PRIVATE tox2_runtime_core)
+
+  add_test(NAME relay COMMAND tox2_relay_tests)
+  set_tests_properties(relay PROPERTIES
+    PASS_REGULAR_EXPRESSION "relay tests: [0-9]+ passed, 0 failed")
+
+  add_executable(tox2_guest_fighter_tests runtime/tests/guest_fighter_test.cpp)
+  target_compile_options(tox2_guest_fighter_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_guest_fighter_tests PRIVATE tox2_runtime_core)
+
+  add_test(NAME guest_fighter COMMAND tox2_guest_fighter_tests)
+  set_tests_properties(guest_fighter PROPERTIES
+    PASS_REGULAR_EXPRESSION "guest fighter tests: [0-9]+ passed, 0 failed")
 
   add_executable(tox2_save_dialog_tests runtime/tests/save_dialog_test.cpp)
   target_compile_options(tox2_save_dialog_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)

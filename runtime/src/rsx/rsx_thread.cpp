@@ -19,6 +19,7 @@
 #include "core/guest_memory.h"
 #include "core/log.h"
 #include "core/sleeper.h"
+#include "core/state_hash.h"
 #include "core/thread_cpu.h"
 #include "core/threads.h"
 #include "rsx/rsx_hash_stream.h"
@@ -692,6 +693,7 @@ void RsxConsumer::flip(std::uint32_t buffer) {
     // Last, so a waiter that wakes up sees the flip fully done. The count after the Nth flip is N, the same
     // number that names frame_<N>.png (the renderer's flip count) and selects --rsx-capture N (flips_reached_).
     writeDeterminismCheckpoint(g_flip_count.load(std::memory_order_relaxed) + 1);
+    tox2::stateHashFlipHook(g_flip_count.load(std::memory_order_relaxed) + 1);
     g_flip_count.fetch_add(1, std::memory_order_release);
     g_flip_count.notify_all();
 }
@@ -747,6 +749,7 @@ void RsxConsumer::userCommand(std::uint32_t cause) {
 
 void RsxConsumer::vblankTick() {
     rsxState().vblank_count++;
+    rsxVblanked().notify_all();
     if (arg_census_ != nullptr) arg_census_->onVBlank(systemTimeUs());
     signalInterrupt(RsxInterrupt::VBlank, 1);
 }
@@ -959,6 +962,7 @@ void consumerLoop(RsxConsumer* consumer, std::uint8_t* base) {
     };
     // True when a vblank is due at `now`; moves the deadline on, without a burst after a long pause.
     const auto tickDue = [&](Clock::time_point now) {
+        next_tick += takeRsxVblankDelay();
         if (now < next_tick) return false;
         next_tick += kPeriod;
         if (next_tick <= now) next_tick = now + kPeriod;

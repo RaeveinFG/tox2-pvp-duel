@@ -39,6 +39,271 @@
       "entry": "0x003048e4",
       "generated_sha256": "8f42d99f62abee1227eff39f8b07288410316937a91ee6c394f415004f62ce2f",
       "reason": "Field HUD toggle: TaskRenderChatNavi is skipped while the HUD is hidden"
+    },
+    {
+      "entry": "0x00081c84",
+      "generated_sha256": "60dc6a4553bc54262dae7b62fa24a4746e140690517cf529fe3dedf3c157c0ae",
+      "reason": "Local VS: the bodies of hidden enemies do not push the fighters"
+    },
+    {
+      "entry": "0x000dc2b4",
+      "generated_sha256": "ff6ea7575e50892166b9a3552b5e79608619bf8ee5f018fa36239a0711866139",
+      "reason": "Local VS: two players whose bodies touch each move half of the push"
+    },
+    {
+      "entry": "0x00072ea4",
+      "generated_sha256": "52912ccd5e02a625b0639fbd0439244ad79fbc3c4a2a279b3e76e6db63770e7d",
+      "reason": "Local VS: an arte that already hit in the running combo cannot be used again"
+    },
+    {
+      "entry": "0x000718fc",
+      "generated_sha256": "a191b6ce97ae88bf42b03e393b0cfb5602889e8f85e056331d00bff614a72914",
+      "reason": "Local VS: nothing hits a fighter in a hard knockdown"
+    },
+    {
+      "entry": "0x0005d1c4",
+      "generated_sha256": "299c975167bfd50adea1a4bb0e328977a8cbb2e21282c838134e82976992d966",
+      "reason": "Local VS: one critical-hit AC bonus per combo"
+    },
+    {
+      "entry": "0x00066784",
+      "generated_sha256": "814bec0feb5624ee560d74ac1be88e93d8bfe7aeb7d8e450a9ee45215d678c25",
+      "reason": "Local VS: heals and buffs target only the fighter who casts them"
+    },
+    {
+      "entry": "0x00080720",
+      "generated_sha256": "0841fef692e587d433491ea555b43ee597e943c27011934480530c7c9abb44ce",
+      "reason": "Local VS: an arte that slides its user sideways leaves them in place"
+    },
+    {
+      "entry": "0x00087418",
+      "generated_sha256": "23b5ba4bf3a463cb5046c389b03bca7eecfe25420fb8a5d7c26284cb0f92c770",
+      "reason": "Local VS: blocked hits do not build up ailments"
+    },
+    {
+      "entry": "0x00067230",
+      "generated_sha256": "67efaed4aaf3c1232cdca83275cca07d8f5732b1157d31a1e9cec8cbd02a007d",
+      "reason": "Local VS: the damage rules apply before the HP drops, so only the damage left can knock out"
+    },
+    {
+      "entry": "0x00085c48",
+      "generated_sha256": "614badfda8b34b2beb6393cc5bbcec8136d614378df98ff8f185f6f0893b3f5c",
+      "reason": "Local VS: a step cancels some attacks as soon as they hit"
+    },
+    {
+      "entry": "0x00058f14",
+      "generated_sha256": "1ce6980fecd8dc70a96a2c97562c3a6c78d2ae4f91c719b402776ab717ee0ce7",
+      "reason": "Local VS: some hits catch a launched player"
+    },
+    {
+      "entry": "0x00062b88",
+      "generated_sha256": "394cc15a699118d58d8a6ef6d635a87918b0fa3e58ebf3115a77656a4793aaf0",
+      "reason": "Local VS: some hits catch a launched player"
+    },
+    {
+      "entry": "0x0006ed34",
+      "generated_sha256": "7a8debaf1bdd24d89fcafa92fb6528889647a220da10de4bc81c4697650df092",
+      "reason": "Yuri as a Versus pick: his taunt is one of two motions"
+    },
+    {
+      "entry": "0x0011fe48",
+      "generated_sha256": "66860d3eb56cb18f5c9289cb134f10f35de3385445c77466a5f60e11a0715859",
+      "reason": "Yuri as a Versus pick: the wrapper marks his hits for the two below"
+    },
+    {
+      "entry": "0x0023b7b4",
+      "generated_sha256": "07d209f40c666f4866ccd5379feaab617dca0c81685bad06af0a33337381e2f9",
+      "reason": "Yuri as a Versus pick: his hits have their own contact sounds"
+    },
+    {
+      "entry": "0x00118158",
+      "generated_sha256": "ddde47f913042572a37f18bb23fdaee671f1a47dcc10bcc77a3ddb7002a4b89c",
+      "reason": "Yuri as a Versus pick: the sparks of his sword have their own colour"
+    },
+    {
+      "entry": "0x0005b100",
+      "generated_sha256": "224fc0990d24f273a175388e048bbff5e6165236786cfb21fe1bcc3fa89642f7",
+      "reason": "Yuri as a Versus pick: the trail of his sword is blue"
+    },
+    {
+      "entry": "0x00070198",
+      "generated_sha256": "52fc6e7fffc7afb24a455855ae4601e3b1bb49d55568310a956491105c97412a",
+      "reason": "Yuri as a Versus pick: the trail of his sword is blue"
+    },
+    {
+      "entry": "0x0008d8c4",
+      "generated_sha256": "f71f9854018dcbd4f1b33ffbaadad7431907203b94e4d6ab47727e24af7e39cb",
+      "reason": "Yuri as a Versus pick: R2 held turns his artes into their altered versions"
+    },
+    {
+      "entry": "0x0008d52c",
+      "generated_sha256": "01151bdebc38b8e6bfd69185ffdbb56d44913d9c2bfab16f365edac873a01c77",
+      "reason": "Yuri as a Versus pick: the same for the artes on the right stick"
+    },
+    {
+      "entry": "0x00072830",
+      "generated_sha256": "bda483b4c74eb2f68af256cb28bb66270660e1a9915781eafa990610e8eedf98",
+      "reason": "Yuri as a Versus pick: an altered arte costs one more AC"
+    },
+    {
+      "entry": "0x0004bdc0",
+      "generated_sha256": "f69734f43a823acdcc5dae4e82283dec2ad3a76b7336a3b015989c764eb587d1",
+      "reason": "Yuri as a Versus pick: his sword has no element of its own"
+    },
+    {
+      "entry": "0x00038414",
+      "generated_sha256": "55e5e29fd1a43c9cc4dee897d70070bce022fc1a6c15f6c77e8c38f9915c1c77",
+      "reason": "Yuri as a Versus pick: his own name where the game asks for Ludger's"
+    },
+    {
+      "entry": "0x00710674",
+      "generated_sha256": "2645a04f9e5d3809a3237d36182b1a48267239924552f3c076a3c7bd4b03e640",
+      "reason": "Yuri as a Versus pick: room for the battle sounds with his added"
+    },
+    {
+      "entry": "0x000465a8",
+      "generated_sha256": "ba17b9bf1365997af94e438859aaa3290dcdd05f5cd54e59f1afff86f2da9914",
+      "reason": "Yuri as a Versus pick: his swings do not play the sounds of the weapon he wears"
+    },
+    {
+      "entry": "0x00073220",
+      "generated_sha256": "1e0acd7ce90ce29e63538dd210895131b3edcce7a2db8fa922fe7b9257a9a86c",
+      "reason": "PvP Hide: hidden frozen enemy slots skip fn_73220 (action picker)"
+    },
+    {
+      "entry": "0x003e9d64",
+      "generated_sha256": "fbb7b54cf7502e02a6e4a4a4b0d3552c4681529b3c97f25ff40517a564cd98a7",
+      "reason": "PvP Hide: hidden frozen enemy slots skip fn_3e9d64 (script VM step, no RNG draw)"
+    },
+    {
+      "entry": "0x0096748c",
+      "generated_sha256": "91a624fa39de95171f73bf5c100ef9a7cf6b2e457f20bbd883ea6ced3e5c9276",
+      "reason": "Online fights: a voice slot ends after the frames its sound lasts, not when the audio device is done"
+    },
+    {
+      "entry": "0x0096b144",
+      "generated_sha256": "1febea014bc9ab924cab02aeaf2152c1ad4d14551254df15138c8eaa5d88bad7",
+      "reason": "Online fights: a voice the sound player stops is over at the same battle frame in both copies"
+    },
+    {
+      "entry": "0x00980b40",
+      "generated_sha256": "0b0666ca7d7e4a51cec49c6b1a5d4983cd17e4d8795e430d8cebef995f2353a8",
+      "reason": "Online fights: speech and music streams end by battle frames, not when their own thread is done"
+    },
+    {
+      "entry": "0x0097e758",
+      "generated_sha256": "78c43df4f2458950a9e021178f8a97858beee94ef62ef25c1db20669dcb1d977",
+      "reason": "Online fights: speech and music streams end by battle frames, not when their own thread is done"
+    },
+    {
+      "entry": "0x009811c4",
+      "generated_sha256": "58a7b89266e5dff58979e5895d5df3657d38bcaf17fa5b2b31fd2fdf24eb91c0",
+      "reason": "Online fights: speech and music streams end by battle frames, not when their own thread is done"
+    },
+    {
+      "entry": "0x009813dc",
+      "generated_sha256": "8912ee108cadb9cf00b8a05d60ca512012ad998fa8d2f47c44ebfaef600e3722",
+      "reason": "Online fights: speech and music streams end by battle frames, not when their own thread is done"
+    },
+    {
+      "entry": "0x00981178",
+      "generated_sha256": "54c6ac1a3dcbe5ee6961b3500b0cf0cfc3e14aa4bee30bddc0aa269b67e8570d",
+      "reason": "Online fights: speech and music streams end by battle frames, not when their own thread is done"
+    },
+    {
+      "entry": "0x00980f80",
+      "generated_sha256": "0efa5fec3a9edbdbd4b0243881b5d60027199f2849e7579a7b03efd6a97184e7",
+      "reason": "Online fights: speech and music streams end by battle frames, not when their own thread is done"
+    },
+    {
+      "entry": "0x0004fe68",
+      "generated_sha256": "652bf718ffed8d69a2533c73b6fd6721179841664f91fcc06f6f4aec4a579c67",
+      "reason": "body_size.c: a fighter's body must get the same size wherever it stands when the game measures it"
+    },
+    {
+      "entry": "0x000759a0",
+      "generated_sha256": "c7f95ee41b9c86001ee2acaab81ea2634bf8f2b39030bd2ab190596043b7a139",
+      "reason": "run_path.c: hidden enemies must not bend a fighter's run"
+    },
+    {
+      "entry": "0x000f5dac",
+      "generated_sha256": "e7ac0abad0732379c2ca4aad6170323cb2444bf588c6a40ff333ad549293d6c7",
+      "reason": "run_path.c: hidden enemies must not count in the AI's map of the arena"
+    },
+    {
+      "entry": "0x0005b834",
+      "generated_sha256": "0768211a96063c444c37146f5b8ace128e24928655bd99f59e6c8e1fe66184ce",
+      "reason": "run_path.c: whether a body is out of the fight, asked while a run is planned"
+    },
+    {
+      "entry": "0x007e60c0",
+      "generated_sha256": "078c7868c8c8747a2212b37a086d626274df8a3e4ed4a8424970fac8dae22a43",
+      "reason": "Online: each step of loading a fight waits for the files asked for so far, so both sides load it in the same number of updates."
+    },
+    {
+      "entry": "0x00800f30",
+      "generated_sha256": "489862e999bf06197e037af28b224d7692eb688ec2c174407f28aa04b8548a16",
+      "reason": "Random fractions of an online fight: each place that draws gets its own numbers (see fight_random.h)."
+    },
+    {
+      "entry": "0x0080129c",
+      "generated_sha256": "26a8c130423fa1155096353f369e8c5dff7e8bfa203967ac57667a3f848b53d5",
+      "reason": "Random whole numbers of an online fight: each place that draws gets its own numbers (see fight_random.h)."
+    },
+    {
+      "entry": "0x009872a0",
+      "generated_sha256": "006ed2d02c2367b965bc1ca7dd77580d8790237eda112646f1499cf98a824704",
+      "reason": "The C library's rand() in an online fight: each place that draws gets its own numbers (see fight_random.h)."
+    },
+    {
+      "entry": "0x0031ef28",
+      "generated_sha256": "d0fe12b362a6d5e28adafe53c0f3cf0d80d2eff699603889e6cab27ae89495c8",
+      "reason": "A touched enemy on the field starts no battle while a Versus page or an online match is open (see field_hold.h)."
+    },
+    {
+      "entry": "0x0038a918",
+      "generated_sha256": "94b215725b0974a0ed111c25a4e3eaccb9f7513594136d2bd7944368f81bebfb",
+      "reason": "No phone call starts on the field while a Versus page or an online match is open (see field_hold.h)."
+    },
+    {
+      "entry": "0x001d789c",
+      "generated_sha256": "b42506552c6476d86e56524710a1d4c0ca580269e21c941e037a286fa9e3f605",
+      "reason": "A Versus duel has the same difficulty whatever save is loaded (see duel_answers.h)."
+    },
+    {
+      "entry": "0x001d79f8",
+      "generated_sha256": "8b752ae7ea3536014b41001577d1a09e2949a2d87703497cc2bafe74787189a7",
+      "reason": "A Versus duel has one of the game's settings off whatever save is loaded (see duel_answers.h)."
+    },
+    {
+      "entry": "0x00214a80",
+      "generated_sha256": "196ec5235e72508b3c5c12db068bc404fdb4a78c35bb8fa78569ca55b720466d",
+      "reason": "A Versus duel has none of the bonuses bought for a new game (see duel_answers.h)."
+    },
+    {
+      "entry": "0x003b0fac",
+      "generated_sha256": "59fc34ba83a445a077503841c606b6e53d6a631b232a38d269b5beb556340818",
+      "reason": "A Versus duel has its own answers for the flags of the story that a battle asks for (see duel_answers.h)."
+    },
+    {
+      "entry": "0x000e0d24",
+      "generated_sha256": "7bf0cce067309be4d3630327162687d4cc6cfa76307d845e9d215f7b7a0ba814",
+      "reason": "Local VS Training: the frame meter reads which attacks can hit in this frame"
+    },
+    {
+      "entry": "0x0003d694",
+      "generated_sha256": "0b771030bf83f849ab3648ef6634675473c4ad65e04bf15c3e3de1728068d7da",
+      "reason": "Local VS: the victory poses are loaded with a fighter's own motions, for the end of a round"
+    },
+    {
+      "entry": "0x0005947c",
+      "generated_sha256": "136c3750264aae9e270e36425d902852d225451e5a9d3fbf12db82838d264ac3",
+      "reason": "Versus: the armor of an attack (Gaius' Divine Ascension) decides whether a hit makes the attacker flinch"
+    },
+    {
+      "entry": "0x000a88e8",
+      "generated_sha256": "9ec71f7ffd4044ade03397f35f4f572c8cb1616673d456684ffa3914e0d50794",
+      "reason": "Versus: a hit on the armor of an attack (Gaius' Divine Ascension) keeps the damage of a guarded hit, but does not count as guarded"
     }
   ]
 }

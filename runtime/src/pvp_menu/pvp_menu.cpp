@@ -66,8 +66,11 @@ void centredText(const char* text, const ImVec4& color, bool glow) {
 
 // The gradient behind the window and the banner with its subtitle, shared by every themed window.
 void drawBanner(const Theme& theme, const char* banner, const char* subtitle) {
-    // Background gradient, under everything drawn after it.
-    {
+    // Background gradient, under everything drawn after it; the host may draw its own frame instead.
+    if (!(g_background_hook != nullptr &&
+          g_background_hook(ImGui::GetWindowDrawList(), ImGui::GetWindowPos(),
+                            ImVec2(ImGui::GetWindowPos().x + ImGui::GetWindowSize().x,
+                                   ImGui::GetWindowPos().y + ImGui::GetWindowSize().y)))) {
         const ImVec2 from = ImGui::GetWindowPos();
         const ImVec2 to(from.x + ImGui::GetWindowSize().x, from.y + ImGui::GetWindowSize().y);
         const ImU32 start = ImGui::GetColorU32(toImVec4(theme.window_bg));
@@ -148,14 +151,16 @@ void drawContents(Backend& backend) {
         if (ImGui::SmallButton("Refill")) backend.refillHp();
         ImGui::EndDisabled();
     }
-    ImGui::BeginDisabled(!match_supported);
-    rowLabel("Freeze Enemies");
-    if (toggle(theme, "freeze", backend.freezeEnemies())) backend.setFreezeEnemies(!backend.freezeEnemies());
-    rowLabel("Solo Duel");
-    if (toggle(theme, "solo", backend.sideline())) backend.setSideline(!backend.sideline());
-    ImGui::SameLine();
-    ImGui::TextDisabled("others step aside");
-    ImGui::EndDisabled();
+    if (backend.showDuelSwitches()) {
+        ImGui::BeginDisabled(!match_supported);
+        rowLabel("Freeze Enemies");
+        if (toggle(theme, "freeze", backend.freezeEnemies())) backend.setFreezeEnemies(!backend.freezeEnemies());
+        rowLabel("Solo Duel");
+        if (toggle(theme, "solo", backend.sideline())) backend.setSideline(!backend.sideline());
+        ImGui::SameLine();
+        ImGui::TextDisabled("others step aside");
+        ImGui::EndDisabled();
+    }
     backend.drawRules(theme);
 
     ImGui::Spacing();

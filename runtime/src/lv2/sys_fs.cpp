@@ -12,12 +12,15 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -25,7 +28,10 @@
 #include "core/guest_memory.h"
 #include "core/host_file.h"
 #include "core/log.h"
+#include "core/state_hash.h"
 #include "core/threads.h"
+#include "core/guest_fighter.h"
+#include "core/versus_labels.h"
 #include "tox2/ppu_context.h"
 #include "lv2/cell_error.h"
 #include "lv2/sys_sync.h"
@@ -60,6 +66,15 @@ constexpr std::uint32_t kDirentSize = 258;
 constexpr std::uint8_t kTypeDirectory = 1;
 constexpr std::uint8_t kTypeRegular = 2;
 
+enum class ArchivePart : std::uint8_t { None, Header, Data };
+
+ArchivePart archivePartOf(const std::filesystem::path& host) {
+    const std::string name = host.filename().string();
+    if (name == "FILEHEADER.TOFHDB") return ArchivePart::Header;
+    if (name == "TLFILE.TLDAT") return ArchivePart::Data;
+    return ArchivePart::None;
+}
+
 struct DirEntry {
     std::string name;
     bool is_dir;
@@ -75,6 +90,8 @@ struct FsObject {
     VfsDevice device = VfsDevice::None;
     VfsDeviceInfo info = {512, true};
     bool read_only = false;
+    // The game's archive index or data file, whose reads the Versus title labels hook (core/versus_labels.h).
+    ArchivePart archive = ArchivePart::None;
     host::File file;
     std::int32_t flags = 0;
     std::vector<DirEntry> entries;
@@ -96,6 +113,17 @@ bool traceFileReads() {
 
 void traceFileRead(std::uint32_t fd, std::uint64_t offset, std::uint64_t size) {
     if (traceFileReads()) tox2::logInfo("FILEREAD fd {} offset {:#x} size {:#x}", fd, offset, size);
+}
+
+// TOX2_TEST_SLOW_FILES=MS: while a fight runs by its own frames, every read takes that much longer, as from a slow
+// disk. Two copies of an online fight, only one of them with it, show whether anything in the fight depends on when a
+// file arrives.
+void testSlowRead() {
+    static const std::chrono::milliseconds delay = [] {
+        const char* value = std::getenv("TOX2_TEST_SLOW_FILES");  // NOLINT(concurrency-mt-unsafe): read once
+        return std::chrono::milliseconds(value != nullptr ? std::clamp(std::atoi(value), 0, 1000) : 0);
+    }();
+    if (delay.count() != 0 && tox2::fixedFight()) std::this_thread::sleep_for(delay);
 }
 
 std::mutex g_table_mutex;
@@ -307,6 +335,7 @@ std::uint32_t openFile(std::string_view path, std::int32_t flags, std::uint32_t&
 
     auto object = std::make_shared<FsObject>();
     object->file = std::move(*file);
+    object->archive = archivePartOf(res.host);
     object->flags = flags;
     object->device = res.device;
     object->info = res.info;
@@ -396,6 +425,7 @@ private:
 // a host error. The caller holds the file's io_mutex. Timed over the host calls only.
 std::uint64_t transferLocked(host::File& file, bool write, std::uint8_t* data, std::uint64_t size,
                              std::uint32_t& code) {
+    if (!write) testSlowRead();
     const auto start = std::chrono::steady_clock::now();
     std::uint64_t total = 0;
     while (total < size) {
@@ -427,6 +457,17 @@ std::uint64_t transferLocked(host::File& file, bool write, std::uint8_t* data, s
     return total;
 }
 
+// The archive parts that the runtime answers itself: the Versus title labels and a guest fighter's files.
+std::optional<std::uint64_t> servedFromMemory(std::uint64_t offset, std::uint8_t* data, std::uint64_t size) {
+    if (const auto served = tox2::versusLabelsRead(offset, data, size)) return served;
+    return tox2::guestFighterRead(offset, data, size);
+}
+
+void archiveIndexRead(std::uint64_t offset, std::uint8_t* data, std::uint64_t size) {
+    tox2::versusLabelsOnHeaderRead(offset, data, size);
+    tox2::guestFighterOnHeaderRead(offset, data, size);
+}
+
 // Transfer at the current position; an append-mode write goes to the end of the file.
 std::uint64_t transfer(FsObject& file, bool write, std::uint8_t* data, std::uint64_t size, std::uint32_t& code) {
     if (size == 0) return 0;
@@ -438,7 +479,18 @@ std::uint64_t transfer(FsObject& file, bool write, std::uint8_t* data, std::uint
     if (!write && traceFileReads()) {
         if (const auto position = file.file.seek(0, kSeekCur)) traceFileRead(0, *position, size);
     }
-    return transferLocked(file.file, write, data, size, code);
+    if (write || file.archive == ArchivePart::None) return transferLocked(file.file, write, data, size, code);
+    const auto position = file.file.seek(0, kSeekCur);
+    if (!position) return transferLocked(file.file, write, data, size, code);
+    if (file.archive == ArchivePart::Data) {
+        if (const auto served = servedFromMemory(*position, data, size)) {
+            std::ignore = file.file.seek(static_cast<std::int64_t>(*position + *served), kSeekSet);
+            return *served;
+        }
+    }
+    const std::uint64_t total = transferLocked(file.file, write, data, size, code);
+    if (file.archive == ArchivePart::Header) archiveIndexRead(*position, data, total);
+    return total;
 }
 
 // Like transfer() at an absolute offset, leaving the file position where it was (the console's
@@ -459,8 +511,12 @@ std::uint64_t transferAt(FsObject& file, bool write, std::uint64_t offset, std::
         code = write ? kCellEinval : kCellOk;
     } else if (const auto moved = file.file.seek(static_cast<std::int64_t>(offset), kSeekSet); !moved) {
         code = mapHostError(moved.error(), {});
+    } else if (const auto served = !write && file.archive == ArchivePart::Data ? servedFromMemory(offset, data, size)
+                                                                               : std::nullopt) {
+        total = *served;
     } else {
         total = transferLocked(file.file, write, data, size, code);
+        if (!write && file.archive == ArchivePart::Header) archiveIndexRead(offset, data, total);
     }
     // Best effort: the transfer's result is already decided, and a failed restore has no error to report.
     std::ignore = file.file.seek(static_cast<std::int64_t>(*saved), kSeekSet);

@@ -26,8 +26,8 @@ std::optional<std::uint32_t> currentGuestThreadId();
 // host thread starts, not per log call.
 void setLogSpuThread(std::optional<std::uint32_t> id);
 
-// Mirrors every line to `path` (truncated) in addition to stderr. Returns false when the file
-// cannot be opened; an empty path closes the current file.
+// Mirrors every line to `path` in addition to stderr; a log that is already there stays as NAME.previous.EXTENSION.
+// Returns false when the file cannot be opened; an empty path closes the current file.
 bool setLogFile(const std::string& path);
 
 // Replaces all output with `sink`, which receives each complete line without a trailing newline.

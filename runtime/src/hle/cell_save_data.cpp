@@ -50,7 +50,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
@@ -70,6 +69,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/directory_swap.h"
 #include "core/guest_dump.h"
 #include "core/guest_memory.h"
 #include "core/log.h"
@@ -988,20 +988,10 @@ bool commitSave(const stdfs::path& root, const std::string& escaped, const FileM
         logError("tox2: savedata: cannot write PARAM.SFO in '{}'", new_dir.string());
         return false;
     }
-    stdfs::remove_all(old_dir, ec);
-    if (stdfs::exists(dir, ec)) {
-        stdfs::rename(dir, old_dir, ec);
-        if (ec) {
-            logError("tox2: savedata: cannot move '{}' ({})", dir.string(), ec.message());
-            return false;
-        }
-    }
-    stdfs::rename(new_dir, dir, ec);
-    if (ec) {
-        logError("tox2: savedata: cannot move '{}' ({})", new_dir.string(), ec.message());
+    if (!replaceDirectory(dir, new_dir, old_dir, ec)) {
+        logError("tox2: savedata: cannot replace '{}' ({}); it stays as it was", dir.string(), ec.message());
         return false;
     }
-    stdfs::remove_all(old_dir, ec);
     return true;
 }
 
@@ -1335,10 +1325,6 @@ void runOp(Tox2PpuContext* ctx, std::uint8_t* base, Op op, std::uint32_t version
             "funcStat {:#x}, funcFile {:#x}, container {:#x}, userdata {:#x})",
             opName(op), version, dir_name != 0 && !usesSetList(op) ? getText(base, dir_name, kDirNameSize) : "",
             err_dialog, set_buf, func_stat, func_file, container, userdata);
-    // The game lists its saves once at boot, before the logos, and again when the title screen loads;
-    // the second call opens the pad boot gate.
-    static std::atomic<std::uint32_t> calls{0};
-    if (calls.fetch_add(1) + 1 >= 2) openPadBootGate();
 
     if (const int error =
                 checkArgs(base, op, version, dir_name, err_dialog, set_list, set_buf, func_select, func_stat)) {
@@ -1474,6 +1460,13 @@ void setNextLoadPick(std::string dir_name) {
 std::string lastListLoadPick() {
     const std::lock_guard lock(g_pick_mutex);
     return g_last_list_load_pick;
+}
+
+bool gameSaveExists() {
+    const VfsResolution root = resolveVfs(kSaveRoot);
+    return root.status == VfsStatus::Ok && std::ranges::any_of(listSaveDirs(root.host), [](const std::string& name) {
+               return name.starts_with("BLJS10188_SAVE");
+           });
 }
 
 }  // namespace tox2

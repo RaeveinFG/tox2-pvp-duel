@@ -230,10 +230,11 @@ plays the game, so it takes the pad for as long as it is open.
   triangle or square is held on any connected port. The press that closed the dialog therefore does not also act in
   the game's menu. After that the next `cellPadGetData` reports the real state as a change. `resetCellPad` clears
   both flags.
-- **Enter and back.** Circle is enter and cross is back, as on a Japanese console. The assignment is fixed for now: it
-  is `dialogButtons()` in `runtime/src/input/pad_buttons.*`, set by `setEnterButtonAssign` (default circle), and the
-  model and the legend both read it, but no option or menu changes it. With the mappings above that is the B and A
-  buttons of an Xbox pad and the `X` and `Z` keys.
+- **Enter and back.** In Vanilla circle is enter and cross is back, as on a Japanese console; in Versus it is the other
+  way round. The assignment is `dialogButtons()` in `runtime/src/input/pad_buttons.*`, set by `setEnterButtonAssign`
+  (default circle) from the overlay each frame, and the model and the legend both read it. The game has circle fixed as
+  its own confirm button, so in Versus `cellPadGetData` exchanges cross and circle while no fighters run (menus, the
+  battle menu, the field); in a battle they stay as they are. Scripted presses are not exchanged.
 - **Dialog input.** Up and down come from the d-pad and from the vertical axis of either stick (below 30 is up, above 225
   is down, of 0 to 255); they repeat after 500 ms and then every 200 ms. L1 and R1 move ten rows, enter and back act
   once per press. Every input counts as held when the dialog opens, so a button still down from the game acts only
@@ -243,6 +244,27 @@ plays the game, so it takes the pad for as long as it is open.
 - **When it is used.** The dialog needs a pad that reads host input (`keyboard`, `gamepad` or `keyboard+gamepad`)
   and no `--pad-script`; with `--pad none` or `neutral` it is answered automatically (see `--save-dialog` in
   [`tox2_game` options](runtime-options.md#window-input-and-sound)).
+
+## The pads in Training
+
+In a Versus training fight on one PC, `readTrainingPad()` in `cell_pad.cpp` decides both pads once per frame in which
+the fighters run, at the moment the game reads them. That makes every answer of the dummy exact to the frame.
+
+- **Settings.** Select held for half a second opens the training page and closes it again; the fighters wait meanwhile.
+  L1 and R1 turn its tabs, and it opens on the row where it was left. L3 and R3 pressed together put both fighters back
+  to their starts. "Change fighters" flees from the battle through the game's own menu and opens the Training page of the
+  Versus menu again.
+- **The dummy** (`core/training_dummy.h`) stands or jumps, guards (always, what follows the first hit, or each string by
+  chance), steps back and recovers in the air. It sees the actions of both fighters in the frame before and answers in
+  the first frame in which it can act.
+- **Recorded moves.** After "Record moves" the player's pad moves the dummy and their own fighter waits. The recording
+  starts with the first thing they do, so it has no idle frames in front, and ends with Select or after ten seconds.
+  There are three slots, kept until the game closes. The dummy plays them again and again, or as its answer to a
+  blocked hit, to a hit, or on getting up. Played from the other side, left and right change places.
+- **Online Delay** lets the player's own pad reach the fight up to eight frames late, as over a connection.
+
+Two players who train together over a connection have no dummy, and each PC's pad goes through the connection; see
+[Online matches](netplay.md#training-together).
 
 ## Design
 
@@ -363,6 +385,11 @@ All gamepad lines start with `tox2: pad:`. The start line of the pad itself is
 follow the pad being plugged in and out as the device list reports it, but in the game a pad connected after the start
 has not worked; otherwise port 0 is always connected, because the keyboard is
 part of the pad.
+
+The game gets a pad with nothing pressed until its opening logos are over: a button pressed while one logo follows the
+other can leave it waiting forever with a grey picture. `tox2: pad: boot gate open, input reaches the game` marks the end
+of that. The game's first `sceNpDrmIsAvailable` call opens the gate, right after the last logo; 30 s after the first pad
+poll it opens in any case.
 
 ## `--pad-probe`
 

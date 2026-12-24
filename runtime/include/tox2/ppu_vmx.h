@@ -43,6 +43,7 @@ TOX2_FORCEINLINE Tox2Vr tox2Lvrx(const uint8_t* base, uint32_t ea) {
 TOX2_FORCEINLINE void tox2Stvlx(uint8_t* base, uint32_t ea, Tox2Vr v) {
     uint8_t* p = base + ea;
     for (uint32_t j = 0; j < 16u - (ea & 15u); j++) p[j] = TOX2_VR_B(v, j);
+    if (__builtin_expect(tox2S57WriteOn != 0u, 0)) tox2S57VecHook(base, ea & ~15u);
 }
 
 // stvrx/stvrxl: big-endian bytes 16-sh .. 15 go to the start of the block; nothing when sh == 0
@@ -51,6 +52,7 @@ TOX2_FORCEINLINE void tox2Stvrx(uint8_t* base, uint32_t ea, Tox2Vr v) {
     uint32_t sh = ea & 15u;
     uint8_t* p = base + (ea & ~15u);
     for (uint32_t k = 0; k < sh; k++) p[k] = TOX2_VR_B(v, 16u - sh + k);
+    if (__builtin_expect(tox2S57WriteOn != 0u, 0)) tox2S57VecHook(base, ea & ~15u);
 }
 
 // Element stores write the element at its natural position in the register, at the element-aligned

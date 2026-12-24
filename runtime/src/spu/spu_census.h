@@ -28,6 +28,17 @@ void spuCensusStarted();
 // The lines of the "census: spu" section; empty when no SPU thread started since the last reset.
 std::vector<std::string> spuCensusLines();
 
+// True when every live SPU thread is stopped in a wait (none is running guest code).
+bool allSpuThreadsBlocked();
+// True when every live SPU thread whose name starts with `prefix` is stopped in a wait.
+bool allSpuThreadsWithNamePrefixBlocked(const char* prefix);
+// Comma-separated names of live SPU threads whose name starts with `prefix` and are running.
+std::string runningSpuThreadNames(const char* prefix);
+
+// Bytes one snapshot of the live SPU threads needs (local store + context each) and their count.
+// Snapshot sizing (TOX2_SNAP_MEASURE).
+void spuSnapshotSize(std::uint64_t& bytes, std::uint32_t& threads);
+
 // Upper bounds in microseconds of the buckets of SpuReservationWaits::woken_us; the last bucket is everything above.
 inline constexpr std::array<std::uint64_t, 8> kWokenBucketBoundsUs = {2, 5, 10, 20, 50, 100, 500, 1000};
 inline constexpr std::size_t kWokenBuckets = kWokenBucketBoundsUs.size() + 1;

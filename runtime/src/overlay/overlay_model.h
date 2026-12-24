@@ -92,6 +92,8 @@ struct OverlaySources {
     // Called at the moment the user picks a different value, for the settings that can be saved (not the log
     // level, which is a diagnostic). Runs on the renderer's thread, so it must not block.
     std::function<void(OverlaySetting setting, std::string_view value)> setting_changed;
+    // Fonts for names of the game in letters the overlay's own fonts do not have, best first (uiFontCandidates).
+    std::vector<std::filesystem::path> font_candidates;
 };
 
 class FrameStatsHistory {

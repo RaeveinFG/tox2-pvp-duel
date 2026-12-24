@@ -164,6 +164,53 @@ void collectSpuHealth(std::vector<ThreadHealth>& out) {
 
 }  // namespace
 
+void spuSnapshotSize(std::uint64_t& bytes, std::uint32_t& threads) {
+    Registry& r = registry();
+    std::lock_guard lock(r.mutex);
+    bytes = 0u;
+    threads = 0u;
+    for (const Live& l : r.live) {
+        (void)l;
+        threads++;
+        bytes += kTox2SpuLsSize + sizeof(Tox2SpuContext);
+    }
+}
+
+bool allSpuThreadsBlocked() {
+    Registry& r = registry();
+    std::lock_guard lock(r.mutex);
+    for (const Live& l : r.live) {
+        if (l.thread->state() == SpuState::Running) return false;
+    }
+    return true;
+}
+
+bool allSpuThreadsWithNamePrefixBlocked(const char* prefix) {
+    if (prefix == nullptr) return true;
+    const std::size_t n = std::strlen(prefix);
+    Registry& r = registry();
+    std::lock_guard lock(r.mutex);
+    for (const Live& l : r.live) {
+        if (l.thread->name().compare(0, n, prefix) != 0) continue;
+        if (l.thread->state() == SpuState::Running) return false;
+    }
+    return true;
+}
+
+std::string runningSpuThreadNames(const char* prefix) {
+    std::string out;
+    Registry& r = registry();
+    std::lock_guard lock(r.mutex);
+    const std::size_t n = prefix != nullptr ? std::strlen(prefix) : 0;
+    for (const Live& l : r.live) {
+        if (n != 0 && l.thread->name().compare(0, n, prefix) != 0) continue;
+        if (l.thread->state() != SpuState::Running) continue;
+        if (!out.empty()) out += ",";
+        out += l.thread->name();
+    }
+    return out;
+}
+
 void spuCensusAdd(SpuThread& thread) {
     Registry& r = registry();
     std::lock_guard lock(r.mutex);

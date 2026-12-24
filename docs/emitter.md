@@ -176,6 +176,60 @@ ignores a task's return value and restores r2 itself. A hidden task does not run
 waits until the HUD is shown again. Tasks that drain a queue the game may wait on are left out; the information and
 item-get notices therefore stay visible.
 
+`runtime/src/ppu_overrides/body_push.c` wraps the body-push test of a battle actor (`0x00081c84`). In a Local VS duel
+it returns 0 for an enemy that the mod has hidden, which leaves the pair out of the push; every other actor runs the
+generated body. Hiding lowers an enemy's position and model, but its body-part spheres stay at the arena's centre and
+would push the fighters. `TOX2_PVP_HIDDEN_PUSH=1` brings the push back for comparison.
+The same file wraps the push itself (`0x000dc2b4`). The game moves only one actor of a pair, which in a duel is always
+player 2. Between the two players of a Local VS duel the wrapper gives each half of that move, or all of it to a
+player being hit while the other one attacks; the generated body still computes it.
+
+`runtime/src/ppu_overrides/versus_combo.c` holds the combo rules of a Local VS duel. The state is in
+`runtime/src/core/versus_combo.cpp`, the rules without game access in `runtime/src/core/versus_rules.h`.
+`0x00072ea4` (can this actor use this attack) answers no for an arte that already connected in the running combo or
+blockstring. `0x0005947c` (does this actor take this hit without a flinch) answers yes for the first three hits
+on Gaius while he prepares Divine Ascension, then no, and no at once for a hit that breaks a guard.
+`0x000a88e8` (sets the damage of a hit) ends the guard that the arte itself has there, once the guard has lowered the
+damage. `0x000718fc` (an attack touches an actor) returns at once for a fighter in a hard knockdown, the second one of a
+combo. `0x0005d1c4` (bonus AC) gives one critical-hit bonus per combo. `0x00066784` (can
+this actor support that one with a heal or a buff) answers no for the other player. `0x00080720` (moves an actor by one
+frame) gets no ground speed while a player uses the arte that slides its user sideways. `0x00087418` (fills the
+ailment meters by a hit's elements) does nothing for a blocked hit. `0x00067230` (changes an actor's HP) takes the duel's damage rules off the
+damage first, so a hit knocks a player out only by the damage that is left; between two rounds none is left. `0x00085c48`
+(reads the step input) starts the step at once, not only in the attack's own cancel window, for an attack that a step may
+cancel on hit, and for Alvin's charge. `0x00058f14` and `0x00062b88` (the speed and the
+reaction a hit gives) put a player into long standing hit stun for hits that catch a launched player. Everything else runs the generated body.
+
+`runtime/src/ppu_overrides/round_poses.c` shows the end of a round of a Versus match with motions that the game keeps
+for the screen after a battle. `0x0003d694` makes a fighter's body from a list of files; in a duel the package with these
+motions is added to the list, so that they are there from the start. While `match_flow.h` asks for it, a player who
+stands plays one of them instead of the battle stance: the winner a victory pose (600 to 602 in the fighter's list of
+motions, chosen with the fight's own random numbers), the loser the one for being out of breath (603). This is done from
+the wrapper of `0x00085c48`, once per frame. The next round brings the stance back.
+
+`runtime/src/ppu_overrides/field_hold.c` keeps the field from starting something of its own while a Versus page is open
+or a Versus battle is about to start or end. In the handler for what an enemy there reports about the party
+(`0x0031ef28`), the touch that would start a battle returns 0 as if nothing had touched; every other report runs the
+generated body. The function that makes Ludger's phone ring (`0x0038a918`) does nothing.
+
+`runtime/src/ppu_overrides/duel_answers.c` answers for the save in a Versus duel, so that a duel is the same whatever
+save is loaded. It wraps the functions that return the difficulty (`0x001d789c`), a setting of the battle
+(`0x001d79f8`), the bonuses bought for a new game (`0x00214a80`) and the flags of the story (`0x003b0fac`). Only calls
+from the battle and from the code around the characters' records get these answers; every other call runs the generated
+body.
+
+The wrappers for online fights ([Netplay](netplay.md) explains what each one makes equal on both PCs) do nothing outside
+such a fight, except where noted:
+
+| Entry | File | What the wrapper does in an online fight |
+| --- | --- | --- |
+| `0x007e60c0` | `load_gate.c` | Each step of the game's file loader is repeated until the files asked for so far have arrived. |
+| `0x0004fe68` | `body_size.c` | A fighter's body is measured at the origin of the arena. |
+| `0x000759a0`, `0x000f5dac`, `0x0005b834` | `run_path.c` | Hidden enemies are left out of the way a fighter runs and of the AI's map of the arena (in every Versus battle). |
+| `0x0096748c`, `0x0096b144` | `voice_clock.c` | A sound is over after the battle frames it lasts, not when the audio device is done with it. |
+| `0x009811c4`, `0x009813dc`, `0x00981178`, `0x00980f80`, `0x00980b40`, `0x0097e758` | `voice_clock.c` | The same for streams of speech and music. |
+| `0x00800f30`, `0x0080129c`, `0x009872a0` | `fight_random.c` | Every place in the program that asks for a random number gets its own sequence. |
+
 The two ATRAC overrides are in `runtime/src/ppu_overrides/atrac_stream.c` and close races on the stream object
 of the game's ATRAC player (`obj`). The loader pushes bytes into the ring buffer of `obj`; the decoder
 setup runs on the player's own thread and hands the ring to `cellAtrac` with `SetDataAndGetMemSize`.

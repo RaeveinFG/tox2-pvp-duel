@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <utility>
 
 namespace tox2 {
 namespace {
@@ -80,6 +81,17 @@ std::optional<PadButton> padButtonFromName(std::string_view name) {
 void setEnterButtonAssign(EnterButtonAssign assign) { g_enter_button_assign.store(assign); }
 
 EnterButtonAssign enterButtonAssign() { return g_enter_button_assign.load(); }
+
+void swapCrossAndCircle(PadPortState& state) {
+    constexpr std::uint16_t kCircle = 0x20u;
+    constexpr std::uint16_t kCross = 0x40u;
+    std::uint16_t& digital = state.button[kPadButtonDigital2];
+    const std::uint16_t held = digital;
+    digital &= static_cast<std::uint16_t>(~(kCircle | kCross));
+    if ((held & kCircle) != 0u) digital |= kCross;
+    if ((held & kCross) != 0u) digital |= kCircle;
+    std::swap(state.button[kPadButtonPressureFirst + 5], state.button[kPadButtonPressureFirst + 6]);
+}
 
 DialogButtons dialogButtons() {
     return enterButtonAssign() == EnterButtonAssign::Cross ? DialogButtons{PadButton::Cross, PadButton::Circle}

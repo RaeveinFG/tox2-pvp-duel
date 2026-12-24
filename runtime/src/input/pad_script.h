@@ -58,6 +58,7 @@ struct PadScriptEvent {
     PadStick stick = PadStick::Left;
     int x_milli = 0;
     int y_milli = 0;
+    std::uint32_t port = 0;  // 0 or 1: `<time> port 1 ...` drives the second pad
 };
 
 struct PadScript {
@@ -72,12 +73,17 @@ std::expected<PadScript, std::string> loadPadScript(const std::filesystem::path&
 
 // Applies the events in order to `state` (InputSource::Script), calling wait_until(at) before each
 // and logging each event at Info. Synchronous; the core of startPadScript, used by the tests.
+// Events with port 1 go to `second` (when given) instead of `state`.
 void playPadScript(const PadScript& script, KeyboardPadState& state,
-                   const std::function<void(std::int64_t)>& wait_until);
+                   const std::function<void(std::int64_t)>& wait_until, KeyboardPadState* second = nullptr);
+
+// True when some line of the script drives port 1.
+bool padScriptUsesPort1(const PadScript& script);
 
 // Runs playPadScript on a detached host thread. A seconds script waits on the steady clock from an
 // origin taken now; a flip script waits for waitRsxFlipCount(at). Nothing joins the thread: the
 // process ends with std::_Exit, and the thread owns what it uses.
-void startPadScript(PadScript script, std::shared_ptr<KeyboardPadState> state);
+void startPadScript(PadScript script, std::shared_ptr<KeyboardPadState> state,
+                    std::shared_ptr<KeyboardPadState> second = nullptr);
 
 }  // namespace tox2

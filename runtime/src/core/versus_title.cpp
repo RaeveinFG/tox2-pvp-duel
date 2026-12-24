@@ -10,10 +10,10 @@
 
 #include "core/versus_title.h"
 
-#include <chrono>
-
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <cstdint>
@@ -26,6 +26,7 @@
 #include "core/game_mode.h"
 #include "hle/hle.h"
 #include "core/log.h"
+#include "core/threads.h"
 
 namespace tox2 {
 namespace {
@@ -67,6 +68,18 @@ constexpr std::array<std::uint32_t, kRequestWords> kTrainRequest = {0x0008e7fe, 
 std::mutex g_battle_mutex;
 std::optional<BattleRequest> g_battle_queued;
 std::atomic<bool> g_battle_pending{false};
+
+// fn_007e65a4() frees every file nobody holds any more. The game calls it itself when it changes scenes.
+constexpr std::uint32_t kDropUnusedFilesOpd = 0x0109d888;
+std::atomic<bool> g_drop_files_pending{false};
+
+void dropUnusedFiles(Tox2PpuContext* ctx, std::uint8_t* base) {
+    if (!g_drop_files_pending.exchange(false)) return;
+    const Tox2PpuContext saved = *ctx;
+    callGuestFunction(ctx, base, kDropUnusedFilesOpd, {});
+    *ctx = saved;
+    logInfo("VERSUS: files the game no longer used thrown out");
+}
 
 // fn_000391e4(handle, const float* xyz) sets the position kept behind the actor's position handle (*(actor + 0x50));
 // the actor's +0xe8/+0xec/+0xf0 is a copy the game refreshes from it (BATTLE-SLICE.md section 2).
@@ -134,8 +147,18 @@ void runQueuedMove(Tox2PpuContext* ctx, std::uint8_t* base) {
             const auto own = static_cast<std::uint32_t>(callGuestFunction(ctx, base, kGetRotationOpd, {handle}));
             std::array<std::uint32_t, 4> rotation{};
             for (std::uint32_t i = 0; i < 4; ++i) rotation[i] = tox2Read32(base, own + (i * 4));
-            const auto like = static_cast<std::uint32_t>(callGuestFunction(ctx, base, kGetRotationOpd, {like_handle}));
-            for (std::uint32_t i = 0; i < 3; ++i) rotation[i] = tox2Read32(base, like + (i * 4));
+            // The facing is taken from the actor the first time it is asked for in a battle (its handle changes
+            // with the battle) and kept: the hidden arena enemy turns during the duel, and a Training reset later
+            // copied that turn, leaving the players facing away from each other (2026-12-20).
+            static std::uint32_t kept_handle = 0;
+            static std::array<std::uint32_t, 3> kept_rotation{};
+            if (like_handle != kept_handle) {
+                const auto like =
+                        static_cast<std::uint32_t>(callGuestFunction(ctx, base, kGetRotationOpd, {like_handle}));
+                for (std::uint32_t i = 0; i < 3; ++i) kept_rotation[i] = tox2Read32(base, like + (i * 4));
+                kept_handle = like_handle;
+            }
+            for (std::uint32_t i = 0; i < 3; ++i) rotation[i] = kept_rotation[i];
             if (move.turn_around) {
                 // The second value is the turn about the vertical axis (radians).
                 constexpr float kPi = 3.14159265f;
@@ -189,6 +212,7 @@ bool handleScriptNative(Tox2PpuContext* ctx, std::uint8_t* base, std::uint32_t i
     // The battle test runs here, where the field scripts call their natives every frame and where a scripted
     // battle calls #1141 itself; the native that brought us here then runs as usual.
     if (index != kStartBattle) {
+        dropUnusedFiles(ctx, base);
         runQueuedBattle(ctx, base);
         runQueuedMove(ctx, base);
     }
@@ -243,12 +267,23 @@ void requestBattle(const BattleRequest& request) {
     logInfo("VERSUS: battle queued, encounter {:#x}", request[0]);
 }
 
+void requestUnusedFilesDropped() { g_drop_files_pending = true; }
+
 void requestActorMove(std::uint32_t actor, const std::array<std::uint32_t, 3>& position, std::uint32_t face_like,
                       bool turn_around) {
     {
         const std::lock_guard lock(g_battle_mutex);
-        g_moves_queued.push_back(
-                ActorMove{.actor = actor, .position = position, .face_like = face_like, .turn_around = turn_around});
+        const ActorMove move{.actor = actor, .position = position, .face_like = face_like, .turn_around = turn_around};
+        // A move still waiting for the same actor is replaced, so a caller asking every frame (the Local VS flee)
+        // never builds up a queue.
+        const auto waiting =
+                std::find_if(g_moves_queued.begin(), g_moves_queued.end(),
+                             [actor](const ActorMove& queued) { return queued.actor == actor && !queued.shrink; });
+        if (waiting != g_moves_queued.end()) {
+            *waiting = move;
+        } else {
+            g_moves_queued.push_back(move);
+        }
     }
     g_move_pending = true;
 }
@@ -288,6 +323,7 @@ void runQueuedBattle(Tox2PpuContext* ctx, std::uint8_t* base) {
     const std::uint32_t opd = tox2Read32(base, kNativeTable + (kStartBattle * 4));
     logInfo("VERSUS: battle {:08x} type {} slot ({:#x}, {}) through #{} opd {:#x}", words[0], words[2], words[3],
             words[6], kStartBattle, opd);
+    requestPvpNewBattle();
     callGuestFunction(ctx, base, opd, {vm});
     // Everything comes back, the dispatcher's pending jump (jump_target / jump_site) included: the native that
     // brought us here runs next from that state.

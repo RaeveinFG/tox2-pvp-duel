@@ -1456,6 +1456,23 @@ void testMacKeyCodes() {
     CHECK(!tox2::macModifierDownMask(0x3F).has_value());
 }
 
+void testSwapCrossAndCircle() {
+    using tox2::PadButton;
+    const auto pad = [](tox2::PadButtons buttons) { return tox2::padStateFromInput(buttons, tox2::PadAnalog{}, 0); };
+    const auto cross = tox2::padButtonBit(PadButton::Cross);
+    const auto circle = tox2::padButtonBit(PadButton::Circle);
+    const auto up = tox2::padButtonBit(PadButton::Up);
+    const auto swapped = [&](tox2::PadButtons buttons) {
+        tox2::PadPortState state = pad(buttons);
+        tox2::swapCrossAndCircle(state);
+        return state.button;
+    };
+    CHECK(swapped(cross | up) == pad(circle | up).button);
+    CHECK(swapped(circle) == pad(cross).button);
+    CHECK(swapped(cross | circle) == pad(cross | circle).button);
+    CHECK(swapped(up) == pad(up).button);
+}
+
 int main() {
     testFormatValue();
     testFormatReading();
@@ -1495,6 +1512,7 @@ int main() {
     testHubThreadStartLinesWithProbe();
     testHubThreadProbeOnly();
     testMacKeyCodes();
+    testSwapCrossAndCircle();
 
     std::printf("input core tests: %d passed, %d failed\n", g_passed, g_failed);
     std::fflush(stdout);

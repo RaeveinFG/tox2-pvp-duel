@@ -68,6 +68,23 @@ void resetRsxState() {
 
 std::condition_variable_any& rsxGetAdvanced() { return g_get_advanced; }
 
+std::condition_variable_any& rsxVblanked() {
+    static std::condition_variable_any vblanked;
+    return vblanked;
+}
+
+namespace {
+std::atomic<std::int64_t> g_vblank_delay_us{0};
+}  // namespace
+
+void delayRsxVblank(std::chrono::microseconds by) {
+    g_vblank_delay_us.fetch_add(by.count(), std::memory_order_relaxed);
+}
+
+std::chrono::microseconds takeRsxVblankDelay() {
+    return std::chrono::microseconds(g_vblank_delay_us.exchange(0, std::memory_order_relaxed));
+}
+
 bool rsxIoToEa(std::uint32_t io, std::uint32_t& ea) {
     if (io >= kRsxIoSpaceSize) return false;
     // The RSX thread copies draw data without the kernel lock, so this table is read and written atomically.

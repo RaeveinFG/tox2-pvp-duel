@@ -1,9 +1,13 @@
 #include "spu/spu_thread.h"
 
 #include <algorithm>
+#include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <format>
+#include <mutex>
 #include <new>
+#include <thread>
 
 #include "core/fatal.h"
 #include "core/guest_memory.h"
@@ -19,6 +23,28 @@ namespace tox2 {
 namespace {
 
 thread_local SpuThread* t_current = nullptr;
+
+struct SpuSerialGate {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::thread::id owner;
+    bool held = false;
+};
+
+SpuSerialGate& spuSerialGate() {
+    static SpuSerialGate gate;
+    return gate;
+}
+
+bool spuSerialOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("TOX2_SPU_SERIAL");
+        const bool enabled = v != nullptr && v[0] != '\0' && v[0] != '0';
+        if (enabled) logInfo("SPU SERIAL: enabled (one SPU thread runs at a time)");
+        return enabled;
+    }();
+    return on;
+}
 
 constexpr std::uint32_t kLsMask = kTox2SpuLsSize - 1u;
 
@@ -92,6 +118,7 @@ void SpuThread::requestHalt() {
 
 void SpuThread::threadMain(std::uint32_t entry_ls) {
     registerHostThreadCpu(std::format("spu.{:08x}", id_));
+    spuSerialAcquire();
     // First, so the whole run is raised. Every wait this thread makes blocks (channels, reservation table, guest
     // lock); the reservation stripe lock is a bounded spin that ends in a sleep.
     host_priority_.store(raise_host_priority_ ? applyHostThreadPriority(HostThreadRole::HighPrioritySpu)
@@ -111,6 +138,7 @@ void SpuThread::threadMain(std::uint32_t entry_ls) {
     }
     setFatalDump(nullptr, nullptr);
     setLogSpuThread(std::nullopt);
+    spuSerialRelease();
 }
 
 void SpuThread::countStop(std::uint32_t code) {
@@ -183,6 +211,31 @@ std::array<std::uint64_t, kSpuTagBlockWords> SpuThread::taggedBlocks() const {
 }
 
 SpuThread* currentSpuThread() { return t_current; }
+
+bool spuSerialEnabled() { return spuSerialOn(); }
+
+void spuSerialAcquire() {
+    if (!spuSerialOn()) return;
+    SpuSerialGate& gate = spuSerialGate();
+    const std::thread::id me = std::this_thread::get_id();
+    std::unique_lock lock(gate.mutex);
+    gate.cv.wait(lock, [&] { return !gate.held || gate.owner == me; });
+    gate.held = true;
+    gate.owner = me;
+}
+
+void spuSerialRelease() {
+    if (!spuSerialOn()) return;
+    SpuSerialGate& gate = spuSerialGate();
+    const std::thread::id me = std::this_thread::get_id();
+    {
+        std::lock_guard lock(gate.mutex);
+        if (!gate.held || gate.owner != me) return;
+        gate.held = false;
+        gate.owner = std::thread::id{};
+    }
+    gate.cv.notify_all();
+}
 
 SpuLeave runSpu(SpuThread& thread, std::uint32_t entry_ls) {
     // The generated float code relies on the SPU environment; restoring the caller's MXCSR on every exit

@@ -1,6 +1,10 @@
 include_guard(GLOBAL)
 
 option(TOX2_PPU_WERROR "Treat warnings in generated PPU code as errors" ON)
+option(TOX2_HARNESS_TRACES "Compile the netplay harness's traces into every guest read, write and call" OFF)
+if(TOX2_HARNESS_TRACES)
+  add_compile_definitions(TOX2_HARNESS_TRACES=1)
+endif()
 
 # Options for every target that compiles generated PPU code or code that mirrors it. Target
 # COMPILE_OPTIONS follow CMAKE_C_FLAGS_<CONFIG>, so the level (-O1 unless a second argument names
@@ -31,7 +35,18 @@ endfunction()
 set(TOX2_PPU_OVERRIDE_SOURCES
   runtime/src/ppu_overrides/atrac_stream.c
   runtime/src/ppu_overrides/dlc_check.c
-  runtime/src/ppu_overrides/field_hud.c)
+  runtime/src/ppu_overrides/duel_answers.c
+  runtime/src/ppu_overrides/field_hold.c
+  runtime/src/ppu_overrides/field_hud.c
+  runtime/src/ppu_overrides/body_push.c
+  runtime/src/ppu_overrides/body_size.c
+  runtime/src/ppu_overrides/fight_random.c
+  runtime/src/ppu_overrides/run_path.c
+  runtime/src/ppu_overrides/load_gate.c
+  runtime/src/ppu_overrides/pvp_enemy_ai.c
+  runtime/src/ppu_overrides/round_poses.c
+  runtime/src/ppu_overrides/versus_combo.c
+  runtime/src/ppu_overrides/voice_clock.c)
 
 function(tox2_ppu_add_overrides)
   add_library(tox2_ppu_overrides OBJECT ${TOX2_PPU_OVERRIDE_SOURCES})

@@ -80,6 +80,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      # For the release text. It comes first: a checkout empties the folder.
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: launcher
@@ -91,6 +93,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" --title "$TAG" --verify-tag \
-            --notes "PvP launcher build of commit ${GITHUB_SHA}. It builds Tales of Xillia 2 with the PvP duel mode from your own copy of the game. Verify the files with SHA256SUMS.txt." \
+          gh release create "$TAG" --title "Xillia 2 Versus v${TAG#launcher-v}" --verify-tag \
+            --notes-file ../.github/release-notes.md \
             tox2-pvp-launcher.exe THIRD_PARTY_NOTICES.txt SHA256SUMS.txt

@@ -22,6 +22,7 @@
 #include "core/fatal.h"
 #include "core/guest_memory.h"
 #include "core/log.h"
+#include "core/state_hash.h"
 #include "core/threads.h"
 #include "tox2/ppu_context.h"
 #include "lv2/cell_error.h"
@@ -151,13 +152,17 @@ void sysTtyWrite(Tox2PpuContext* ctx, std::uint8_t* base) {
 
 // 141 sys_timer_usleep(u64 microseconds)
 void sysTimerUsleep(Tox2PpuContext* ctx, std::uint8_t* base) {
-    sleepFor(ctx, base, ctx->gpr[3]);
+    const std::uint64_t microseconds = ctx->gpr[3];
+    tox2::stateHashTimeHook(ctx, 3, microseconds);
+    sleepFor(ctx, base, microseconds);
     setResult(ctx, kCellOk);
 }
 
 // 142 sys_timer_sleep(u32 seconds)
 void sysTimerSleep(Tox2PpuContext* ctx, std::uint8_t* base) {
-    sleepFor(ctx, base, static_cast<std::uint32_t>(ctx->gpr[3]) * 1000000ull);
+    const std::uint64_t microseconds = static_cast<std::uint32_t>(ctx->gpr[3]) * 1000000ull;
+    tox2::stateHashTimeHook(ctx, 3, microseconds);
+    sleepFor(ctx, base, microseconds);
     setResult(ctx, kCellOk);
 }
 

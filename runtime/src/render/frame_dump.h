@@ -90,7 +90,8 @@ public:
     void recycleBuffer(std::vector<std::uint8_t>&& buffer);
     // Lets the producer skip the readback when submit() would drop the frame anyway.
     bool hasRoom() const;
-    void countSkipped() { skipped_.fetch_add(1, std::memory_order_relaxed); }
+    // Blocks until the queue has room or the dumper stops. Used so that no requested frame is dropped.
+    void waitForRoom();
     // Takes the frame; false (counted as skipped, `frame` untouched) when the queue is full.
     bool submit(DumpFrame&& frame);
 

@@ -194,8 +194,10 @@ bool SpuChannels::readEventStat(std::uint32_t site, std::uint32_t* value) {
             // Only a write to the reserved line matters here; the mailbox push and the halt wake the table.
             const Clock::time_point wait_start = Clock::now();
             bool slept = false;
+            spuSerialRelease();
             const StoreWait reason = reservations().waitStoreEpoch(seen, &thread_.context().halt, timeout,
                                                                    mfc_.reservationLine(), &slept);
+            spuSerialAcquire();
             spuCountReservationWait(reason, slept);
             if (reason == StoreWait::Timeout) {
                 after_timeout = true;
@@ -210,10 +212,21 @@ bool SpuChannels::readEventStat(std::uint32_t site, std::uint32_t* value) {
         const auto ready = [&] {
             return thread_.haltRequested() || ((mask & spu_event::kInMboxAvailable) != 0 && inMboxCount() != 0);
         };
+        // Code review: the unlock/relock dance is only for TOX2_SPU_SERIAL; off leaves the original wait.
+        if (spuSerialEnabled()) {
+            lock.unlock();
+            spuSerialRelease();
+            lock.lock();
+        }
         if (dec_wait) {
             cv_.wait_until(lock, dec_when, ready);
         } else {
             cv_.wait(lock, ready);
+        }
+        if (spuSerialEnabled()) {
+            lock.unlock();
+            spuSerialAcquire();
+            lock.lock();
         }
     }
 }
@@ -226,7 +239,17 @@ bool SpuChannels::readInMbox(std::uint32_t* value) {
     std::unique_lock lock(mutex_);
     if (in_count_.load(std::memory_order_relaxed) == 0) {
         BlockedScope blocked(thread_, "rdch 29 SPU_RdInMbox", true);
+        if (spuSerialEnabled()) {
+            lock.unlock();
+            spuSerialRelease();
+            lock.lock();
+        }
         cv_.wait(lock, [&] { return in_count_.load(std::memory_order_relaxed) != 0 || thread_.haltRequested(); });
+        if (spuSerialEnabled()) {
+            lock.unlock();
+            spuSerialAcquire();
+            lock.lock();
+        }
     }
     const std::uint32_t n = in_count_.load(std::memory_order_relaxed);
     if (n == 0) return false;
@@ -282,7 +305,17 @@ bool SpuChannels::writeOutMbox(std::uint32_t value) {
     std::unique_lock lock(mutex_);
     if (out_full_) {
         BlockedScope blocked(thread_, "wrch 28 SPU_WrOutMbox", true);
+        if (spuSerialEnabled()) {
+            lock.unlock();
+            spuSerialRelease();
+            lock.lock();
+        }
         cv_.wait(lock, [&] { return !out_full_ || thread_.haltRequested(); });
+        if (spuSerialEnabled()) {
+            lock.unlock();
+            spuSerialAcquire();
+            lock.lock();
+        }
         if (out_full_) return false;
     }
     out_value_ = value;
@@ -319,15 +352,21 @@ void SpuChannels::wake() {
 
 bool SpuChannels::pause(std::chrono::microseconds timeout) {
     BlockedScope blocked(thread_, "owner wait", false);
+    spuSerialRelease();
     std::unique_lock lock(mutex_);
     cv_.wait_for(lock, timeout, [&] { return thread_.haltRequested(); });
+    lock.unlock();
+    spuSerialAcquire();
     return !thread_.haltRequested();
 }
 
 bool SpuChannels::waitForOwner(const char* what, const std::atomic<bool>& flag) {
     BlockedScope blocked(thread_, what, true);
+    spuSerialRelease();
     std::unique_lock lock(mutex_);
     cv_.wait(lock, [&] { return flag.load() || thread_.haltRequested(); });
+    lock.unlock();
+    spuSerialAcquire();
     return flag.load();
 }
 

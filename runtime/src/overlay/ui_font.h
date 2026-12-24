@@ -1,5 +1,5 @@
-// Font choice and glyph sets of the save data dialog. ImGui 1.91 bakes a fixed glyph set into the atlas, so the
-// dialog collects the code points it needs up front.
+// Font choice and glyph sets for texts of the game: the save data dialog, and the names on the Versus pages. ImGui 1.91
+// bakes a fixed glyph set into the atlas, so the code points a text needs are collected up front.
 
 #pragma once
 
@@ -8,6 +8,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "hle/save_dialog.h"
@@ -30,6 +31,12 @@ std::vector<std::filesystem::path> uiFontCandidates(const std::filesystem::path&
 // The first readable candidate that stb_truetype parses and that has a glyph for U+30BB; logs which one.
 // nullopt (with a warning) when none: the dialog then uses ImGui's default font and Japanese shows as '?'.
 std::optional<UiFontFile> loadUiFont(std::span<const std::filesystem::path> candidates);
+
+// Adds the code points of a UTF-8 text, without control characters.
+void addCodePoints(std::set<ImWchar>& out, std::string_view text);
+
+// Whether the text needs letters beyond Latin-1, the part of a font ImGui bakes when it is not told more.
+bool beyondLatin1(std::string_view text);
 
 // Code points the atlas must hold for a dialog: printable ASCII, every constant of save_dialog_text.h and every
 // string of `content` (UTF-8). The digits and punctuation of the formatters are printable ASCII.

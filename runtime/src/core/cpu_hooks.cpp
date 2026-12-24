@@ -12,6 +12,7 @@
 #include "core/fatal.h"
 #include "core/log.h"
 #include "core/reservation.h"
+#include "core/state_hash.h"
 #include "tox2/ppu_context.h"
 
 #if defined(_WIN32)
@@ -115,7 +116,9 @@ void notifyWrite(std::uint8_t* base, std::uint32_t ea, const std::uint8_t* big_e
 
 namespace tox2 {
 
-std::uint64_t systemTimeUs() { return scaleCounter(elapsedCounter(), 1000000u); }
+std::uint64_t systemTimeUs() {
+    return stateHashSystemTimeHook(scaleCounter(elapsedCounter(), 1000000u));
+}
 
 PpuReservationStats ppuReservationStats() {
     PpuReservationStats total;
@@ -225,8 +228,8 @@ void tox2Dcbz(Tox2PpuContext* ctx, uint8_t* base, uint32_t ea) {
 }
 
 uint64_t tox2Mftb(Tox2PpuContext* ctx) {
-    (void)ctx;
-    return scaleCounter(elapsedCounter(), tox2::kTimebaseFrequency);
+    const uint64_t real = scaleCounter(elapsedCounter(), tox2::kTimebaseFrequency);
+    return tox2::stateHashMftbHook(ctx, real);
 }
 
 uint64_t tox2Mffs(Tox2PpuContext* ctx) { return ctx->fpscr; }

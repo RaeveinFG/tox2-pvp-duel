@@ -19,6 +19,7 @@
 #include "core/guest_memory.h"
 #include "core/log.h"
 #include "core/param_sfo.h"
+#include "core/state_hash.h"
 #include "core/threads.h"
 #include "tox2/ppu_context.h"
 #include "hle/hle.h"
@@ -64,7 +65,9 @@ void sysInitializeTls(Tox2PpuContext* ctx, std::uint8_t* base) {
 
 void sysTimeGetSystemTime(Tox2PpuContext* ctx, std::uint8_t* base) {
     (void)base;
-    ctx->gpr[3] = systemTimeUs();
+    const std::uint64_t now = tox2::stateHashGuestSystemTimeHook(ctx, systemTimeUs());
+    tox2::stateHashTimeHook(ctx, 1, now);
+    ctx->gpr[3] = now;
 }
 
 void hleProcessExit(Tox2PpuContext* ctx, std::uint8_t* base) {

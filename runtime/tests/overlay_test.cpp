@@ -28,6 +28,9 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+// Words of 16-bit Windows that windows.h still defines; net/player_list.h has a member of that name.
+#undef near
+#undef far
 #else
 #include <mach-o/dyld.h>
 

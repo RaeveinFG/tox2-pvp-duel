@@ -10,6 +10,7 @@
 // flip_status goes through relaxed std::atomic_ref; all other fields are plain kernel-lock state.
 
 #include <array>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 
@@ -123,6 +124,14 @@ void resetRsxState();
 
 // Notified by the consumer whenever the control register's get moves.
 std::condition_variable_any& rsxGetAdvanced();
+
+// Notified after every vertical blank has been counted in RsxState::vblank_count.
+std::condition_variable_any& rsxVblanked();
+
+// Makes the time until the next vertical blank longer, and with it moves all later ones. Any thread.
+void delayRsxVblank(std::chrono::microseconds by);
+// What delayRsxVblank() asked for since the last call; the RSX thread takes it.
+std::chrono::microseconds takeRsxVblankDelay();
 
 // IO offset -> effective address; false when the IO page is unmapped.
 bool rsxIoToEa(std::uint32_t io, std::uint32_t& ea);

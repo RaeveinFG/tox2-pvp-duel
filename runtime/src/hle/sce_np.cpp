@@ -73,6 +73,8 @@ void npDrmIsAvailable(Tox2PpuContext* ctx, std::uint8_t* base) {
     FsStat stat;
     const std::uint32_t error = fsStatPath(path, stat);
     logInfo("tox2: np: sceNpDrmIsAvailable \"{}\" -> {:#x}", path, error);
+    // The first DLC check follows the last boot logo.
+    openPadBootGate();
     ctx->gpr[3] = error;
 }
 

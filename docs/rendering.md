@@ -355,6 +355,24 @@ It takes no window input; the pad drives the dialog.
   overlay off for the rest of the run and tells the board that nothing can draw, so a dialog that is open or opens
   later is answered as cancelled instead of waiting. Destroying the overlay does the same.
 
+**Versus pages in the game's look** (`runtime/src/overlay/game_look.*`, `runtime/src/core/menu_art.*`). The Versus menu
+and the fighter select are drawn like the game's own main menu.
+
+- *Pieces.* `appendMenuArt()` reads the background, gears, cursor, windows, icons, button symbols, weapon pictures and
+  the letters of the font `GUI_FNT_000` from the player's own install while the runtime starts, and packs them under the
+  portraits in the same texture. They stay in memory: nothing of them is in the repository, in a release or on disk. When one of them
+  cannot be read, the pages keep the panels of `local_vs_screen.cpp`, and the log says which one it was.
+- *Light.* The game adds its DXT1 pieces to the page. ImGui only has normal opacity, so their brightest colour becomes
+  the opacity (`lightToOpacity`), which looks the same on these dark pages.
+- *Layout.* Points of a 1280x720 page, scaled to the window and centred; the background and the big gears reach the
+  window's edges at every aspect ratio. The gears turn and the cursor nods at the speeds measured on the game's page.
+- *Weapons.* Each fighter is shown with the weapon they will be seen with: the picked skin, else the weapon of the gear
+  set (`LocalVsModel::seenWeapon()`). The pictures are those of the game's item menu, 128 x 128 points each; the item
+  list names the file for every weapon. A weapon without a picture leaves its place empty.
+- *Letters.* Latin letters and those of the game's own names. A letter that the font does not have comes from the overlay's fonts.
+- *Looking at a page without the game.* `tox2_menu_preview <usrdir> <page> <picture.png>` paints a page in software. Its
+  pictures show the game's art, so they are for the own PC only.
+
 **Idle present.** The game normally keeps flipping while a dialog is open, but a stall (a load, a hang) would freeze
 the dialog on its last frame. When the RSX consumer loop finds a pass without FIFO work it calls
 `RsxExecutor::idle()`, which `tox2_game` forwards to `RsxRenderer::presentIdle()`; the call is not made while a flip is

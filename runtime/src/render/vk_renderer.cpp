@@ -3680,18 +3680,18 @@ void RsxRenderer::execute(std::span<RsxCommand> commands) {
 
 // The flip number counts from 1; stats_.flips already includes the flip being recorded.
 bool RsxRenderer::dumpDue() const {
-    return !options_.dump_dir.empty() && stats_.flips % std::max<std::uint32_t>(options_.dump_every, 1) == 0;
+    if (options_.dump_dir.empty() || stats_.flips % std::max<std::uint32_t>(options_.dump_every, 1) != 0) return false;
+    if (options_.dump_flip_ranges.empty()) return true;
+    return std::ranges::any_of(options_.dump_flip_ranges, [this](const auto& range) {
+        return stats_.flips >= range.first && stats_.flips <= range.second;
+    });
 }
 
 // Only the readback happens on the calling (RSX) thread; the dump worker converts, encodes and writes. A
-// full queue drops the frame instead of making the flip wait. True when the frame was queued.
+// full queue makes the flip wait for room, so no requested frame is lost. True when the frame was queued.
 bool RsxRenderer::dumpDisplay(const std::filesystem::path& path) {
-    if (!dumper_->hasRoom()) {
-        dumper_->countSkipped();
-        logOnce(LogLevel::Warn, "render-dump-skipped", "tox2: render: dump skipped (queue full) at flip {}",
-                stats_.flips);
-        return false;
-    }
+    // Every requested frame is kept: when the queue is full, the flip waits for the disk.
+    dumper_->waitForRoom();
     DumpFrame frame;
     frame.bgra = dumper_->takeBuffer();
     if (!readDisplay(frame.bgra, frame.width, frame.height)) {

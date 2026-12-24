@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Tests of relay.js</title>
+<!-- Runs relay.js in a browser, with stand-ins for what Cloudflare provides. Serve this folder to this PC only, for
+     example with "python -m http.server --bind 127.0.0.1 8765", and open http://127.0.0.1:8765/test.html. -->
+<script type="importmap">
+    { "imports": { "cloudflare:workers": "data:text/javascript,export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }" } }
+</script>
+<pre id="out">running</pre>
+<script type="module" src="test.js"></script>

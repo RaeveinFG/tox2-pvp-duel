@@ -354,6 +354,11 @@ bool FrameDumper::hasRoom() const {
     return queue_.size() < capacity_;
 }
 
+void FrameDumper::waitForRoom() {
+    std::unique_lock lock(mutex_);
+    idle_cv_.wait(lock, [this] { return stop_ || queue_.size() < capacity_; });
+}
+
 bool FrameDumper::submit(DumpFrame&& frame) {
     {
         std::lock_guard lock(mutex_);

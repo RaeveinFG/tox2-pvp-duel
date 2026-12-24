@@ -7,7 +7,8 @@
 > is included or downloaded, you bring your own discs and everything is built on your computer. It works like the normal launcher
 > below, but places the game in `<game-dir>/tox2-pvp/` and keeps its saves in
 > `%LOCALAPPDATA%\tox2-pvp\hdd`, a copy of your normal saves made on the first run, so a normal install
-> and its saves stay untouched. At every start the game asks whether to play **Tales of Xillia 2**
+> and its saves stay untouched. Versus needs one save of the story to start from; without one, see
+> [Versus without a save](#versus-without-a-save). At every start the game asks whether to play **Tales of Xillia 2**
 > (Vanilla: the story game, with a small F2 trainer) or **Tales of Xillia 2 Versus** (the duel mode). The
 > PvP launcher also reads a decrypted `.iso` in place and can build English text from your own North
 > American copy, with the DLC in English from your own decrypted DLC (see
@@ -23,6 +24,22 @@ Only the Japanese release, BLJS10188, is supported. The North American release, 
 This repository contains no game data, executables, keys or decrypted binaries (see
 [Licence and legal notice](#licence-and-legal-notice)). You supply your own `EBOOT.BIN` and the
 firmware's `PS3UPDAT.PUP` (see [Game and firmware files](#game-and-firmware-files)).
+
+## Versus without a save
+
+Versus starts its fights from a save of the story, so somebody new to the game has to make one first. Any save
+will do, and one is enough: every fighter is the same for everybody, no matter how far the story in the save is.
+The first place to save is about six minutes in:
+
+1. Pick **New Game** on the title. On the settings page press **Start** and say yes.
+2. Run up to Julius, hit him a few times and let him beat you. The story needs you to lose this one.
+3. Skip the scenes: **Start**, the second entry, yes. At a choice press **L1** or **R1**; it does not matter which.
+4. Say no to the tutorial (the lower entry) and beat the two birds.
+5. Close the page with the controls and walk to the glowing save point right next to you. Close its explanation and
+   save there with Cross.
+6. Return to the title: **Start**, the last entry, yes. Then open **Versus**.
+
+In every yes/no question of the game the upper entry is yes. The menus confirm with Cross and go back with Circle.
 
 ## Status
 

@@ -29,7 +29,9 @@ GENERATED = "generated/ppu"
 PAD_FUNCTIONS = {0x4E8E50, 0x4E8E90, 0x1EFAA4, 0x1EFA30, 0x1F0974, 0x1F0880, 0x1EF878, 0x1EF7B4, 0x1EF8E8,
                  0x1EF948, 0x1F0AB8, 0x1F0AC4}
 READ = re.compile(r"tox2Read32\(base, \(uint32_t\)\(ctx->gpr\[(\d+)\] \+ 0x0000000000000034ull\)\)")
-FUNC = re.compile(r"TOX2_PPU_FUNC\(fn_([0-9a-f]+)\) \{")
+# A function with an entry in config/ppu_overrides.json is emitted as fn_ADDRESS_generated.
+FUNC = re.compile(r"TOX2_PPU_FUNC\(fn_([0-9a-f]+)(?:_generated)?\) \{")
+DEFINITION = re.compile(r"^TOX2_PPU_FUNC\(\w+\) \{", re.MULTILINE)
 CALL = re.compile(r"TOX2_CALL\(fn_([0-9a-f]+)")
 SAME_TEAM_FUNCTION = 0x00065FFC
 SAME_TEAM_SITES = (271, 272)
@@ -142,6 +144,10 @@ def main():
     for path in sorted(glob.glob(GENERATED + "/ppu_chunk_*.c")):
         text = read(path)
         starts = list(FUNC.finditer(text))
+        # A function that is not found keeps its reads, and the numbers of all later sites shift. The numbers in
+        # pvp-pad-sites.txt would then name other sites.
+        if len(starts) != len(DEFINITION.findall(text)):
+            sys.exit(f"{path}: a function has an unexpected name (different generated code); nothing written")
         if not starts:
             continue
         bounds = [(m.start(), starts[i + 1].start() if i + 1 < len(starts) else len(text), int(m.group(1), 16))

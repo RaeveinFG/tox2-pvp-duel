@@ -9,8 +9,10 @@
 
 #include <atomic>
 #include <exception>
+#include <filesystem>
 #include <memory>
 #include <mutex>
+#include <system_error>
 #include <unordered_set>
 
 namespace tox2 {
@@ -134,6 +136,17 @@ void LinePrefixFormatter::format(const spdlog::details::log_msg& msg, const std:
     dest.append(levelTag(msg.level));
 }
 
+// After a problem the game is usually started again before anyone looks at the log, so the log of the run before stays
+// as NAME.previous.EXTENSION. When it cannot be renamed, it is overwritten.
+void keepPreviousLog(const std::filesystem::path& path) {
+    std::error_code error;
+    if (std::filesystem::file_size(path, error) == 0 || error) return;
+    std::filesystem::path previous = path.parent_path() / path.stem();
+    previous += ".previous";
+    previous += path.extension();
+    std::filesystem::rename(path, previous, error);
+}
+
 }  // namespace
 
 void setGuestThreadIdProvider(GuestThreadIdFn fn) {
@@ -156,6 +169,7 @@ bool setLogFile(const std::string& path) {
     bool ok = true;
     if (!path.empty()) {
         try {
+            keepPreviousLog(path);
             s.file_sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path, /*truncate=*/true);
             s.file_sink->set_formatter(makeFormatter("\n", true));
         } catch (const std::exception&) {

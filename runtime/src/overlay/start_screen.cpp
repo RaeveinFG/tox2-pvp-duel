@@ -40,12 +40,8 @@ constexpr std::array<Card, 2> kCards = {{
 }};
 
 constexpr ImU32 kGold = rgba(0xf0, 0xb4, 0x29);
-constexpr ImU32 kWarning = rgba(0xff, 0xb3, 0x47);
 
 constexpr const char* kFanNotice = "Unofficial fan project. Not made or endorsed by Bandai Namco.";
-// Pad input during the boot logos can freeze the game (see openPadBootGate in hle/hle.h).
-constexpr const char* kLogoWarning =
-        "Don't skip the opening logos: pressing buttons while they play can freeze the game.";
 constexpr ImU32 kBannerGold = rgba(0xff, 0xd9, 0x4d);
 
 // The default font has no bold face; the text drawn twice, one pixel apart, stands in for it.
@@ -103,8 +99,7 @@ std::optional<GameMode> drawStartScreen(int& highlighted, bool confirm) {
     }
     const float header = banner_size + 2.0f * unit + font + small_size + 8.0f * unit;
     const float notice_inner = width - 2.0f * pad - 2.0f * 10.0f * unit;
-    const float notice_height = 7.0f * unit + textSize(small_size, kFanNotice, notice_inner).y + 3.0f * unit +
-                                textSize(small_size, kLogoWarning, notice_inner).y + 7.0f * unit;
+    const float notice_height = 7.0f * unit + textSize(small_size, kFanNotice, notice_inner).y + 7.0f * unit;
     const float height = pad + header + 12.0f * unit + notice_height + 12.0f * unit + card_heights[0] + 10.0f * unit +
                          card_heights[1] + 10.0f * unit + small_size + 4.0f * unit + small_size + pad;
     const ImVec2 from(viewport->Pos.x + (viewport->Size.x - width) * 0.5f,
@@ -140,14 +135,8 @@ std::optional<GameMode> drawStartScreen(int& highlighted, bool confirm) {
         draw->AddRectFilled(box_from, box_to, rgba(0xff, 0xb3, 0x47, 0.08f), 6.0f * unit);
         draw->AddRect(box_from, box_to, rgba(0xff, 0xb3, 0x47, 0.6f), 6.0f * unit, 0, 1.0f * unit);
         const float text_left = left + 10.0f * unit;
-        float notice_y = y + 7.0f * unit;
-        draw->AddText(ImGui::GetFont(), small_size, ImVec2(text_left, notice_y), rgba(0xd8, 0xd2, 0xea), kFanNotice,
-                      nullptr, notice_inner);
-        notice_y += textSize(small_size, kFanNotice, notice_inner).y + 3.0f * unit;
-        draw->AddText(ImGui::GetFont(), small_size, ImVec2(text_left, notice_y), kWarning, kLogoWarning, nullptr,
-                      notice_inner);
-        draw->AddText(ImGui::GetFont(), small_size, ImVec2(text_left + 1.0f, notice_y), kWarning, kLogoWarning, nullptr,
-                      notice_inner);
+        draw->AddText(ImGui::GetFont(), small_size, ImVec2(text_left, y + 7.0f * unit), rgba(0xd8, 0xd2, 0xea),
+                      kFanNotice, nullptr, notice_inner);
         y = box_to.y + 12.0f * unit;
     }
 

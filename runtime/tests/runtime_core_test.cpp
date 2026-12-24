@@ -18,6 +18,7 @@
 #include <fstream>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -26,15 +27,18 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
 #include "core/boot.h"
 #include "core/census.h"
+#include "core/directory_swap.h"
 #include "core/dispatch.h"
 #include "core/elf_loader.h"
 #include "core/event_history.h"
 #include "core/fatal.h"
+#include "core/game_mode.h"
 #include "core/guest_memory.h"
 #include "core/host_functions.h"
 #include "core/host_memory.h"
@@ -298,6 +302,30 @@ void testLogVisibleLevel() {
         CHECK(lines[2] == "[host] debug: once");
     }
     CHECK(!tox2::logEnabled(tox2::LogLevel::Debug));
+}
+
+void testPreviousLog() {
+    namespace stdfs = std::filesystem;
+    const stdfs::path root = stdfs::temp_directory_path() / ("tox2_log_test_" + std::to_string(processId()));
+    stdfs::create_directories(root);
+    const auto text = [&root](const char* name) {
+        std::ifstream file(root / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const std::string path = (root / "run.log").string();
+    for (const char* line : {"first run", "second run", "third run"}) {
+        CHECK(tox2::setLogFile(path));
+        tox2::logInfo("{}", line);
+        CHECK(tox2::setLogFile(""));
+    }
+    CHECK(text("run.log").find("third run") != std::string::npos);
+    CHECK(text("run.log").find("second run") == std::string::npos);
+    CHECK(text("run.previous.log").find("second run") != std::string::npos);
+    CHECK(text("run.previous.log").find("first run") == std::string::npos);
+    CHECK(!tox2::setLogFile(root.string()));  // a folder
+    CHECK(tox2::setLogFile(""));
+    std::error_code error;
+    stdfs::remove_all(root, error);
 }
 
 void testLogOnce() {
@@ -4963,11 +4991,66 @@ struct ScriptedPad final : public tox2::PadProvider {
     }
 };
 
+// Two controllers, as with --multi-pad.
+struct TwoPads final : public tox2::PadProvider {
+    std::array<tox2::PadPortState, 2> states{tox2::neutralPadState(), tox2::neutralPadState()};
+    std::array<int, 2> large_motor{-1, -1};
+
+    tox2::PadPortState poll(std::uint32_t port) override {
+        return port < states.size() ? states[port] : tox2::PadPortState{};
+    }
+    void setVibration(std::uint32_t port, std::uint8_t, std::uint8_t large) override { large_motor[port] = large; }
+};
+
+void testPlayersPad() {
+    tox2::setLogSink([](std::string_view) {});
+    tox2::resetCellPad();
+    auto owned = std::make_unique<TwoPads>();
+    TwoPads* pads = owned.get();
+    tox2::setPadProvider(std::move(owned));
+    constexpr std::uint16_t kCross = 0x40;
+    const auto cross = [](const tox2::PadPortState& state) { return state.button[tox2::kPadButtonDigital2] == kCross; };
+    const auto press = [pads](std::size_t port, std::uint16_t buttons) {
+        pads->states[port].button[tox2::kPadButtonDigital2] = buttons;
+    };
+    // The second controller lies on its stick from the start: that is no press.
+    pads->states[1].button[tox2::kPadButtonAnalogLeftX] = 255;
+    CHECK(tox2::pollPlayersPad().button[tox2::kPadButtonAnalogLeftX] == 0x80);
+    press(0, kCross);
+    CHECK(cross(tox2::pollPlayersPad()));
+    // The latest press decides, and it counts at once. What the other one still holds does not take it back.
+    press(1, 0x80);
+    CHECK(tox2::pollPlayersPad().button[tox2::kPadButtonDigital2] == 0x80);
+    CHECK(pads->large_motor[0] == 0);
+    press(1, 0);
+    CHECK(!cross(tox2::pollPlayersPad()));
+    press(0, 0);
+    CHECK(tox2::pollPlayersPad().button[tox2::kPadButtonAnalogLeftX] == 255);
+    pads->states[0].button[tox2::kPadButtonAnalogRightY] = 0;
+    CHECK(tox2::pollPlayersPad().button[tox2::kPadButtonAnalogRightY] == 0);
+    // A stick that is a little off its centre is no press.
+    pads->states[1].button[tox2::kPadButtonAnalogLeftX] = 0x80;
+    CHECK(tox2::pollPlayersPad().button[tox2::kPadButtonAnalogRightY] == 0);
+    pads->states[1].button[tox2::kPadButtonAnalogLeftX] = 0xa0;
+    CHECK(tox2::pollPlayersPad().button[tox2::kPadButtonAnalogRightY] == 0);
+    // The one in use is gone, and the other one takes over with its first press.
+    pads->states[0] = {};
+    CHECK(!tox2::pollPlayersPad().connected);
+    press(1, kCross);
+    CHECK(cross(tox2::pollPlayersPad()));
+    // Without an online match each port has its own controller.
+    CHECK(!tox2::pollHostPad(0).connected && cross(tox2::pollHostPad(1)));
+
+    tox2::resetCellPad();
+    tox2::setLogSink({});
+}
+
 void testCellPad() {
     tox2::setLogSink([](std::string_view) {});
     tox2::resetCensus();
     tox2::resetLogOnce();
-    tox2::resetCellPad();
+    tox2::resetCellPad(false);
+    tox2::setGameMode(tox2::GameMode::Vanilla);
     tox2::Process& p = tox2::process();
     CHECK(p.memory.reserve());
     std::uint8_t* base = p.memory.base();
@@ -5012,6 +5095,16 @@ void testCellPad() {
     CHECK(call(Init, 7) == kAlready);
     CHECK(call(Init, 0) == kAlready);  // the initialised check comes first
     CHECK(call(End) == 0 && call(End) == kUninit);
+
+    // What is held during the boot logos does not reach the game.
+    auto early = std::make_unique<ScriptedPad>();
+    early->state.button[tox2::kPadButtonDigital1] = 0x08;  // start
+    tox2::setPadProvider(std::move(early));
+    CHECK(call(Init, 4) == 0);
+    CHECK(call(GetData, 0, data) == 0 && word(2) == 0);
+    tox2::openPadBootGate();
+    CHECK(call(GetData, 0, data) == 0 && word(2) == 0x08);
+    CHECK(call(End) == 0);
 
     // No pad connected: zeroed info, NO_DEVICE everywhere, the data block untouched.
     CHECK(tox2::setPadBackend("none") && !tox2::setPadBackend("keyboard"));
@@ -5110,6 +5203,18 @@ void testCellPad() {
           pad->large_motor == 200);
     pad->state.device_capability = tox2::kPadCapabilityStandard & ~0x10u;
     CHECK(call(SetActDirect, 0, act) == kUnsupported);
+
+    // Versus: Cross confirms in the game's menus, where the game itself expects Circle.
+    pad->state = tox2::neutralPadState();
+    CHECK(call(GetData, 0, data) == 0);
+    tox2::setGameMode(tox2::GameMode::Versus);
+    CHECK(call(GetData, 0, data) == 0);
+    pad->state.button[tox2::kPadButtonDigital2] = 0x40;  // cross
+    CHECK(call(GetData, 0, data) == 0 && word(3) == 0x20);
+    // The exchange ends once neither button is held.
+    tox2::setGameMode(tox2::GameMode::Vanilla);
+    pad->state = tox2::neutralPadState();
+    CHECK(call(GetData, 0, data) == 0 && word(3) == 0);
 
     tox2::resetCellPad();
     p.main.free(scratch);
@@ -6535,6 +6640,64 @@ struct ScriptedSaveDialog final : tox2::SaveDialogDriver {
         return answer;
     }
 };
+
+// A directory takes the place of another although some program has a file in one of them open for a moment, as virus
+// scanners do with new files.
+void testDirectorySwap() {
+    namespace stdfs = std::filesystem;
+    using namespace std::chrono_literals;
+    const stdfs::path root = stdfs::temp_directory_path() / ("tox2_swap_test_" + std::to_string(processId()));
+    const stdfs::path save = root / "SAVE", fresh = root / ".working_SAVE", backup = root / ".backup_SAVE";
+    std::error_code ec;
+    stdfs::remove_all(root, ec);
+    const auto write = [](const stdfs::path& dir, std::string_view text) {
+        std::error_code error;
+        stdfs::create_directories(dir, error);
+        std::ofstream(dir / "DATA.BIN", std::ios::binary) << text;
+    };
+    const auto text = [](const stdfs::path& dir) {
+        std::ifstream in(dir / "DATA.BIN", std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    const auto hold = [](const stdfs::path& dir, std::chrono::milliseconds time) {
+        auto file = std::make_shared<std::ifstream>(dir / "DATA.BIN", std::ios::binary);
+        CHECK(file->is_open());
+        return std::thread([file, time] {
+            std::this_thread::sleep_for(time);
+            file->close();
+        });
+    };
+
+    write(fresh, "one");
+    std::thread held = hold(fresh, 60ms);
+    CHECK(tox2::replaceDirectory(save, fresh, backup, ec));
+    held.join();
+    CHECK(text(save) == "one" && !stdfs::exists(fresh) && !stdfs::exists(backup));
+
+    write(fresh, "two");
+    held = hold(save, 60ms);
+    CHECK(tox2::replaceDirectory(save, fresh, backup, ec));
+    held.join();
+    CHECK(text(save) == "two" && !stdfs::exists(fresh) && !stdfs::exists(backup));
+
+    write(backup, "left over");
+    write(fresh, "three");
+    CHECK(tox2::replaceDirectory(save, fresh, backup, ec));
+    CHECK(text(save) == "three" && !stdfs::exists(fresh) && !stdfs::exists(backup));
+
+#ifdef _WIN32
+    // A file that stays open: the old save is in its place again, whichever of the two is held.
+    write(fresh, "four");
+    for (const stdfs::path& dir : {fresh, save}) {
+        held = hold(dir, 400ms);
+        CHECK(!tox2::replaceDirectory(save, fresh, backup, ec, 50ms) && ec);
+        CHECK(text(save) == "three" && text(fresh) == "four" && !stdfs::exists(backup));
+        held.join();
+    }
+#endif
+    CHECK(!tox2::moveDirectory(root / "nothing", save, ec, 10ms) && ec);
+    stdfs::remove_all(root, ec);
+}
 
 void testCellSaveData() {
     namespace stdfs = std::filesystem;
@@ -19551,6 +19714,27 @@ void testStopChild() {
     CHECK(contains(r, "census: test printer ran"));
 }
 
+void testUncaughtChild() {
+    const ChildResult r = runChild("--uncaught-child");
+    echoChild("uncaught child", r);
+    CHECK(r.exit_code == 3);
+    // On Windows a thread's own exception is no longer known here, so the line has no text for it.
+    CHECK(contains(r, "tox2: stop: fatal internal error: "));
+    CHECK(contains(r, "census: test printer ran"));
+
+    const ChildResult main_thread = runChild("--uncaught-main-child");
+    echoChild("uncaught main child", main_thread);
+    CHECK(main_thread.exit_code == 3);
+    CHECK(contains(main_thread, "tox2: stop: fatal internal error: uncaught exception: nobody catches this"));
+}
+
+void testCrtAbortChild() {
+    const ChildResult r = runChild("--crt-abort-child");
+    echoChild("crt abort child", r);
+    CHECK(r.exit_code == 3);
+    CHECK(contains(r, "tox2: stop: fatal internal error: abort() was called"));
+}
+
 void testStrictDispatchChild() {
     const ChildResult r = runChild("--strict-dispatch-child");
     echoChild("strict dispatch child", r);
@@ -19832,6 +20016,23 @@ int overflowChild() {
     return recurse(0);
 }
 
+int uncaughtChild() {
+    tox2::installProcessSettings();
+    tox2::setCensusPrinter(&childCensus);
+    std::thread([] { throw std::runtime_error("nobody catches this"); }).join();
+    return 99;
+}
+
+int uncaughtMainChild() {
+    tox2::installProcessSettings();
+    throw std::runtime_error("nobody catches this");
+}
+
+int crtAbortChild() {
+    tox2::installProcessSettings();
+    std::abort();
+}
+
 int stopChild() {
     tox2::installProcessSettings();
     tox2::setCensusPrinter(&childCensus);
@@ -19846,6 +20047,9 @@ int main(int argc, char** argv) {
         if (mode == "--fault-child") return faultChild();
         if (mode == "--overflow-child") return overflowChild();
         if (mode == "--stop-child") return stopChild();
+        if (mode == "--uncaught-child") return uncaughtChild();
+        if (mode == "--uncaught-main-child") return uncaughtMainChild();
+        if (mode == "--crt-abort-child") return crtAbortChild();
         if (mode == "--strict-dispatch-child") return strictDispatchChild();
         if (mode == "--unsorted-table-child") return unsortedTableChild();
         if (mode == "--overlapping-span-child") return overlappingSpanChild();
@@ -19858,6 +20062,7 @@ int main(int argc, char** argv) {
     testLogLevelsAndPrefix();
     testEventHistoryRing();
     testLogVisibleLevel();
+    testPreviousLog();
     testLogOnce();
     testGuestMemoryRoundTrip();
     testLogicalPagesSharingAHostPage();
@@ -19906,6 +20111,7 @@ int main(int argc, char** argv) {
     testCellSysutil();
     testVideoAndAudioOut();
     testCellPad();
+    testPlayersPad();
     testCellPadIntercept();
     testPadButtons();
     testKeyboardPadScanCodes();
@@ -19919,7 +20125,9 @@ int main(int argc, char** argv) {
     testPadScriptParse();
     testPadScriptErrors();
     testPadScriptPlay();
+    tox2::setGameMode(tox2::GameMode::Versus);
     testCellMsgDialog();
+    testDirectorySwap();
     testCellSaveData();
     testCellPngDec();
     testDecodePngRgba8();
@@ -20029,6 +20237,8 @@ int main(int argc, char** argv) {
     testFaultChild();
     testOverflowChild();
     testStopChild();
+    testUncaughtChild();
+    testCrtAbortChild();
     testStrictDispatchChild();
     testUnsortedTableChild();
     testOverlappingSpanChild();

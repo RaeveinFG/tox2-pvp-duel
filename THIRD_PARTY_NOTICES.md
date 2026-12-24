@@ -206,7 +206,8 @@ built from source as a static library into `tox2_game` and the overlay tests: th
 the Vulkan backend and, on Windows, the Win32 backend or, on macOS, the Cocoa backend
 (`imgui_impl_osx.mm`, compiled through `runtime/src/overlay/imgui_osx_bridge.mm`), without the
 demo window. The Vulkan backend loads its entry points
-through volk. The overlay uses ImGui's built-in default font, so no font file is involved.
+through volk. The debug overlay uses ImGui's built-in default font; the Versus pages use the two fonts under
+[Cinzel and Inter](#cinzel-and-inter).
 
 | | |
 | --- | --- |
@@ -689,3 +690,16 @@ in `cmake/ui_font.cmake`), and the build copies it to `bin/fonts/` with its lice
 | `fonts/ttf/BIZUDPGothic-Regular.ttf` | SHA-256 `258d7156c165f2ff774b6efee637c22c3b950de0d8a10e501137061bc8085d01` |
 | `OFL.txt` | SHA-256 `e753d7155d53c747d037a445e584c8ecfca6dd79846db610417e282a736b28bc` |
 | Licence | SIL Open Font License, Version 1.1, Copyright 2022 The BIZ UDGothic Project Authors (<https://github.com/googlefonts/morisawa-biz-ud-mincho>). The licence text ships with the font as `OFL.txt` and must accompany any redistributed copy of the font |
+
+## Cinzel and Inter
+
+The Versus pages and the match HUD draw their text with Cinzel, <https://github.com/NDISCOVER/Cinzel>, and Inter,
+<https://github.com/rsms/inter>, where the game's own font is not used. The unmodified files are in `assets/fonts` and
+are compiled into `tox2_game` (`runtime/src/overlay/`).
+
+| | |
+| --- | --- |
+| `Cinzel-Bold.ttf` | Version 2.000, SHA-256 `f163e215fa6c0b1af2fafa8a4ee2909675a1f383619d2d123211baede32fef5b` |
+| `Inter-Regular.ttf` | Version 4.000, SHA-256 `64f8be6e55c37e32ef03da99714bf3aa58b8f2099bfe4f759a7578e3b8291123` |
+| `Inter-SemiBold.ttf` | Version 4.000, SHA-256 `0dc98e8aa59585394880f25ab89e6d915ad5134522e961b046ca51fad3a18255` |
+| Licence | SIL Open Font License, Version 1.1, Copyright 2020 The Cinzel Project Authors and Copyright 2016 The Inter Project Authors. The texts are `assets/fonts/Cinzel-OFL.txt` and `assets/fonts/Inter-OFL.txt` |

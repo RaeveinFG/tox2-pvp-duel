@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "imgui.h"
+
 namespace pvp {
 
 // A fighter a player can be given: a member of the player's party in battle.
@@ -99,6 +101,8 @@ public:
     virtual void setFreezeEnemies(bool freeze) = 0;
     virtual bool sideline() const = 0;
     virtual void setSideline(bool sideline) = 0;
+    // False hides the Freeze Enemies and Solo Duel switches (a mode that sets both itself).
+    virtual bool showDuelSwitches() const { return true; }
 
     // The match controls (Start/End, freeze, sideline) work in this game. A backend still being researched
     // returns false: they are drawn disabled with the reason below.
@@ -122,6 +126,10 @@ bool choice(const Theme& theme, const char* label, bool chosen);
 // Draws the menu window in its own style. `scale` is the UI scale (font size / base size); the window opens at
 // (x, y) the first time.
 void drawWindow(Backend& backend, float scale, float x, float y);
+
+// Draws a themed window's background from `min` to `max` in place of the gradient; false to keep the gradient.
+using BackgroundHook = bool (*)(ImDrawList* draw, ImVec2 min, ImVec2 max);
+inline BackgroundHook g_background_hook = nullptr;
 
 // The same themed window, gradient and banner around other contents, for a game's own menus in the menu's look.
 void drawThemedWindow(const char* title, const char* banner, const char* subtitle, const Theme& theme, float scale,

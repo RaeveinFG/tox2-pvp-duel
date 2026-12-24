@@ -83,6 +83,8 @@ struct DialogButtons {
 // or cross for dialogs, so a later settings option only has to call setEnterButtonAssign.
 void setEnterButtonAssign(EnterButtonAssign assign);
 EnterButtonAssign enterButtonAssign();
+// Exchanges Cross and Circle in what a pad reports, pressure included.
+void swapCrossAndCircle(PadPortState& state);
 DialogButtons dialogButtons();  // Circle: {Circle, Cross}; Cross: {Cross, Circle}
 
 }  // namespace tox2

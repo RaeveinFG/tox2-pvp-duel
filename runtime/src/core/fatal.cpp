@@ -2,10 +2,12 @@
 
 #include <array>
 #include <atomic>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <string>
@@ -118,6 +120,27 @@ void dumpContext(const Tox2PpuContext& ctx) {
     }
 }
 
+// An exception that nobody catches (running out of memory is one) and a call of abort() would otherwise end the process
+// without a line in the log.
+[[noreturn]] void stopUnexpected(std::string why) {
+    if (const std::exception_ptr error = std::current_exception()) {
+        try {
+            std::rethrow_exception(error);
+        } catch (const std::exception& known) {
+            why = std::format("uncaught exception: {}", known.what());
+        } catch (...) {
+            why = "uncaught exception of an unknown type";
+        }
+    }
+    fatal(FatalKind::Internal, why);
+}
+
+[[noreturn]] void stopOnTerminate() { stopUnexpected("std::terminate was called"); }
+
+// The Microsoft C++ runtime keeps a terminate handler per thread, so an exception on any thread but the first ends here,
+// where it is no longer known.
+extern "C" [[noreturn]] void stopOnAbort(int /*signal*/) { stopUnexpected("abort() was called"); }
+
 }  // namespace
 
 std::size_t walkGuestStack(const Tox2PpuContext& ctx, const std::uint8_t* base, GuestFrame* out,
@@ -202,6 +225,8 @@ void stopProcess(ExitCode code, std::string_view line) {
 }
 
 void installProcessSettings() {
+    std::set_terminate(&stopOnTerminate);
+    std::signal(SIGABRT, &stopOnAbort);
 #if defined(_WIN32)
     // abort() would otherwise show the debug CRT dialog or hand the process to Windows Error
     // Reporting; with both off it just terminates.
@@ -219,7 +244,7 @@ void installProcessSettings() {
 #endif
 }
 
-std::filesystem::path executableDirectory() {
+std::filesystem::path executablePath() {
 #if defined(_WIN32)
     std::wstring buffer(MAX_PATH, L'\0');
     for (;;) {
@@ -227,7 +252,7 @@ std::filesystem::path executableDirectory() {
         if (length == 0) return {};
         if (length < buffer.size()) {
             buffer.resize(length);
-            return std::filesystem::path(buffer).parent_path();
+            return buffer;
         }
         buffer.resize(buffer.size() * 2);
     }
@@ -243,10 +268,12 @@ std::filesystem::path executableDirectory() {
     // The reported path can contain symlinks and "..", which would leak into the paths derived from it.
     std::error_code ec;
     const std::filesystem::path resolved = std::filesystem::weakly_canonical(buffer, ec);
-    return (ec ? std::filesystem::path(buffer) : resolved).parent_path();
+    return ec ? std::filesystem::path(buffer) : resolved;
 #else
-#error "executableDirectory: unsupported platform"
+#error "executablePath: unsupported platform"
 #endif
 }
+
+std::filesystem::path executableDirectory() { return executablePath().parent_path(); }
 
 }  // namespace tox2

@@ -248,6 +248,12 @@ private:
 // The SPU thread running on the calling host thread; null on other threads.
 SpuThread* currentSpuThread();
 
+// Diagnostic gate (TOX2_SPU_SERIAL=1): only one SPU host thread runs at a time. A thread gives
+// the token up around each blocking wait in SpuChannels. No-op when disabled.
+bool spuSerialEnabled();
+void spuSerialAcquire();
+void spuSerialRelease();
+
 // The thread behind a generated function's context.
 inline SpuThread* spuThreadOf(Tox2SpuContext* ctx) { return static_cast<SpuThread*>(ctx->runtime); }
 

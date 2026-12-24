@@ -90,6 +90,8 @@ struct RenderOptions {
     // empty directory disables dumping.
     std::filesystem::path dump_dir;
     std::uint32_t dump_every = 1;
+    // Inclusive flip ranges, [first, last]. When not empty, dump_dir only gets flips inside one of them.
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> dump_flip_ranges;
     // Where requestDisplayDump() writes `frame_<flip number>.png`, unless dump_dir already dumps that flip.
     std::filesystem::path requested_dump_dir = "generated/frames";
     // Also holds the driver's pipeline cache (pipelines.bin) when set.

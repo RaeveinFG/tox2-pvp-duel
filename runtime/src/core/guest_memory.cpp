@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 
@@ -213,6 +214,18 @@ void GuestMemory::markPages(std::uint64_t first_page, std::uint64_t end_page, bo
     }
 }
 
+std::uint64_t GuestMemory::committedBytes() const {
+    if (base_ == nullptr) {
+        return 0u;
+    }
+    constexpr std::uint64_t kWords = kGuestSpace / kPageSize / 64u;
+    std::uint64_t bytes = 0u;
+    for (std::uint64_t w = 0u; w < kWords; w++) {
+        bytes += static_cast<std::uint64_t>(__builtin_popcountll(committed_pages_[w].load(std::memory_order_acquire))) * kPageSize;
+    }
+    return bytes;
+}
+
 bool GuestMemory::isCommitted(std::uint32_t addr, std::uint32_t size) const {
     if (base_ == nullptr) {
         return false;
@@ -312,6 +325,59 @@ bool GuestMemory::collectWrites(std::uint32_t addr, std::uint32_t size, std::vec
     return true;
 }
 
+bool GuestMemory::collectWritesRuns(std::uint32_t begin, std::uint32_t end, std::vector<std::uint32_t>& pages,
+                                    std::uint32_t& runs) {
+    pages.clear();
+    runs = 0;
+    if (base_ == nullptr) {
+        return false;
+    }
+    const std::uint64_t first = std::min<std::uint64_t>(begin & ~(kPageSize - 1), kGuestSpace) / kPageSize;
+    const std::uint64_t last = std::min<std::uint64_t>(alignUp(end, kPageSize), kGuestSpace) / kPageSize;
+    if (first >= last) {
+        return true;
+    }
+    const std::uint64_t local_first = kRsxLocalBegin / kPageSize;
+    const std::uint64_t local_last = kRsxLocalEnd / kPageSize;
+    auto committed = [&](std::uint64_t page) {
+        if (page >= local_first && page < local_last) {
+            return false;
+        }
+        return ((committed_pages_[page / 64].load(std::memory_order_relaxed) >> (page % 64)) & 1) != 0;
+    };
+    thread_local std::vector<void*> scratch;
+    for (std::uint64_t page = first; page < last;) {
+        if (!committed(page)) {
+            page++;
+            continue;
+        }
+        std::uint64_t run_end = page + 1;
+        while (run_end < last && committed(run_end)) {
+            run_end++;
+        }
+        const std::size_t capacity = static_cast<std::size_t>(run_end - page);
+        if (scratch.size() < capacity) {
+            scratch.resize(capacity);
+        }
+        std::size_t count = 0;
+        std::size_t granularity = 0;
+        if (!host::collectWrittenPages(base_ + page * kPageSize, capacity * kPageSize,
+                                       std::span<void*>(scratch.data(), capacity), count, granularity)) {
+            return false;
+        }
+        if (granularity != kPageSize) {
+            return false;
+        }
+        for (std::size_t i = 0; i < count; i++) {
+            pages.push_back(static_cast<std::uint32_t>(static_cast<std::uint8_t*>(scratch[i]) - base_));
+        }
+        runs++;
+        page = run_end;
+    }
+    std::sort(pages.begin(), pages.end());
+    return true;
+}
+
 void GuestMemory::markWritten(std::uint32_t addr, std::uint32_t size) {
     if (base_ == nullptr || size == 0) {
         return;
@@ -356,6 +422,17 @@ void RegionAllocator::markUsed(std::uint32_t addr, std::uint32_t size) {
     blocks_.emplace(addr, Block{size, addr, end});
 }
 
+namespace {
+// Step39 trace (TOX2_TRACE_ALLOC): guest heap allocations with caller lr.
+bool allocTraceOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("TOX2_TRACE_ALLOC");
+        return v != nullptr && v[0] != '\0' && v[0] != '0';
+    }();
+    return on;
+}
+}  // namespace
+
 std::uint32_t RegionAllocator::allocate(std::uint32_t size, std::uint32_t align) {
     if (size == 0 || (align != 0 && !std::has_single_bit(align))) {
         return 0;
@@ -393,6 +470,19 @@ std::uint32_t RegionAllocator::allocate(std::uint32_t size, std::uint32_t align)
         return 0;
     }
     blocks_.emplace(addr, Block{bytes, found - guard, found + rounded + guard});
+    if (allocTraceOn()) {
+        static std::atomic<std::uint64_t> seq{0};
+        const std::uint64_t n = seq.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        std::uint32_t lr = 0u, r13 = 0u;
+        if (tox2CurCtx != nullptr) {
+            lr = static_cast<std::uint32_t>(tox2CurCtx->lr);
+            r13 = static_cast<std::uint32_t>(tox2CurCtx->gpr[13]);
+        }
+        if (n <= 200000u) {
+            logInfo("ALLOC n {} reg {} size 0x{:x} align 0x{:x} -> 0x{:08x} lr=0x{:08x} r13=0x{:08x}", n,
+                    region_.name, size, align, addr, lr, r13);
+        }
+    }
     return addr;
 }
 
@@ -404,6 +494,13 @@ std::uint32_t RegionAllocator::free(std::uint32_t addr) {
     const std::uint32_t size = it->second.size;
     blocks_.erase(it);
     memory_.decommit(addr, size);
+    if (allocTraceOn()) {
+        static std::atomic<std::uint64_t> fseq{0};
+        const std::uint64_t n = fseq.fetch_add(1u, std::memory_order_relaxed) + 1u;
+        std::uint32_t lr = 0u;
+        if (tox2CurCtx != nullptr) lr = static_cast<std::uint32_t>(tox2CurCtx->lr);
+        if (n <= 200000u) logInfo("FREE n {} reg {} addr 0x{:08x} size 0x{:x} lr=0x{:08x}", n, region_.name, addr, size, lr);
+    }
     return size;
 }
 

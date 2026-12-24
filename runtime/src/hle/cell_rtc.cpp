@@ -22,6 +22,8 @@
 #include <optional>
 #include <span>
 
+#include "core/state_hash.h"
+
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -87,6 +89,7 @@ void rtcGetCurrentTick(Tox2PpuContext* ctx, std::uint8_t* base) {
     }
     const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
     const auto micros = std::chrono::duration_cast<std::chrono::microseconds>(since_epoch).count();
+    tox2::stateHashTimeHook(ctx, 2, static_cast<std::uint64_t>(micros));
     tox2Write64(base, tick_addr, kUnixEpochTicks + static_cast<std::uint64_t>(micros));
     ctx->gpr[3] = kCellOk;
 }
