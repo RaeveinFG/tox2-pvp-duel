@@ -61,11 +61,22 @@ func TestShortcutStartsTheLauncher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := strings.Fields(strings.ReplaceAll(string(out), dir, ""))
-	want := []string{`\` + launcherName, "--play", "7", `\bin\tox2_game.exe,0`}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Errorf("the shortcut holds %q, want %q", got, want)
+	got := strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n")
+	if len(got) != 4 {
+		t.Fatalf("the shortcut holds %q", got)
 	}
+	icon, isFirst := strings.CutSuffix(got[3], ",0")
+	if !sameFile(got[0], launcher) || got[1] != "--play" || got[2] != "7" || !isFirst || !sameFile(icon, exe) {
+		t.Errorf("the shortcut holds %q, want %q with --play, minimized, and the icon of %q", got, launcher, exe)
+	}
+}
+
+// sameFile compares the files and not their paths: Windows writes the long name into a shortcut, while the temporary
+// folder can be given with a short one, such as RUNNER~1 on GitHub.
+func sameFile(a, b string) bool {
+	x, errA := os.Stat(a)
+	y, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(x, y)
 }
 
 // The launcher's copy is running while an update replaces it.
