@@ -48,6 +48,8 @@ Grab the latest launcher from the [Releases page](https://github.com/RaeveinFG/t
 Definitive Edition* on Steam. The tool and the steps are on the
 [v1.5.1 page](https://github.com/RaeveinFG/tox2-pvp-duel/releases/tag/launcher-v1.5.1).
 
+![Yuri's wolf hits Jude in Training](images/yuri-wolf.png)
+
 ## Credits
 
 - **RaeveinFG** — testing, ideas, balance, HUD pack and menu pieces.
