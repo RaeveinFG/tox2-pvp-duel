@@ -40,7 +40,7 @@ checks the file before building.
 ## Download
 
 Grab the latest launcher from the [Releases page](https://github.com/RaeveinFG/tox2-pvp-duel/releases)
-(launcher-v1.2.0: `tox2-pvp-launcher.exe`, with `SHA256SUMS.txt` to verify your download).
+(launcher-v1.5.0: `tox2-pvp-launcher.exe`, with `SHA256SUMS.txt` to verify your download).
 ## Credits
 
 - **RaeveinFG** — PvP mode, launcher, project lead.
