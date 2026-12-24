@@ -42,7 +42,11 @@ checks the file before building.
 ## Download
 
 Grab the latest launcher from the [Releases page](https://github.com/RaeveinFG/tox2-pvp-duel/releases)
-(launcher-v1.5.0: `tox2-pvp-launcher.exe`, with `SHA256SUMS.txt` to verify your download).
+(launcher-v1.5.1: `tox2-pvp-launcher.exe`, with `SHA256SUMS.txt` to verify your download).
+
+**Optional: Yuri Lowell as a guest fighter.** You make him on your own PC from your own copy of *Tales of Vesperia:
+Definitive Edition* on Steam. The tool and the steps are on the
+[v1.5.1 page](https://github.com/RaeveinFG/tox2-pvp-duel/releases/tag/launcher-v1.5.1).
 
 ## Credits
 
