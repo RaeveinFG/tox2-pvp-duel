@@ -155,6 +155,10 @@ func newHarness(t *testing.T) *harness {
 			rec("place")
 			return nil, nil
 		},
+		keep: func(gameDir string) (string, error) {
+			rec("keep")
+			return filepath.Join(gameDir, "tox2-pvp", launcherName), nil
+		},
 	}
 
 	h.f = &flow{
@@ -210,7 +214,7 @@ func TestFlowOrder(t *testing.T) {
 	want := []string{
 		"check", "resolveWork", "checkSpace", "detectVS", "confirm",
 		"provision:mingit", "checkout", "checkTarget", "fetchRepoDeps", "detectGameInput",
-		"provision:llvm,cmake,ninja,python", "vulkan", "build", "place",
+		"provision:llvm,cmake,ninja,python", "vulkan", "build", "place", "keep",
 	}
 	if !slices.Equal(h.calls, want) {
 		t.Errorf("calls:\n%v\nwant:\n%v", h.calls, want)
@@ -522,6 +526,28 @@ func TestWorkDirDeletedOnlyOnSuccess(t *testing.T) {
 		}
 		if !strings.Contains(h.out.String(), "Done.") {
 			t.Errorf("no summary:\n%s", h.out.String())
+		}
+	})
+	t.Run("success keeps the downloads for the next update", func(t *testing.T) {
+		h := newHarness(t)
+		llvm := filepath.Join(h.work, "downloads", "llvm.tar.xz")
+		h.onBuild = func(*workdir.State) error { return os.WriteFile(llvm, make([]byte, 5<<20), 0o666) }
+		if code := h.run(); code != exitOK {
+			t.Fatalf("exit code %d, want 0", code)
+		}
+		if !h.exists(llvm) {
+			t.Error("the downloads were deleted")
+		}
+		if h.exists(filepath.Join(h.work, "inputs")) || h.exists(filepath.Join(h.work, "logs")) {
+			t.Error("more than the downloads is kept")
+		}
+		if !strings.Contains(h.out.String(), "Kept for the next update: 5 MiB") {
+			t.Errorf("the summary does not name what is kept:\n%s", h.out.String())
+		}
+		// The directory still counts as the launcher's own.
+		h.again()
+		if code := h.run(); code != exitOK {
+			t.Fatalf("the next run: exit code %d, want 0", code)
 		}
 	})
 	t.Run("keep-work-dir keeps it", func(t *testing.T) {

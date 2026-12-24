@@ -1,13 +1,27 @@
-# Xillia 2 Versus v1.5.0
+# Xillia 2 Versus v1.5.1
 
-**Play online, train properly, and fight on even ground.** This is the biggest update so far: matches over the internet, a training mode with recordings and a frame meter, the same fighters for everybody no matter what your save looks like, and new pages in the look of the game's own menus.
+**Versus now updates itself.** This version brings the updater and one balance fix, on top of everything from v1.5.0, which is all listed below.
+
+## New in v1.5.1
+
+- **Updates from the shortcut:** the desktop shortcut looks for a newer version before it starts the game. If there is one, a window asks you. **Yes** downloads it, checks it, builds the game again from the same files and starts it. **No** just starts the game, and you are not asked about that version again for a day.
+- Nothing is updated without your yes, nothing about you or your PC is sent, and without a network the game simply starts.
+- **Get v1.5.1 by hand this one time:** v1.5.0 and older can't update themselves yet.
+- **Gaius no longer hurts you for hitting him:** his skill Damage Reflect is off in Versus. It sent damage back to the attacker with every hit, from a quarter to two thirds of what you dealt to him in our tests. The rest of Gaius is unchanged.
+- **Online, both players need v1.5.1.** It does not play against v1.5.0.
+
+---
+
+## What is Versus?
+
+**Play online, train properly, and fight on even ground.** Matches over the internet, a training mode with recordings and a frame meter, the same fighters for everybody no matter what your save looks like, and new pages in the look of the game's own menus.
 
 **No game files, game text or game art are included.** You need your own copy of the game. Names, menu pieces and weapon pictures are read from it while you play. Pick **Vanilla** at the start for the normal game, or **Versus** for the 1v1 modes.
 
 ## Install
 
 1. Download **tox2-pvp-launcher.exe** below and double-click it.
-2. Pick your own copy of the game, the same files as for v1.4.0. The launcher builds the game from them.
+2. Pick your own copy of the game, the same files as for v1.4.0 and v1.5.0. The launcher builds the game from them. If you had v1.5.0, it offers to use the same files again.
 3. The game goes to a separate `tox2-pvp` folder, with its own saves in `%LOCALAPPDATA%\tox2-pvp`. Your normal install and saves are not touched; on the first run the saves start as a copy of your normal ones.
 
 Check the download against `SHA256SUMS.txt`.
@@ -92,7 +106,7 @@ Hold **Select** (keyboard: **F2**) in Training to open the settings. **L3 + R3**
 - **Jude, Milla, Rowen, Leia, Muzet:** their first normal attack comes out faster.
 - **Milla:** her homing wind ball catches a launched opponent. Charged Splash pulls the opponent in.
 - **Alvin:** his charge is faster and can be cancelled with a step. He stores two charges at level 50 and three at level 100. Demon Inferno, Cross Cleave and Boilermaker do half damage.
-- **Gaius:** both strong attacks can be cancelled with a step once they hit, the one to the side also before it hits, as a feint. Swallow Fury locks Demonic Wrath out of the same combo. Divine Ascension takes three hits without a flinch; the fourth, or a strong attack to the side, breaks it. He does 5 % less damage, Incineration Wave 9 % less on top.
+- **Gaius:** both strong attacks can be cancelled with a step once they hit, the one to the side also before it hits, as a feint. Swallow Fury locks Demonic Wrath out of the same combo. Divine Ascension takes three hits without a flinch; the fourth, or a strong attack to the side, breaks it. He does 5 % less damage, Incineration Wave 9 % less on top. Damage Reflect is off.
 - **Ludger:** the second artes work, by holding the button.
 - **Leia:** Tempest Spiral no longer slides her to the side.
 - **Binding Sphere** always staggers instead of sometimes knocking down.
@@ -127,9 +141,13 @@ Hold **Select** (keyboard: **F2**) in Training to open the settings. **L3 + R3**
 ## Credits
 
 - **Raven:** menu art, icons, HUD layout, round ribbon, gear sets.
-- **Raevein:** HUD pack and menu pieces, balance.
+- **RaeveinFG:** testing, ideas, balance, HUD pack and menu pieces.
 - **yuias:** TOX2-recomp, the recompilation this mod is built on.
 - **Fonts:** Cinzel and Inter (SIL Open Font License 1.1).
+
+## Why Xillia 2?
+
+Because Xillia already has a timeline and multiverse thing going on. Versus fights across fractured timelines fit that world like it was made for it — honestly it was a no-brainer pick. No spoilers, but if you know, you know.
 
 ## What comes next
 

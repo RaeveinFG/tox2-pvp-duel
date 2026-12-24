@@ -1,7 +1,7 @@
 # Tales of Xillia 2 / recompiled
 
 > **PvP edition.** This branch of [tox2-pvp-duel](https://github.com/RaeveinFG/tox2-pvp-duel) is
-> TOX2-recomp with a two-player duel mode (press **F3** in a battle, **F2** for the menu) and a launcher that builds it:
+> TOX2-recomp with a two-player duel mode (Local VS, Training and Online) and a launcher that builds it:
 > download `tox2-pvp-launcher.exe` from the
 > [latest release](https://github.com/RaeveinFG/tox2-pvp-duel/releases/latest). Tools only: no game data
 > is included or downloaded, you bring your own discs and everything is built on your computer. It works like the normal launcher
@@ -12,8 +12,8 @@
 > (Vanilla: the story game, with a small F2 trainer) or **Tales of Xillia 2 Versus** (the duel mode). The
 > PvP launcher also reads a decrypted `.iso` in place and can build English text from your own North
 > American copy, with the DLC in English from your own decrypted DLC (see
-> [English text](tools/launcher/README.md#english-text)). The menu and rules are described in the
-> [main branch](https://github.com/RaeveinFG/tox2-pvp-duel). Original project:
+> [English text](tools/launcher/README.md#english-text)). The modes, controls and Training settings are
+> described in the [main branch](https://github.com/RaeveinFG/tox2-pvp-duel#training). Original project:
 > [yuias/TOX2-recomp](https://github.com/yuias/TOX2-recomp).
 
 Static recompilation of the PS3 title *テイルズ オブ エクシリア2* (*Tales of Xillia 2*, title ID

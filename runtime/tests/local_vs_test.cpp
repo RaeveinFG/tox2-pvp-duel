@@ -794,13 +794,17 @@ void incinerationWaveDoesLess() {
     CHECK(tox2::scaledHpAfterHit(1000, 900, tox2::attackDamagePercent(0x3feu)) == 909u);
 }
 
-// Yuri's own reactions, and the hook's spin, which ends with the opponent's back to him and then holds.
+// Yuri's own reactions, and the turns of the hook and the strong attack to the side, which end with the opponent's back
+// to him and then hold.
 void yuriHitReactions() {
     CHECK(tox2::yuriHit(0x4d6u) == tox2::YuriHit::LightLaunch);
     CHECK(tox2::yuriHit(0x4d8u) == tox2::YuriHit::Stagger);
     CHECK(tox2::yuriHit(0x4dcu) == tox2::YuriHit::Trip);
     CHECK(tox2::yuriHit(0x4dbu) == tox2::YuriHit::Spin);
+    CHECK(tox2::yuriHit(0x585u) == tox2::YuriHit::TurnAround);
     CHECK(tox2::yuriHit(0x4d5u) == tox2::YuriHit::Plain);
+    CHECK(tox2::yuriTurns(tox2::YuriHit::Spin) && tox2::yuriTurns(tox2::YuriHit::TurnAround));
+    CHECK(!tox2::yuriTurns(tox2::YuriHit::Plain));
     constexpr std::uint32_t kLying = 0x19u;
     CHECK(tox2::yuriPicksUp(tox2::yuriHit(0x4d6u), kLying) && tox2::yuriPicksUp(tox2::yuriHit(0x4dau), kLying));
     CHECK(!tox2::yuriPicksUp(tox2::yuriHit(0x4dau), 0x17u));  // on their feet: the game's own reaction
@@ -808,12 +812,18 @@ void yuriHitReactions() {
 
     constexpr float kQuarter = 1.5707963f;
     const auto near = [](float a, float b) { return std::abs(a - b) < 0.001f; };
-    CHECK(near(tox2::spinLength(kQuarter, -kQuarter), 10.0f * kQuarter));  // facing Yuri: two turns and a half
-    CHECK(near(tox2::spinLength(-kQuarter, kQuarter), 10.0f * kQuarter));
-    CHECK(near(tox2::spinLength(kQuarter, kQuarter), 8.0f * kQuarter));  // the back is to him already: two turns
-    CHECK(tox2::spinTurn(0u, 8.0f) == 0.0f);
-    CHECK(near(tox2::spinTurn(tox2::kSpinFrames, 8.0f), 8.0f));
-    CHECK(tox2::spinTurn(tox2::kSpinFrames + 40u, 8.0f) == tox2::spinTurn(tox2::kSpinFrames, 8.0f));
+    constexpr auto kHook = tox2::YuriHit::Spin;
+    CHECK(near(tox2::spinLength(kHook, kQuarter, -kQuarter), 10.0f * kQuarter));  // facing Yuri: two turns and a half
+    CHECK(near(tox2::spinLength(kHook, -kQuarter, kQuarter), 10.0f * kQuarter));
+    CHECK(near(tox2::spinLength(kHook, kQuarter, kQuarter), 8.0f * kQuarter));  // the back is to him already: two turns
+    constexpr auto kStrong = tox2::YuriHit::TurnAround;
+    CHECK(near(std::abs(tox2::spinLength(kStrong, kQuarter, -kQuarter)), 2.0f * kQuarter));  // facing Yuri: half a turn
+    CHECK(near(tox2::spinLength(kStrong, 0.0f, kQuarter), kQuarter));                        // side on: a quarter
+    CHECK(near(tox2::spinLength(kStrong, kQuarter, kQuarter), 0.0f));                        // the back already: none
+    CHECK(tox2::spinFrames(kHook) == tox2::kSpinFrames && tox2::spinFrames(kStrong) == tox2::kTurnAroundFrames);
+    CHECK(tox2::spinTurn(0u, tox2::kSpinFrames, 8.0f) == 0.0f);
+    CHECK(near(tox2::spinTurn(tox2::kSpinFrames, tox2::kSpinFrames, 8.0f), 8.0f));
+    CHECK(near(tox2::spinTurn(tox2::kSpinFrames + 40u, tox2::kSpinFrames, 8.0f), 8.0f));
 }
 
 int main() {

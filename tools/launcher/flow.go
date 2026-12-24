@@ -57,8 +57,10 @@ type steps struct {
 	place       func(src, gameDir, image, hddDir string, crtDLLs []string, p ui.Progress) ([]string, error)
 
 	// After the build, Windows only; nil skips them (tests, other systems).
-	shortcut  func(exe string) (string, error) // makes the desktop shortcut and returns its path
-	startGame func(exe string) error           // starts the game without waiting for it
+	// shortcut makes the desktop shortcut to launcher, with the game's icon, and returns its path.
+	shortcut  func(launcher, exe string) (string, error)
+	keep      func(gameDir string) (string, error) // puts a copy of the launcher next to the game and returns its path
+	startGame func(exe string) error               // starts the game without waiting for it
 }
 
 func newSteps() *steps {
@@ -89,6 +91,7 @@ func newSteps() *steps {
 		},
 		runBuild: build.Run,
 		place:    output.Place,
+		keep:     keepLauncher,
 	}
 	bindPlatform(s)
 	return s
@@ -118,6 +121,7 @@ type flow struct {
 	warnings []string
 	reboot   bool
 	shortcut string // the desktop shortcut, empty until it is made
+	kept     string // what stays in the work directory, for the summary
 }
 
 // errConsentDeclined ends the run before any download.
@@ -279,7 +283,8 @@ func (f *flow) execute(ctx context.Context) error {
 			f.warn("The English DLC needs the English text (--usa-dir); the DLC is not installed.")
 		}
 	}
-	if err := saveLastInputs(hddDir, lastInputs{GameDir: disc.Path, Pup: pup, USA: usa, DLC: dlcIn}); err != nil {
+	inputs := lastInputs{GameDir: disc.Path, Pup: pup, USA: usa, DLC: dlcIn, Licences: last.Licences}
+	if err := saveLastInputs(hddDir, inputs); err != nil {
 		f.warn("The chosen files could not be remembered for the next update (%v).", err)
 	}
 
@@ -347,8 +352,13 @@ func (f *flow) execute(ctx context.Context) error {
 			f.warn("The amount of memory is unknown (%v); building with one job.", jerr)
 		}
 	}
-	if err := f.consent(ctx, d, gameDir, xwin, jobs); err != nil {
+	licences := licencesOf(xwin, s.xwinLicenseURL)
+	if err := f.consent(ctx, d, gameDir, xwin, jobs, last.Licences == licences); err != nil {
 		return err
+	}
+	inputs.Licences = licences
+	if err := saveLastInputs(hddDir, inputs); err != nil {
+		f.warn("The answer about the licences could not be remembered for the next update (%v).", err)
 	}
 
 	// The inputs are copied while the player is still here: a file that changed
@@ -440,12 +450,19 @@ func (f *flow) execute(ctx context.Context) error {
 	unlock()
 	if f.o.keepWork {
 		f.say("The work directory is kept: %s", d.Root)
-	} else if err := d.Remove(); err != nil {
-		f.warn("The work directory %s could not be deleted (%v). It can be deleted by hand.", d.Root, err)
+	} else if err := d.Clear(); err != nil {
+		f.warn("The work directory %s could not be cleared (%v). It can be deleted by hand.", d.Root, err)
+	} else if size := d.DownloadSize(); size > 0 {
+		f.kept = fmt.Sprintf("Kept for the next update: %s of build tools in %s. You can delete them.", formatMiB(size), d.Downloads())
 	}
 	exe := filepath.Join(gameDir, "tox2-pvp", "bin", "tox2_game.exe")
+	launcher, err := s.keep(gameDir)
+	if err != nil {
+		f.warn("The launcher could not be copied next to the game (%v), so the shortcut cannot look for updates.", err)
+		launcher = ""
+	}
 	if s.shortcut != nil {
-		if lnk, err := s.shortcut(exe); err != nil {
+		if lnk, err := s.shortcut(launcher, exe); err != nil {
 			f.warn("The desktop shortcut could not be made (%v). Start the game from %s.", err, exe)
 		} else {
 			f.shortcut = lnk
@@ -481,7 +498,7 @@ func (f *flow) offerLastInputs(ctx context.Context, hddDir string) (lastInputs, 
 	if last.DLC != "" {
 		f.say("  DLC from:     %s", last.DLC)
 	}
-	if !f.s.interactive() {
+	if f.o.update || !f.s.interactive() {
 		return last, nil
 	}
 	same, err := f.ask(ctx, "Use the same files again?")
@@ -497,9 +514,10 @@ func (f *flow) offerStart(ctx context.Context, exe string) {
 	if f.s.startGame == nil || !f.s.interactive() {
 		return
 	}
-	start, err := f.ask(ctx, "Start the game now?")
-	if err != nil || !start {
-		return
+	if !f.o.update {
+		if start, err := f.ask(ctx, "Start the game now?"); err != nil || !start {
+			return
+		}
 	}
 	if err := f.s.startGame(exe); err != nil {
 		f.say("The game could not be started (%v). Start it from %s.", err, exe)
@@ -508,9 +526,18 @@ func (f *flow) offerStart(ctx context.Context, exe string) {
 	f.say("The game is starting. This window can be closed.")
 }
 
+// licencesOf names the licences of a run, to tell later whether the player has accepted these before.
+func licencesOf(xwin bool, xwinURL string) string {
+	if xwin {
+		return "LunarG Vulkan SDK; Microsoft " + xwinURL
+	}
+	return "LunarG Vulkan SDK"
+}
+
 // consent prints what the run will download and use, and asks once for the
-// licences that apply. Nothing has been downloaded when it declines.
-func (f *flow) consent(ctx context.Context, d workdir.Dir, gameDir string, xwin bool, jobs int) error {
+// licences that apply. Nothing has been downloaded when it declines. An update does not ask again for
+// licences the player accepted in an earlier run.
+func (f *flow) consent(ctx context.Context, d workdir.Dir, gameDir string, xwin bool, jobs int, accepted bool) error {
 	var total int64
 	f.say("")
 	f.say("The launcher downloads the build tools into %s and builds the game from them.", d.Root)
@@ -546,6 +573,10 @@ func (f *flow) consent(ctx context.Context, d workdir.Dir, gameDir string, xwin 
 	f.say("  LunarG Vulkan SDK terms (the SDK files are taken from the installer downloaded from vulkan.lunarg.com)")
 	if f.o.acceptLicenses {
 		f.say("Accepted with --accept-licenses.")
+		return nil
+	}
+	if f.o.update && accepted {
+		f.say("You accepted them in an earlier run.")
 		return nil
 	}
 	ok, err := f.ask(ctx, "Do you accept these licences and want to continue?")
@@ -640,6 +671,9 @@ func (f *flow) summary(gameDir, hddDir string) {
 		f.say("Desktop shortcut: %s", f.shortcut)
 	}
 	f.say("Save data: %s", hddDir)
+	if f.kept != "" {
+		f.say("%s", f.kept)
+	}
 	if f.reboot {
 		f.say("Restarting Windows is recommended to finish the GameInput runtime install.")
 	}

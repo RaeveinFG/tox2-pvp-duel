@@ -46,11 +46,12 @@ struct ScriptWait {
     std::int32_t left = 0;     // as last seen or written
 };
 
-// A player turning on the spot after Yuri's hook.
+// A player turning on the spot after Yuri's hook or his strong attack to the side.
 struct Spin {
     std::uint32_t frame = 0;
-    float start = 0.0f;   // the facing the spin started from, in radians
-    float length = 0.0f;  // how far it turns
+    std::uint32_t frames = 0;  // how long the turn takes
+    float start = 0.0f;        // the facing the spin started from, in radians
+    float length = 0.0f;       // how far it turns
 };
 
 // The armor of the attack a player is in.
@@ -69,7 +70,7 @@ struct Duel {
     std::array<std::uint32_t, 2> effect_hits{};  // the attack running on each player, once it has hit volumes
     std::array<float, 2> standing_hit_stun{};    // of the hit this player is taking; 0: the game's own reaction
     std::array<std::optional<std::array<float, 2>>, 2> pull_centre{};  // what an arte pulls each player to
-    std::array<std::optional<Spin>, 2> spin{};                         // Yuri's hook turns each player
+    std::array<std::optional<Spin>, 2> spin{};                         // the turn that a hit of Yuri's gave each player
     std::array<Armor, 2> armor{};
     std::array<bool, 2> step_cancel{};  // the attack this player is in hit, and a step can cancel it
     // The last altered arte of Yuri's that was paid for as one that breaks the limits, per player; it stays until it is
@@ -123,7 +124,7 @@ float facing(const std::uint8_t* base, std::uint32_t actor) {
     return std::bit_cast<float>(tox2Read32(base, modelNode(base, actor) + kNodeTurn));
 }
 
-// Turns a player hit by Yuri's hook for as long as the hit stun lasts.
+// Turns a player after such a hit and keeps them turned for as long as the hit stun lasts.
 void spinPlayer(std::uint8_t* base, std::uint32_t actor, std::optional<Spin>& spin) {
     if (!spin) return;
     if (!tox2::isAction(tox2Read32(base, actor + kAction), tox2::ActorAction::HitStun)) {
@@ -135,8 +136,8 @@ void spinPlayer(std::uint8_t* base, std::uint32_t actor, std::optional<Spin>& sp
         return;
     }
     ++spin->frame;
-    const float turn =
-            std::remainder(spin->start + tox2::spinTurn(spin->frame, spin->length), 2.0f * std::numbers::pi_v<float>);
+    const float turn = std::remainder(spin->start + tox2::spinTurn(spin->frame, spin->frames, spin->length),
+                                      2.0f * std::numbers::pi_v<float>);
     const std::uint32_t node = modelNode(base, actor);
     tox2Write32(base, node + kNodeTurn, std::bit_cast<std::uint32_t>(turn));
     tox2Write32(base, node + kNodeFlags, tox2Read32(base, node + kNodeFlags) | kNodeMoved);
@@ -698,11 +699,14 @@ void versusComboHit(std::uint8_t* base, std::uint32_t actor, std::uint32_t hit) 
     const std::uint32_t attacker = tox2Read32(base, hit + 0x14u);
     g_duel.on[*player].hit(attack, arte, blocked, isLimitless(base, attacker, attack));
     // The hook has two hit volumes; the second one does not start the spin again. Any other hit ends it.
-    if (yuriHitOf(base, hit) != YuriHit::Spin)
+    const YuriHit kind = yuriHitOf(base, hit);
+    if (!tox2::yuriTurns(kind)) {
         g_duel.spin[*player].reset();
-    else if (!g_duel.spin[*player] || g_duel.spin[*player]->frame > 6u)
+    } else if (!g_duel.spin[*player] || g_duel.spin[*player]->frame > 6u) {
+        const float from = facing(base, actor);
         g_duel.spin[*player] =
-                Spin{0u, facing(base, actor), tox2::spinLength(facing(base, actor), facing(base, attacker))};
+                Spin{0u, tox2::spinFrames(kind), from, tox2::spinLength(kind, from, facing(base, attacker))};
+    }
     if (!blocked && attacker == g_duel.actors[1u - *player] && tox2::stepCancelsOnHit(attack)) {
         g_duel.step_cancel[1u - *player] = true;
         logInfo("PVP: attack {:#x} hit in frame {}, a step can cancel it", attack,

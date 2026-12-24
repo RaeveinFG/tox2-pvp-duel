@@ -14,3 +14,9 @@ func platformSupported() error {
 // bindPlatform leaves the Windows-only steps unset: platformSupported stops the
 // run before any of them is called.
 func bindPlatform(*steps) {}
+
+func startGame(string) error { return errors.New("the game cannot be started on this system yet") }
+
+func startInNewWindow(string) error {
+	return errors.New("updates are not supported on this system yet")
+}

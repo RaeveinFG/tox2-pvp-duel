@@ -19,7 +19,7 @@ func TestWriteShortcutKeepsJapanesePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	lnk := filepath.Join(dir, "テスト.lnk")
-	if err := writeShortcut(lnk, exe); err != nil {
+	if err := writeShortcut(lnk, "", exe); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(lnk)
@@ -35,7 +35,7 @@ func TestWriteShortcutKeepsJapanesePaths(t *testing.T) {
 		t.Error("the shortcut does not hold the folder name as UTF-16")
 	}
 	// A second write replaces the first.
-	if err := writeShortcut(lnk, exe); err != nil {
+	if err := writeShortcut(lnk, "", exe); err != nil {
 		t.Fatalf("second write: %v", err)
 	}
 }

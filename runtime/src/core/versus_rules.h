@@ -54,7 +54,7 @@ constexpr bool isReacting(std::uint32_t action) {
 
 // What some of Yuri's normals do beyond the hit's own reaction (RaeveinFG, 2026-12-22). He plays through Ludger's slot,
 // so these are Ludger's attack numbers; ask only while Yuri is picked.
-enum class YuriHit : std::uint8_t { Plain, LightLaunch, PickUp, Trip, Spin, Stagger };
+enum class YuriHit : std::uint8_t { Plain, LightLaunch, PickUp, Trip, Spin, TurnAround, Stagger };
 
 constexpr YuriHit yuriHit(std::uint32_t attack) {
     switch (attack) {
@@ -63,6 +63,7 @@ constexpr YuriHit yuriHit(std::uint32_t attack) {
         case 0x4d8u: return YuriHit::Stagger;      // down: hook and swipe keep them up for the sweep
         case 0x4dcu: return YuriHit::Trip;         // down, second hit: the low sweep
         case 0x4dbu: return YuriHit::Spin;         // side, second hit: the right-hand hook
+        case 0x585u: return YuriHit::TurnAround;   // the strong attack to the side (RaeveinFG, 2026-12-24)
         default: return YuriHit::Plain;
     }
 }
@@ -73,16 +74,23 @@ constexpr bool yuriPicksUp(YuriHit hit, std::uint32_t action) {
     return (hit == YuriHit::LightLaunch || hit == YuriHit::PickUp) && isOnGround(action);
 }
 
-// The spin in hit stun: two full turns, and on until the opponent's back is to Yuri. That is where they face the way he
-// does. `from` and `yuri` are the two facings in radians when the hook lands.
+// Whether this hit turns the opponent until their back is to Yuri.
+constexpr bool yuriTurns(YuriHit hit) { return hit == YuriHit::Spin || hit == YuriHit::TurnAround; }
+
+// The turn in hit stun, which ends with the opponent's back to Yuri. That is where they face the way he does. The hook
+// makes two full turns first; the strong attack to the side only turns them round. `from` and `yuri` are the two
+// facings in radians when the hit lands.
 inline constexpr std::uint32_t kSpinFrames = 22u;
-inline float spinLength(float from, float yuri) {
+inline constexpr std::uint32_t kTurnAroundFrames = 8u;
+constexpr std::uint32_t spinFrames(YuriHit hit) { return hit == YuriHit::TurnAround ? kTurnAroundFrames : kSpinFrames; }
+inline float spinLength(YuriHit hit, float from, float yuri) {
     constexpr float kFullTurn = 2.0f * 3.14159265f;
     const float rest = std::remainder(yuri - from, kFullTurn);
+    if (hit == YuriHit::TurnAround) return rest;
     return 2.0f * kFullTurn + (rest < -0.25f * kFullTurn ? rest + kFullTurn : rest);
 }
-constexpr float spinTurn(std::uint32_t frame, float length) {
-    return length * static_cast<float>(std::min(frame, kSpinFrames)) / static_cast<float>(kSpinFrames);
+constexpr float spinTurn(std::uint32_t frame, std::uint32_t frames, float length) {
+    return length * static_cast<float>(std::min(frame, frames)) / static_cast<float>(frames);
 }
 
 // Whether a fighter keeps their place when the two bodies touch: they are attacking and the other is being hit, so the

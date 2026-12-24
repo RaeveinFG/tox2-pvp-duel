@@ -1,10 +1,10 @@
-# tox2-launcher
+# tox2-pvp-launcher
 
 Builds the game from a player's decrypted disc folder and firmware update file in one run.
 
 ## What it does
 
-`tox2-launcher.exe` builds *Tales of Xillia 2* (BLJS10188) from your own copy of the game and puts the
+`tox2-pvp-launcher.exe` builds *Tales of Xillia 2* (BLJS10188) from your own copy of the game and puts the
 result in your game folder. In one run it:
 
 1. Asks for the decrypted disc folder (the folder that contains `PS3_GAME`) and for `PS3UPDAT.PUP`, and
@@ -16,9 +16,9 @@ result in your game folder. In one run it:
 3. Downloads the build tools into a work directory, fetches the game's source code, and builds the game
    there. Outside that directory it installs only the GameInput runtime, after an administrator
    prompt (see [Administrator prompt](#administrator-prompt)).
-4. Places the game in `<game-dir>/tox2/` and deletes the work directory.
+4. Places the game in `<game-dir>/tox2-pvp/` and deletes the work directory.
 
-The game is then `<game-dir>/tox2/bin/tox2_game.exe`. Start it by double-click or from a shortcut; it
+The game is then `<game-dir>/tox2-pvp/bin/tox2_game.exe`. Start it by double-click or from a shortcut; it
 needs no arguments.
 
 The launcher builds the source commit it was released from, so each launcher release gives one fixed
@@ -53,7 +53,7 @@ memory (`--jobs` overrides it). Wall time depends on the number of CPU cores and
 
 ## Running it
 
-Double-click `tox2-launcher.exe`. It opens a folder dialog for the disc folder, then a file dialog for
+Double-click `tox2-pvp-launcher.exe`. It opens a folder dialog for the disc folder, then a file dialog for
 `PS3UPDAT.PUP`. Selecting the `PS3_GAME` folder itself also works.
 
 The PvP launcher first asks whether your game is a disc folder or an `.iso` file. A **decrypted** disc
@@ -105,8 +105,25 @@ English build. The DLC is written to `dev_hdd0/game/BLJS10188` in the save locat
 there are kept. The English DLC needs the English text: without a North American copy it is skipped.
 The decrypted DLC files and the English result are game data and must not be shared.
 
-At the end the PvP launcher puts a **Tales of Xillia 2 PvP** shortcut on your desktop (replaced on every
-run) and asks whether to start the game now. The window stays open until you press Enter.
+At the end the PvP launcher puts a copy of itself next to the game and a **Tales of Xillia 2 PvP** shortcut on
+your desktop (both replaced on every run) and asks whether to start the game now. The window stays open until
+you press Enter.
+
+### Updates
+
+The desktop shortcut runs the launcher's copy with `--play`. It asks the releases page which version is the
+newest, for at most three seconds, and starts the game. Only if there is a newer version does a window ask
+first:
+
+- **Yes** downloads the new launcher, checks it against the release's `SHA256SUMS.txt` and starts it with
+  `--update`. It builds the new version with the files of the last run, asks for nothing you answered before,
+  and starts the game. Licences you have not accepted yet are asked about.
+- **No** starts the game as it is. The same version is not offered again for a day.
+
+Nothing is updated without a yes. The question sends nothing about you or your PC: it is a plain request for the
+page. Without a network, or if the update does not work, the game starts as it is. A launcher you start by
+hand looks for a newer one too, and asks in its console. Launchers up to v1.5.0 cannot do any of this: get the
+next one by hand once.
 
 The PvP launcher remembers the disc folder, the PUP, the North American copy and the DLC of the last run in
 `%LOCALAPPDATA%\tox2-pvp\launcher-inputs.json`. A later release shows them and asks
@@ -115,7 +132,7 @@ The PvP launcher remembers the disc folder, the PUP, the North American copy and
 From a terminal, pass the paths and skip the dialogs:
 
 ```
-tox2-launcher.exe --game-dir "<game-dir>" --pup "<path>\PS3UPDAT.PUP"
+tox2-pvp-launcher.exe --game-dir "<game-dir>" --pup "<path>\PS3UPDAT.PUP"
 ```
 
 | Option | Meaning |
@@ -124,6 +141,8 @@ tox2-launcher.exe --game-dir "<game-dir>" --pup "<path>\PS3UPDAT.PUP"
 | `--pup FILE` | `PS3UPDAT.PUP`. A file dialog opens if it is omitted. |
 | `--usa-dir DIR` | The North American disc (BLUS31397), folder or `.iso`, for the [English text](#english-text). Without it, and with `--no-dialogs`, the text stays Japanese. |
 | `--dlc-dir DIR` | Your decrypted DLC (the `BLJS10188` folder) or the DLC English patch's zip, for the [English DLC](#english-dlc). It needs `--usa-dir`. |
+| `--play` | Start the game next to this launcher, after [asking about an update](#updates) if there is one. |
+| `--update` | Build this version with the files of the last run without asking for them again, then start the game. |
 | `--no-dialogs` | Never open a dialog. A missing `--game-dir` or `--pup` is then a usage error. |
 | `--work-dir DIR` | The work directory. It must follow [the path rule](#the-work-directory). |
 | `--jobs N` | The number of parallel compile jobs. The default depends on the CPU count and the memory. |
@@ -165,8 +184,8 @@ The launcher asks once, before any download, whether you accept the licences of 
 
 A "no" ends the run before anything is downloaded. `--accept-licenses` answers "yes" in advance, for
 unattended runs; use it only if you have read the terms. The licence notices of the launcher itself
-(the Go libraries inside the executable) are printed by `tox2-launcher.exe --licenses`. The notices of
-the game's own third-party components are placed in `<game-dir>/tox2/bin/licenses/`.
+(the Go libraries inside the executable) are printed by `tox2-pvp-launcher.exe --licenses`. The notices of
+the game's own third-party components are placed in `<game-dir>/tox2-pvp/bin/licenses/`.
 
 ## Administrator prompt
 
@@ -180,12 +199,12 @@ the end. This is the only system-wide change.
 
 ## Where things go
 
-- The game: `<game-dir>/tox2/bin/tox2_game.exe`, with its libraries, the decrypted program files, the
-  licence texts and `config.json`. `<game-dir>/tox2/shader_cache/` is created by the game on its first
+- The game: `<game-dir>/tox2-pvp/bin/tox2_game.exe`, with its libraries, the decrypted program files, the
+  licence texts and `config.json`. `<game-dir>/tox2-pvp/shader_cache/` is created by the game on its first
   start.
-- Save data: `%LOCALAPPDATA%\tox2\hdd`, created by the game on its first start. The launcher writes
+- Save data: `%LOCALAPPDATA%\tox2-pvp\hdd`, created by the game on its first start. The launcher writes
   this absolute path into `config.json`. The disc folder must not contain it, so a game folder that
-  includes `%LOCALAPPDATA%\tox2\hdd` is refused.
+  includes `%LOCALAPPDATA%\tox2-pvp\hdd` is refused.
 - `config.json` is never overwritten. The launcher creates it only if it does not exist. If an existing
   one lacks a setting that the placed layout needs, or holds a different value, the launcher prints one
   line naming the settings and leaves the file as it is. The game rewrites it when you change settings
@@ -197,8 +216,9 @@ the end. This is the only system-wide change.
 ## The work directory
 
 The launcher builds in `%LOCALAPPDATA%\tox2-launcher\w`. If that path is not usable (see the rule below),
-it uses `<system drive>\tox2-launcher\w`. `--work-dir DIR` chooses another one. The directory is deleted
-after a successful run unless `--keep-work-dir` is given, and kept after a failure.
+it uses `<system drive>\tox2-launcher\w`. `--work-dir DIR` chooses another one. The directory is cleared
+after a successful run unless `--keep-work-dir` is given, and kept after a failure. Its `downloads` folder (the
+build tools, several hundred MB) stays, so that an update does not download them again; you can delete it.
 
 The work directory path must be ASCII only, contain no spaces, and be at most 90 characters long. The
 launcher refuses a `--work-dir` that breaks the rule and names the reason. The limit exists because the
@@ -241,7 +261,7 @@ the disk space of the table above until you delete it.
   the GameInput runtime, gamepads are disabled; see [Administrator prompt](#administrator-prompt).
 - **"This launcher release is out of date".** A file that the launcher downloads is gone from its
   publisher's server or has changed, so the pinned checksum no longer matches. Get the newest launcher
-  release from the releases page of the repository named by `tox2-launcher.exe --version`. Nothing can
+  release from the releases page of the repository named by `tox2-pvp-launcher.exe --version`. Nothing can
   be done with the old release.
 
 ## Known limitation
@@ -260,10 +280,11 @@ next to it on the release page; compare it with the file you downloaded before y
 
 ## Removing
 
-Delete `<game-dir>/tox2/` for the game (for the PvP build: `<game-dir>/tox2-pvp/`, the desktop shortcut
-and `%LOCALAPPDATA%\tox2-pvp\launcher-inputs.json`), `%LOCALAPPDATA%\tox2-launcher\` for a kept work directory, and
-`%LOCALAPPDATA%\tox2\` for the save data (this deletes your saves). The GameInput runtime is a Windows
-component and stays installed; remove it in the Windows settings if you do not want it.
+Delete `<game-dir>/tox2-pvp/` and the desktop shortcut for the game, `%LOCALAPPDATA%\tox2-launcher\` for a kept
+work directory, and `%LOCALAPPDATA%\tox2-pvp\` for the save data and the remembered folders (this deletes your
+Versus saves). `%LOCALAPPDATA%\tox2\` belongs to the normal game: keep it, your normal saves are there. The
+GameInput runtime is a Windows component and stays installed; remove it in the Windows settings if you do not
+want it.
 
 ## Building the launcher
 
@@ -274,7 +295,7 @@ Run these commands in `tools/launcher/`. A local build has no source commit or r
 so pass `--source-repo` and `--source-ref` when running it (see `--help`).
 
 ```
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o tox2-launcher.exe .
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o tox2-pvp-launcher.exe .
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -o tox2-launcher-darwin-arm64 .
 ```
 
@@ -285,7 +306,7 @@ from its own context, so no repository URL is committed):
 -ldflags "-X main.version=<semver> -X main.sourceCommit=<full commit hash> -X main.sourceRepo=<repository URL>"
 ```
 
-`tox2-launcher --version` prints these values, and `go version -m tox2-launcher.exe` shows the
+`tox2-pvp-launcher --version` prints these values, and `go version -m tox2-pvp-launcher.exe` shows the
 `-trimpath` and `CGO_ENABLED=0` build settings.
 
 `package.ps1` (PowerShell 7) builds the Windows launcher from the current commit with these values

@@ -23,6 +23,8 @@ const (
 	vtRelease            = 2
 	vtSetDescription     = 7  // IShellLinkW
 	vtSetWorkingDir      = 9  // IShellLinkW
+	vtSetArguments       = 11 // IShellLinkW
+	vtSetShowCmd         = 15 // IShellLinkW
 	vtSetIconLocation    = 17 // IShellLinkW
 	vtSetPath            = 20 // IShellLinkW
 	vtPersistFileSave    = 6  // IPersistFile
@@ -61,8 +63,9 @@ func (o comObject) release() { o.call(vtRelease) }
 
 func comFailed(hr uintptr) bool { return int32(hr) < 0 }
 
-// makeShortcut puts a shortcut to exe on the player's desktop, replacing an earlier one.
-func makeShortcut(exe string) (string, error) {
+// makeShortcut puts a shortcut on the player's desktop, replacing an earlier one. It runs launcher, which starts exe
+// after looking for an update. Without a launcher it starts exe directly.
+func makeShortcut(launcher, exe string) (string, error) {
 	desktop, err := windows.KnownFolderPath(windows.FOLDERID_Desktop, 0)
 	if err != nil {
 		return "", fmt.Errorf("find the desktop folder: %w", err)
@@ -73,7 +76,7 @@ func makeShortcut(exe string) (string, error) {
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
-		done <- writeShortcut(lnk, exe)
+		done <- writeShortcut(lnk, launcher, exe)
 	}()
 	if err := <-done; err != nil {
 		return "", err
@@ -81,7 +84,7 @@ func makeShortcut(exe string) (string, error) {
 	return lnk, nil
 }
 
-func writeShortcut(lnk, exe string) error {
+func writeShortcut(lnk, launcher, exe string) error {
 	// S_FALSE (1) means COM was already initialised on this thread; it still needs the matching
 	// CoUninitialize.
 	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil && err != syscall.Errno(1) {
@@ -109,7 +112,18 @@ func writeShortcut(lnk, exe string) error {
 		}
 		return nil
 	}
-	if err := set(vtSetPath, "SetPath", exe); err != nil {
+	target := exe
+	if launcher != "" {
+		target = launcher
+		if err := set(vtSetArguments, "SetArguments", "--play"); err != nil {
+			return err
+		}
+		// The launcher is a console program. Its window has nothing to show here, so it stays in the taskbar.
+		if hr := link.call(vtSetShowCmd, windows.SW_SHOWMINNOACTIVE); comFailed(hr) {
+			return fmt.Errorf("SetShowCmd failed: HRESULT 0x%08X", uint32(hr))
+		}
+	}
+	if err := set(vtSetPath, "SetPath", target); err != nil {
 		return err
 	}
 	if err := set(vtSetWorkingDir, "SetWorkingDirectory", filepath.Dir(exe)); err != nil {
@@ -138,6 +152,8 @@ func writeShortcut(lnk, exe string) error {
 	return nil
 }
 
+var procAllowSetForegroundWindow = windows.NewLazySystemDLL("user32.dll").NewProc("AllowSetForegroundWindow")
+
 // startGame starts exe from its own folder and does not wait for it. The game gets no console of its
 // own and its own process group, so closing the launcher's window does not end it.
 func startGame(exe string) error {
@@ -147,5 +163,19 @@ func startGame(exe string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	// The player clicked the launcher, so Windows would open the game's window behind the others.
+	procAllowSetForegroundWindow.Call(uintptr(cmd.Process.Pid))
+	return cmd.Process.Release()
+}
+
+// startInNewWindow starts a newer launcher, which builds its version and then starts the game.
+func startInNewWindow(launcher string) error {
+	cmd := exec.Command(launcher, "--update")
+	cmd.Dir = filepath.Dir(launcher)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	procAllowSetForegroundWindow.Call(uintptr(cmd.Process.Pid))
 	return cmd.Process.Release()
 }

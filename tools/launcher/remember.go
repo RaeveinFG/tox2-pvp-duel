@@ -18,6 +18,8 @@ type lastInputs struct {
 	USA string `json:"usa_dir,omitempty"`
 	// DLC is the decrypted DLC folder or zip the English DLC came from.
 	DLC string `json:"dlc_dir,omitempty"`
+	// Licences names the licences the player accepted, so that an update does not ask for the same ones again.
+	Licences string `json:"licences,omitempty"`
 }
 
 // lastInputsPath keeps the file next to the PvP saves (%LOCALAPPDATA%\tox2-pvp), which outlives the

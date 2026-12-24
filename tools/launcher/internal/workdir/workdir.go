@@ -172,6 +172,41 @@ func (d Dir) Remove() error {
 	return os.RemoveAll(d.Root)
 }
 
+// Clear deletes everything in the work directory except the downloads, which the next update needs again. The lock
+// must be released first, as for Remove.
+func (d Dir) Clear() error {
+	if err := d.checkOwned(); err != nil {
+		return err
+	}
+	if d.DownloadSize() == 0 {
+		return os.RemoveAll(d.Root)
+	}
+	entries, err := os.ReadDir(d.Root)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if p := filepath.Join(d.Root, e.Name()); e.Name() != markerName && p != d.Downloads() {
+			if err := os.RemoveAll(p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// DownloadSize is the size of the kept downloads in bytes.
+func (d Dir) DownloadSize() int64 {
+	var total int64
+	entries, _ := os.ReadDir(d.Downloads())
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
 // ErrLocked means another launcher process is using the work directory.
 var ErrLocked = errors.New("the work directory is in use by another launcher run")
 

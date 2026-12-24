@@ -11,6 +11,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -41,10 +43,11 @@ var (
 	sourceRepo   string
 )
 
-const usageText = `Usage: tox2-launcher [options]
+const usageText = `Usage: tox2-pvp-launcher [options]
 
 Builds the game from a decrypted disc folder (the directory that contains
-PS3_GAME) and PS3UPDAT.PUP (firmware 4.93), and places it in <game-dir>/tox2/.
+PS3_GAME) and PS3UPDAT.PUP (firmware 4.93), and places it in
+<game-dir>/tox2-pvp/.
 
 Inputs:
   --game-dir DIR        decrypted disc folder; a folder dialog opens if omitted
@@ -54,6 +57,12 @@ Inputs:
   --dlc-dir DIR|ZIP     your decrypted DLC (the BLJS10188 folder) or the DLC English
                         patch's zip, for the DLC in English; needs --usa-dir
   --no-dialogs          never open a dialog; a missing input is a usage error
+
+Playing and updating:
+  --play                start the game next to this launcher; asks first if a newer version
+                        is out. The desktop shortcut uses this
+  --update              build this version with the files of the last run, without asking for
+                        them again, and start the game
 
 Build:
   --work-dir DIR        work directory (ASCII only, no spaces, at most 90 characters)
@@ -83,6 +92,7 @@ type options struct {
 	forceXwin, acceptLicenses bool
 	skipGameInput, keepWork   bool
 	noDialogs                 bool
+	play, update              bool
 	sourceRepo, sourceRef     string
 	showVersion, showLicenses bool
 }
@@ -96,7 +106,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
-	if owns {
+	// A start from the shortcut shows its messages in windows, and an update that worked has nothing left to read.
+	quiet := slices.Contains(os.Args[1:], "--play") || code == exitOK && slices.Contains(os.Args[1:], "--update")
+	if owns && !quiet {
 		ui.PressEnterToClose()
 	}
 	restore()
@@ -119,6 +131,8 @@ func parseArgs(args []string) (options, error) {
 	fs.BoolVar(&o.skipGameInput, "skip-gameinput", false, "")
 	fs.BoolVar(&o.keepWork, "keep-work-dir", false, "")
 	fs.BoolVar(&o.noDialogs, "no-dialogs", false, "")
+	fs.BoolVar(&o.play, "play", false, "")
+	fs.BoolVar(&o.update, "update", false, "")
 	fs.StringVar(&o.sourceRepo, "source-repo", "", "")
 	fs.StringVar(&o.sourceRef, "source-ref", "", "")
 	fs.BoolVar(&o.showVersion, "version", false, "")
@@ -162,6 +176,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if o.showLicenses {
 		fmt.Fprint(stdout, licensesText)
 		return exitOK
+	}
+
+	if o.play {
+		return play(ctx, releasesURL(sourceRepo, o.sourceRepo), stderr)
 	}
 
 	if repo == "" || ref == "" {
@@ -208,7 +226,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		launcherCommit: sourceCommit,
 	}
 	f.releasesURL = releasesURL(sourceRepo, o.sourceRepo)
+	if code, handled := f.offerNewer(ctx, args); handled {
+		return code
+	}
 	return f.run(ctx)
+}
+
+// play starts the game that lies next to this launcher.
+func play(ctx context.Context, releases string, stderr io.Writer) int {
+	own, err := os.Executable()
+	if err != nil {
+		fmt.Fprintf(stderr, "tox2-launcher: %v\n", err)
+		return exitFailure
+	}
+	u, err := newUpdater(releases, ui.NewConsoleProgress(io.Discard))
+	if err != nil {
+		fmt.Fprintf(stderr, "tox2-launcher: %v\n", err)
+		return exitFailure
+	}
+	return u.play(ctx, filepath.Join(filepath.Dir(own), "bin"))
 }
 
 // releasesURL returns the page of launcher releases, derived from the injected
