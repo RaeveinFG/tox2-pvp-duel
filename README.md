@@ -46,7 +46,7 @@ Grab the latest launcher from the [Releases page](https://github.com/RaeveinFG/t
 
 ## Credits
 
-- **RaeveinFG** — testing, balance, HUD pack and menu pieces.
+- **RaeveinFG** — testing, ideas, balance, HUD pack and menu pieces.
 - **Raven** — the PvP menu and trainer foundation, the AC and critical-hit research, the HUD design, the
   English patch method, and the DLC English translation.
 - **yuias** — TOX2-recomp, the foundation all of this stands on.
