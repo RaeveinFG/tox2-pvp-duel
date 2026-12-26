@@ -25,6 +25,7 @@
 #include "audio/audio_output.h"
 #include "core/game_faces.h"
 #include "core/game_items.h"
+#include "core/game_mode.h"
 #include "core/guest_dump.h"
 #include "core/guest_fighter.h"
 #include "core/guest_memory.h"
@@ -35,9 +36,12 @@
 #include "core/versus_title.h"
 #include "imgui.h"
 #include "lv2/vfs.h"
+#include "overlay/chase_mark.h"
+#include "overlay/tc_counter.h"
 #include "pvp_menu/pvp_menu.h"
 #include "render/render_scale.h"
 #include "rsx/rsx_state.h"
+#include "tox2/second_record.h"
 
 namespace tox2 {
 
@@ -409,11 +413,11 @@ void drawUnimplemented(const OverlayState& state, const OverlaySources& sources)
     ImGui::Text("dropped (table full) %llu", asUll(state.unimplemented_dropped));
 }
 
-// Names by the game's character id (status object +0x08), the US spellings.
-const char* pvpCharacterName(std::uint32_t character) {
+// Names by the game's character id (status object +0x08), the US spellings. `guest`: which guest that Ludger is.
+const char* pvpCharacterName(std::uint32_t character, std::optional<std::size_t> guest = {}) {
     static constexpr std::array<const char*, 10> kNames = {"?",     "Jude", "Milla", "Alvin", "Elize",
                                                            "Rowen", "Leia", "Gaius", "Muzet", "Ludger"};
-    if (character == kLudger && yuriActive()) return "Yuri";
+    if (guest) return guestFighter(*guest).name.c_str();
     return character < kNames.size() ? kNames[character] : "?";
 }
 
@@ -508,8 +512,9 @@ const GameItems& gameItems() {
         read.weapons = loadGameWeapons(*usrdir);
         const VfsResolution dlc = resolveVfs("/dev_hdd0/game/BLJS10188/USRDIR");
         read.costumes = loadGameCostumes(*usrdir, dlc.status == VfsStatus::Ok ? dlc.host : std::filesystem::path());
-        logInfo("LOCALVS: {} weapons and {} costumes read from the game's files", read.weapons.size(),
-                read.costumes.size());
+        logInfo("LOCALVS: {} weapons and {} costumes read from the game's files, {} costumes not offered",
+                read.weapons.size(), read.costumes.size(),
+                std::ranges::count(read.costumes, true, &GameCostume::left_out));
         return read;
     }();
     return items;
@@ -532,15 +537,45 @@ WeaponCatalog loadLocalVsWeapons() {
 // The outfit whose model files Yuri's stand in for: Ludger's Gambler Outfit. Not the default one, which the game loads
 // at the title screen and then keeps, so a swap would not show.
 constexpr std::uint32_t kYuriCostume = 0x40000a3;
-// Ludger's own hair. Early in the story his hair slot is empty, and then the game takes the variant of the outfit that
-// brings its hair along: another skeleton and other pieces, which Yuri's do not fit. In Yuri's files this hair has
-// nothing to show.
-constexpr std::uint32_t kLudgerHair = 0x400005f;
+// The hair of that outfit. With it the game takes the variant of the outfit that brings its hair along, which is the
+// one that Yuri's files stand in for.
+constexpr std::uint32_t kYuriHair = 0x40000c9;
+// How the names of the outfits start that are made for a guest ("Yuri: "). The game knows only Ludger, so they are
+// among his.
+static std::string guestCostumeName(const GuestFighter& guest) { return guest.name + ": "; }
 
 CostumeCatalog loadLocalVsCostumes() {
     CostumeCatalog catalog{};
+    // Yuri also when his folder is missing: his outfits can be installed without him.
+    std::vector<GuestFighter> guests = guestFighters();
+    guests.emplace_back();
+    const std::span<const GuestFighter> loaded = loadedGuests();
     for (const GameCostume& costume : gameItems().costumes) {
         if (costume.character < kFirstCharacter || costume.character > kLastCharacter) continue;
+        // Online too: the other PC gets this list, and only what both lists have can be picked.
+        if (costume.left_out) continue;
+        const auto owner = std::ranges::find_if(guests, [&costume](const GuestFighter& guest) {
+            return costume.name.starts_with(guestCostumeName(guest));
+        });
+        if (costume.character == kLudger && owner != guests.end()) {
+            // Their skeleton is that guest's: with the motions of Ludger or another guest they would look wrong.
+            const auto guest = std::ranges::find(loaded, owner->id, &GuestFighter::id);
+            if (!yuriAvailable() || guest == loaded.end()) continue;
+            std::vector<CostumeOption>& theirs =
+                    catalog[guestCostumeList(static_cast<std::size_t>(guest - loaded.begin()))];
+            // Any other outfit gets the hair of the slot on top. The model of kYuriHair is Yuri's own hair when his
+            // folder is loaded, so a guest whose outfits have their hair would wear his as well.
+            const bool hair = hasHairModel(*guest);
+            CostumeOption option{costume.item, hair ? kYuriHair : 0u, costume.dlc, "Default", !hair};
+            if (costume.item == guest->outfit) {
+                theirs.insert(theirs.begin(), std::move(option));
+                continue;
+            }
+            if (theirs.empty() && guest->outfit == 0) theirs.push_back({kYuriCostume, kYuriHair, 0, "Default"});
+            option.name = costume.name.substr(guestCostumeName(*owner).size());
+            theirs.push_back(std::move(option));
+            continue;
+        }
         catalog[costume.character].push_back({costume.item, costume.hair, costume.dlc, costume.name});
     }
     // After a fight the leader walks the field in the model he fought with, and the next fight finds that one under the
@@ -574,17 +609,21 @@ constexpr std::uint32_t kChargePlusOn = 0x45a0u;
 constexpr std::uint32_t kChargePlusLearned = 0x4520u;
 constexpr std::uint32_t kFirstChargePlusBit = 0x04000000u;
 
-bool applyChargePlus(std::uint32_t level) {
-    const auto on = readCharacterWords(kAlvin, kChargePlusOn, 1);
-    const auto learned = readCharacterWords(kAlvin, kChargePlusLearned, 1);
+// `record` is Alvin's, or player 2's own when both players are Alvin.
+bool applyChargePlus(std::uint32_t record, std::uint32_t level) {
+    const auto on = readCharacterWords(record, kChargePlusOn, 1);
+    const auto learned = readCharacterWords(record, kChargePlusLearned, 1);
     if (!on || !learned) return false;
     const std::uint32_t skills = chargePlusSkills(level);
     const std::uint32_t wanted = ((1u << skills) - 1u) * kFirstChargePlusBit;
     logInfo("LOCALVS: Alvin level {}: {} Charge Plus skills", level, skills);
     const RecordFields fields{{kChargePlusOn, ((*on)[0] & ~(7u * kFirstChargePlusBit)) | wanted},
-                             {kChargePlusLearned, (*learned)[0] | wanted}};
-    return writeCharacterFields(kAlvin, fields);
+                              {kChargePlusLearned, (*learned)[0] | wanted}};
+    return writeCharacterFields(record, fields);
 }
+
+// Fully used, as the game counts it.
+constexpr std::uint32_t kAllArteUses = 9999u;
 
 // Every arte of all nine characters to `uses` (use count slot: record +0x514 + 4 * the arte's attack number, checked
 // against snapshots of all nine). Returns how many characters were written. The counts alone never block saving
@@ -607,33 +646,96 @@ int setAllArteUses(std::uint32_t uses) {
 
 }  // namespace
 
-// Yuri's pictures over Ludger's in the game's video memory, or Ludger's back.
-static void exchangePictures(bool yuri) {
+// The pictures of a guest over Ludger's in the game's video memory, or Ludger's back.
+static void exchangePictures(std::optional<std::size_t> guest) {
     GuestMemory& memory = process().memory;
     if (!memory.isCommitted(kRsxLocalBase, kRsxLocalSize)) return;
-    setYuriPictures({memory.base() + kRsxLocalBase, kRsxLocalSize}, yuri, [](std::uint32_t hash) {
+    const auto read = [](std::uint32_t hash) {
         const auto usrdir = gameUsrdir();
         return usrdir ? readGameFileByHash(*usrdir, hash) : std::nullopt;
-    });
+    };
+    setYuriPictures({memory.base() + kRsxLocalBase, kRsxLocalSize}, guest.has_value(), read, guest.value_or(0));
 }
 
-// Yuri's files, pictures and arte rows for Ludger's, or Ludger's back.
-static bool exchangeYuri(bool yuri) {
+// Yuri's outfit and the guests' rows in the game's tables for a fight with them at `positions`, or Ludger's outfit
+// back. The game has one picture per character, so Ludger keeps his while he fights as well, and of two guests player
+// 1's has theirs.
+static bool exchangeYuri(const YuriPositions& positions, bool ludger_too) {
+    const std::uint8_t first = positions[0] != 0 ? positions[0] : positions[1];
+    const bool yuri = first != 0;
     const bool was_in = yuriActive();
     if (!setYuri(yuri)) return false;
     if (yuri != was_in) requestUnusedFilesDropped();
-    exchangePictures(yuri);
-    setYuriArteRows(process().memory.base(), yuri);
-    return true;
+    exchangePictures(yuri && !ludger_too ? std::optional<std::size_t>(first - 1u) : std::nullopt);
+    return setYuriTables(process().memory.base(), positions, ludger_too);
 }
 
-constexpr const char* kYuriName = "Yuri";
-// The name in Ludger's record before Yuri's went in; empty while it is his own.
+// The guests' artes have numbers of their own, which the Versus build does not know: here a guest learns them in
+// `record`, the computer may use them when it plays that fighter, and each counts as used `uses` times. And of Ludger's
+// three weapons a guest has the first one only.
+static bool learnYuriArtes(std::uint32_t record, const GuestFighter& guest, std::uint32_t uses) {
+    constexpr std::uint32_t kLearned = 0x114u;
+    constexpr std::uint32_t kUses = 0x514u;
+    constexpr std::uint32_t kComputerArtes = 0x4b20u;  // once for each of the four strategies
+    constexpr std::uint32_t kStrategies = 4u;
+    constexpr std::uint32_t kBitsBytes = 0x200u;
+    const auto ludger = std::ranges::find(kArteNumbers, kLudger, &ArteNumbers::character);
+    if (ludger == kArteNumbers.end()) return false;
+    RecordFields fields(kOnlyTheFirstWeapon.begin(), kOnlyTheFirstWeapon.end());
+    std::map<std::uint32_t, std::uint32_t> bits;  // offset -> the bits to set there
+    for (const std::uint16_t attack : ludger->attacks) {
+        const std::uint32_t number = yuriNumber(attack, guest.numbers);
+        fields.emplace_back(kUses + number * 4u, uses);
+        const std::uint32_t word = number / 32u * 4u;
+        bits[kLearned + word] |= 1u << (number % 32u);
+        for (std::uint32_t strategy = 0; strategy < kStrategies; ++strategy)
+            bits[kComputerArtes + strategy * kBitsBytes + word] |= 1u << (number % 32u);
+    }
+    for (const auto& [offset, wanted] : bits) {
+        const auto now = readCharacterWords(record, offset, 1);
+        if (!now) return false;
+        fields.emplace_back(offset, (*now)[0] | wanted);
+    }
+    return writeCharacterFields(record, fields, false);
+}
+
+// Two fighters of the same character at the same level wear the same weapon item, and a skin belongs to the item. So
+// player 2 gets a copy of it, made out of another weapon of that kind which nobody in the fight has.
+static bool giveOwnWeapon(const LocalVsModel& model, std::uint32_t record, std::uint32_t weapon) {
+    const std::vector<GameWeapon>& weapons = gameItems().weapons;
+    const std::uint32_t number = weapon & ~kWeaponItemBase;
+    const auto own = std::ranges::find(weapons, number, &GameWeapon::number);
+    if (own == weapons.end()) return false;
+    const auto is_skin = [&](std::uint32_t other) {
+        const WeaponOption* const first = model.skin(0);
+        const WeaponOption* const second = model.skin(1);
+        return (first != nullptr && first->number == other) || (second != nullptr && second->number == other);
+    };
+    for (const GameWeapon& other : weapons) {
+        if (other.list != own->list || other.number == number || is_skin(other.number)) continue;
+        const std::uint32_t item = kWeaponItemBase | other.number;
+        if (!copyWeapon(weapon, item)) continue;
+        RecordFields fields;
+        for (const std::uint32_t slot :
+             {kWeaponSlotOffset, kLudgerSwordsCopy, ludgerArteSet(LudgerWeapon::DualSwords)}) {
+            const auto worn = readCharacterWords(record, slot, 1);
+            if (worn && (*worn)[0] == weapon) fields.emplace_back(slot, item);
+        }
+        return writeCharacterFields(record, fields);
+    }
+    return false;
+}
+
+// The name in Ludger's record before a guest's went in; empty while it is his own.
 static std::string g_ludger_name;
 
 static void putLudgerNameBack() {
     // A save loaded since then has brought its own name.
-    if (!g_ludger_name.empty() && readCharacterName(kLudger) == kYuriName) writeCharacterName(kLudger, g_ludger_name);
+    const std::span<const GuestFighter> guests = loadedGuests();
+    if (!g_ludger_name.empty() &&
+        std::ranges::find(guests, readCharacterName(kLudger), &GuestFighter::name) != guests.end()) {
+        writeCharacterName(kLudger, g_ludger_name);
+    }
     g_ludger_name.clear();
 }
 
@@ -643,16 +745,17 @@ std::optional<std::vector<std::uint8_t>> ownVersusBuild() {
     return makeVersusBuild(artes);
 }
 
-// The level, the values that go with it and the gear.
-static std::optional<std::string> raiseFighter(const LocalVsModel& model, std::uint32_t character, std::uint32_t level,
-                                               CharacterVersion version) {
+// The level, the values that go with it and the gear, for `character` into `record`: their own one, or player 2's when
+// both players have the same character.
+static std::optional<std::string> raiseFighter(const LocalVsModel& model, std::uint32_t record, std::uint32_t character,
+                                               std::uint32_t level, CharacterVersion version) {
     const std::optional<LevelStats> stats = levelStats(growthTable(character), level);
     if (!stats) return "The game's values for this level could not be read.";
-    if (!writeCharacterFields(character, levelFields(*stats, level))) {
+    if (!writeCharacterFields(record, levelFields(*stats, level))) {
         return "The character record could not be written.";
     }
     if (const std::optional<RecordFields> set = gearFields(character, level, version)) {
-        if (!writeCharacterFields(character, *set)) return "The gear could not be equipped.";
+        if (!writeCharacterFields(record, *set)) return "The gear could not be equipped.";
         return std::nullopt;
     }
     // A level without a set: the weapon the character starts the game with.
@@ -669,16 +772,25 @@ static std::optional<std::string> raiseFighter(const LocalVsModel& model, std::u
                         kWeaponItemBase | (hammer ? hammer->number : kLudgerStartHammer)});
         slot.push_back({ludgerArteSet(LudgerWeapon::Guns), kWeaponItemBase | (guns ? guns->number : kLudgerStartGuns)});
     }
-    if (!writeCharacterFields(character, slot)) return "The weapon could not be equipped.";
+    if (!writeCharacterFields(record, slot)) return "The weapon could not be equipped.";
     return std::nullopt;
 }
 
 std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model, std::span<const std::uint8_t> build) {
     const std::optional<std::vector<std::uint32_t>> found = readPartyList();
     if (!found) return "Load a save first: the party list is not there yet.";
+    // Two of the same character are in the party only while a Versus duel runs (trimLocalVsParty).
+    const bool twice = model.pick(0).character == model.pick(1).character;
+    if (twice && !versusMode()) return "Two of the same fighter meet in the Versus menu only.";
+    endSecondRecord();
     // Before anything loads a model. Also takes Yuri's files out again when nobody picked him.
-    const bool yuri = model.pick(0).yuri || model.pick(1).yuri;
-    if (!exchangeYuri(yuri)) return "Yuri's files could not be put in (see the log).";
+    const auto guest_at = [&model](int player) {
+        const PlayerPick& pick = model.pick(player);
+        return static_cast<std::uint8_t>(pick.yuri ? pick.guest + 1 : 0);
+    };
+    const YuriPositions guests{guest_at(0), guest_at(1)};
+    const bool ludger_too = twice && (guests[0] == 0) != (guests[1] == 0);
+    if (!exchangeYuri(guests, ludger_too)) return "The guest's files could not be put in (see the log).";
     putLudgerNameBack();
     // Both players start from the same characters and bag, the Versus build; online it is the host's on both PCs. The
     // picks below then go on top of it.
@@ -691,15 +803,23 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model, std::spa
     if (!applyVersusBuild(build, own ? "the Versus build of this PC" : "the Versus build of the host")) {
         return "The Versus build could not be applied (see the log).";
     }
-    if (yuri) {
-        g_ludger_name = readCharacterName(kLudger);
-        writeCharacterName(kLudger, kYuriName);
-    }
     // Versus default (RaeveinFG, 2026-12-20): every arte fully used, so all mastery bonuses are on for everyone. The
     // build above is in memory only and blocks saving, so the save's own counts are untouched.
-    if (setAllArteUses(9999u) != static_cast<int>(kArteNumbers.size())) return "The arte uses could not be set.";
+    if (setAllArteUses(kAllArteUses) != static_cast<int>(kArteNumbers.size())) return "The arte uses could not be set.";
+    if (twice && !startSecondRecord(model.pick(1).character)) return "Player 2's fighter could not be made.";
+    const auto record_of = [&](int player) {
+        return recordOfPlayer(static_cast<std::size_t>(player), model.pick(player).character);
+    };
+    for (int player = 0; player < 2; ++player) {
+        if (!model.pick(player).yuri) continue;
+        const GuestFighter& guest = guestFighter(model.pick(player).guest);
+        if (record_of(player) == kLudger) g_ludger_name = readCharacterName(kLudger);
+        writeCharacterName(record_of(player), guest.name);
+        if (!learnYuriArtes(record_of(player), guest, kAllArteUses))
+            return std::format("{}'s artes could not be set.", guest.name);
+    }
     std::vector<std::uint32_t> list = *found;
-    for (std::uint32_t position = 0; position < 2; ++position) {
+    for (std::uint32_t position = 0; position < (twice ? 1u : 2u); ++position) {
         const std::uint32_t character = model.pick(static_cast<int>(position)).character;
         const auto other = std::find(list.begin(), list.end(), character);
         if (other != list.end()) *other = list[position];
@@ -717,26 +837,35 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model, std::spa
     for (const ArteNumbers& each : kArteNumbers) {
         std::uint32_t level = higher_level;
         CharacterVersion version = CharacterVersion::Balanced;
-        for (int player = 0; player < 2; ++player) {
+        for (int player = 0; player < (twice ? 1 : 2); ++player) {
             const PlayerPick& pick = model.pick(player);
             if (pick.character != each.character) continue;
             level = pick.level();
             version = pick.version;
         }
-        if (const auto problem = raiseFighter(model, each.character, level, version)) return problem;
+        if (const auto problem = raiseFighter(model, each.character, each.character, level, version)) return problem;
+    }
+    if (twice) {
+        const PlayerPick& pick = model.pick(1);
+        if (const auto problem = raiseFighter(model, kSecondRecord, pick.character, pick.level(), pick.version)) {
+            return problem;
+        }
     }
     for (int player = 0; player < 2; ++player) {
         const PlayerPick& pick = model.pick(player);
         // Balanced Ludger keeps his three weapons, the arte button and the right stick, but nothing with L1 held. Yuri
         // has one weapon, so he keeps the L1 artes like everyone else.
         if (pick.character != kLudger || pick.yuri || pick.version != CharacterVersion::Balanced) continue;
-        if (!writeCharacterFields(kLudger, ludgerL1ClearFields())) return "Ludger's artes could not be written.";
+        if (!writeCharacterFields(record_of(player), ludgerL1ClearFields())) {
+            return "Ludger's artes could not be written.";
+        }
     }
     const auto balanced = [&](int player) {
         return model.pick(player).character == kLudger && !model.pick(player).yuri &&
                model.pick(player).version == CharacterVersion::Balanced;
     };
-    setLudgerL1Lock(balanced(0) || balanced(1));
+    // The lock watches Ludger's own record, which is player 1's when both are Ludger.
+    setLudgerL1Lock(balanced(0) || (balanced(1) && !twice));
     const auto level = static_cast<int>(std::max(model.pick(0).level(), model.pick(1).level()));
     setPvpLevelDamagePercent(damageForLevel(level));
     if (pvpDamageAuto()) logInfo("LOCALVS: damage Auto, level {}: {}%", level, damageForLevel(level));
@@ -746,10 +875,18 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model, std::spa
     if (!allGearGiven()) giveAllGear();
     // The skins go on last, over the weapon in the slot.
     resetWeaponLooks();
+    if (twice && (model.skin(0) != nullptr || model.skin(1) != nullptr)) {
+        const auto first = readCharacterWords(record_of(0), kWeaponSlotOffset, 1);
+        const auto second = readCharacterWords(record_of(1), kWeaponSlotOffset, 1);
+        if (!first || !second) return "The weapon skin could not be put on.";
+        if ((*first)[0] == (*second)[0] && !giveOwnWeapon(model, record_of(1), (*second)[0])) {
+            return "Player 2's weapon could not be made.";
+        }
+    }
     for (int player = 0; player < 2; ++player) {
         const WeaponOption* skin = model.skin(player);
         if (skin == nullptr) continue;
-        const auto worn = readCharacterWords(model.pick(player).character, kWeaponSlotOffset, 1);
+        const auto worn = readCharacterWords(record_of(player), kWeaponSlotOffset, 1);
         if (!worn) return "The weapon skin could not be put on.";
         const std::uint32_t weapon = (*worn)[0];
         const bool done = model.pick(player).yuri ? setWeaponModel(weapon, yuriSwordModel(skin->number))
@@ -757,22 +894,27 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model, std::spa
         if (!done) return "The weapon skin could not be put on.";
     }
     for (int player = 0; player < 2; ++player) {
-        if (model.pick(player).yuri) {
-            if (!writeCharacterFields(
-                        kLudger, RecordFields{{kCostumeSlotOffset, kYuriCostume}, {kHairSlotOffset, kLudgerHair}})) {
-                return "Yuri's model could not be put on.";
+        const CostumeOption* costume = model.costume(player);
+        if (costume == nullptr && model.pick(player).yuri) {
+            const GuestFighter& guest = guestFighter(model.pick(player).guest);
+            // An outfit of their own is on the list, unless its costume pack is missing.
+            if (guest.outfit != 0) return std::format("{}'s costume pack is not installed.", guest.name);
+            if (!writeCharacterFields(record_of(player),
+                                      RecordFields{{kCostumeSlotOffset, kYuriCostume}, {kHairSlotOffset, kYuriHair}})) {
+                return std::format("{}'s model could not be put on.", guest.name);
             }
             continue;
         }
-        const CostumeOption* costume = model.costume(player);
         if (costume == nullptr) continue;
         RecordFields worn = {{kCostumeSlotOffset, costume->item}};
-        if (costume->hair != 0) worn.push_back({kHairSlotOffset, costume->hair});
-        if (!writeCharacterFields(model.pick(player).character, worn)) return "The costume could not be put on.";
+        if (costume->hair != 0 || costume->empty_hair) worn.push_back({kHairSlotOffset, costume->hair});
+        if (!writeCharacterFields(record_of(player), worn)) return "The costume could not be put on.";
     }
     for (int player = 0; player < 2; ++player) {
         const PlayerPick& pick = model.pick(player);
-        if (pick.character == kAlvin && !applyChargePlus(pick.level())) return "Alvin's skills could not be set.";
+        if (pick.character == kAlvin && !applyChargePlus(record_of(player), pick.level())) {
+            return "Alvin's skills could not be set.";
+        }
     }
     for (int player = 0; player < 2; ++player) {
         // ControlMode holds the game's own values; the duel writes them once its battle is up.
@@ -792,11 +934,11 @@ std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model, std::spa
             extra += describe("starting weapon", model.startingWeapon(pick.character));
         }
         if (const WeaponOption* skin = model.skin(player)) extra += std::format(", skin {}", skin->name);
-        if (const CostumeOption* costume = pick.yuri ? nullptr : model.costume(player)) {
+        if (const CostumeOption* costume = model.costume(player)) {
             extra += std::format(", costume {:#x} {}", costume->item, costume->name);
         }
         extra += std::format(", control {}", controlModeName(pick.control));
-        logInfo("LOCALVS: P{} {} level {}{}", player + 1, pickName(pick), pick.level(), extra);
+        logInfo("LOCALVS: P{} {} level {}{}", player + 1, model.name(player), pick.level(), extra);
     }
     return std::nullopt;
 }
@@ -877,7 +1019,7 @@ public:
         for (const PvpActorInfo& info : pvpSnapshot()) {
             if (info.enemy || info.slot >= kPvpPartySlots) continue;
             out.push_back(pvp::Fighter{.slot = info.slot,
-                                       .name = info.character != 0 ? pvpCharacterName(info.character)
+                                       .name = info.character != 0 ? pvpCharacterName(info.character, info.guest)
                                                                    : std::format("Member {}", info.slot + 1),
                                        .hp = info.hp,
                                        .hp_known = info.character != 0});
@@ -1058,7 +1200,8 @@ public:
         for (std::uint32_t slot = 0; slot < kPvpPartySlots; slot++) {
             std::string name = std::format("Member {}", slot + 1);
             for (const PvpActorInfo& info : actors) {
-                if (!info.enemy && info.slot == slot && info.character != 0) name = pvpCharacterName(info.character);
+                if (!info.enemy && info.slot == slot && info.character != 0)
+                    name = pvpCharacterName(info.character, info.guest);
             }
             const std::string label = std::format("{} hostile##h{}", name, slot);
             bool hostile = pvpHostile(slot);
@@ -1100,6 +1243,8 @@ bool trimLocalVsParty() {
     const std::optional<std::vector<std::uint32_t>> list = readPartyList();
     if (!list || list->size() < 4) return false;
     g_party_before_trim = list;
+    // Two of the same character: the second one stands in the list for this battle only.
+    if (secondRecordOn() && !writePartyMember(kTox2SecondPosition, (*list)[0])) return false;
     for (std::uint32_t position = 2; position < 4; ++position) {
         if (!writePartyMember(position, 0)) return false;
     }
@@ -1109,12 +1254,14 @@ bool trimLocalVsParty() {
 
 void restoreLocalVsParty() {
     resetWeaponLooks();
-    exchangeYuri(false);
+    exchangeYuri({}, false);
     putLudgerNameBack();
+    const bool twice = secondRecordOn();
+    endSecondRecord();
     if (!g_party_before_trim) return;
     const std::vector<std::uint32_t> list = *g_party_before_trim;
     g_party_before_trim.reset();
-    for (std::uint32_t position = 2; position < 4 && position < list.size(); ++position) {
+    for (std::uint32_t position = twice ? 1 : 2; position < 4 && position < list.size(); ++position) {
         writePartyMember(position, list[position]);
     }
     logInfo("LOCALVS: party positions 3 and 4 restored");
@@ -1312,8 +1459,8 @@ void drawPvpHud(const OverlayState& state) {
                 return !info.enemy && info.slot == slot;
             });
             if (found == actors.end()) continue;
-            std::string name =
-                    found->character != 0 ? pvpCharacterName(found->character) : std::format("Member {}", slot + 1);
+            std::string name = found->character != 0 ? pvpCharacterName(found->character, found->guest)
+                                                     : std::format("Member {}", slot + 1);
             std::transform(name.begin(), name.end(), name.begin(),
                            [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
             const bool hostile = pvpHostile(slot);
@@ -1397,12 +1544,6 @@ void drawPvpHud(const OverlayState& state) {
         ImGui::SameLine();
         if (pvp::choice(theme, pvpInfiniteTp() ? "Infinite##hudtp" : "Normal##hudtp", pvpInfiniteTp())) {
             setPvpInfiniteTp(!pvpInfiniteTp());
-        }
-        ImGui::SameLine();
-        ImGui::TextColored(rgb(kHudMuted), "  BACK OFF");
-        ImGui::SameLine();
-        if (pvp::choice(theme, pvpBackOff() ? "On##hudbackoff" : "Off##hudbackoff", pvpBackOff())) {
-            setPvpBackOff(!pvpBackOff());
         }
         ImGui::TextColored(rgb(kHudMuted), "AC");
         ImGui::SameLine();
@@ -1489,7 +1630,35 @@ struct HudRect {
 std::array<HudRect, static_cast<std::size_t>(HudPiece::Count)> g_hud_rects{};
 bool g_hud_parsed = false;  // set by appendVersusHudArt, read once the texture is handed over
 bool g_hud_art = false;     // the texture holds the pieces
-HudRect g_yuri_swords;      // the pictures of his swords, all of them; empty without them
+// The pictures of each guest's swords, all of them; empty without them.
+std::array<HudRect, kMostGuests> g_yuri_swords;
+HudRect g_chase_mark;  // the pictures of the mark of a chase; empty without them
+HudRect g_tc_counter;  // the sheet of the TC counter; empty without it
+
+// Adds `pictures` as a column on the right of `atlas` and says where they are.
+HudRect appendColumn(FaceAtlas& atlas, const RgbaImage& pictures) {
+    constexpr std::uint32_t kPad = 2;  // as between the HUD pieces
+    const std::uint32_t left = atlas.width + kPad;
+    const std::uint32_t width = left + pictures.width;
+    const std::uint32_t height = std::max(atlas.height, pictures.height);
+    std::vector<std::uint8_t> wide(std::size_t{width} * height * 4, 0);
+    for (std::uint32_t row = 0; row < atlas.height; ++row) {
+        std::memcpy(wide.data() + std::size_t{row} * width * 4, atlas.rgba.data() + std::size_t{row} * atlas.width * 4,
+                    std::size_t{atlas.width} * 4);
+    }
+    for (std::uint32_t row = 0; row < pictures.height; ++row) {
+        std::memcpy(wide.data() + (std::size_t{row} * width + left) * 4,
+                    pictures.pixels.data() + std::size_t{row} * pictures.width * 4, std::size_t{pictures.width} * 4);
+    }
+    atlas.rgba = std::move(wide);
+    atlas.width = width;
+    atlas.height = height;
+    g_atlas_width = static_cast<float>(width);
+    return {.x = static_cast<float>(left),
+            .y = 0,
+            .w = static_cast<float>(pictures.width),
+            .h = static_cast<float>(pictures.height)};
+}
 }  // namespace
 
 void setVersusFaces(std::uint64_t texture, std::uint32_t present, std::uint32_t height) {
@@ -1556,67 +1725,84 @@ bool appendVersusHudArt(FaceAtlas& atlas) {
     return true;
 }
 
-bool appendYuriSwords(FaceAtlas& atlas, const RgbaImage& pictures) {
-    if (pictures.width != kYuriSwordWidth || pictures.height == 0 || pictures.height % kYuriSwordHeight != 0) {
-        logWarn("VERSUS: Yuri: {} is {}x{}, not {} wide and a multiple of {} high", kYuriSwordPictures, pictures.width,
-                pictures.height, kYuriSwordWidth, kYuriSwordHeight);
+bool appendYuriSwords(FaceAtlas& atlas, const RgbaImage& pictures, std::size_t guest) {
+    const std::uint32_t each = guestFighter(guest).sword_picture_height;
+    if (pictures.width != kYuriSwordWidth || pictures.height == 0 || pictures.height % each != 0) {
+        logWarn("VERSUS: {}: {} is {}x{}, not {} wide and a multiple of {} high", guestFighter(guest).name,
+                kYuriSwordPictures, pictures.width, pictures.height, kYuriSwordWidth, each);
         return false;
     }
-    constexpr std::uint32_t kPad = 2;  // as between the HUD pieces
-    const std::uint32_t left = atlas.width + kPad;
-    const std::uint32_t width = left + pictures.width;
-    const std::uint32_t height = std::max(atlas.height, pictures.height);
-    std::vector<std::uint8_t> wide(std::size_t{width} * height * 4, 0);
-    for (std::uint32_t row = 0; row < atlas.height; ++row) {
-        std::memcpy(wide.data() + std::size_t{row} * width * 4, atlas.rgba.data() + std::size_t{row} * atlas.width * 4,
-                    std::size_t{atlas.width} * 4);
-    }
-    for (std::uint32_t row = 0; row < pictures.height; ++row) {
-        std::memcpy(wide.data() + (std::size_t{row} * width + left) * 4,
-                    pictures.pixels.data() + std::size_t{row} * pictures.width * 4, std::size_t{pictures.width} * 4);
-    }
-    atlas.rgba = std::move(wide);
-    atlas.width = width;
-    atlas.height = height;
-    g_atlas_width = static_cast<float>(width);
-    g_yuri_swords = HudRect{.x = static_cast<float>(left),
-                            .y = 0,
-                            .w = static_cast<float>(pictures.width),
-                            .h = static_cast<float>(pictures.height)};
+    g_yuri_swords[guest] = appendColumn(atlas, pictures);
     return true;
 }
 
-bool yuriSwordLoaded(std::size_t index) {
-    return g_faces_texture != 0 && static_cast<float>((index + 1) * kYuriSwordHeight) <= g_yuri_swords.h;
+bool appendChaseMark(FaceAtlas& atlas, const RgbaImage& pictures) {
+    if (pictures.width == 0 || pictures.width != pictures.height) {
+        logWarn("VERSUS: {} is {}x{}, not a square", kChaseMarkPictures, pictures.width, pictures.height);
+        return false;
+    }
+    g_chase_mark = appendColumn(atlas, pictures);
+    return true;
 }
 
-bool drawYuriSword(ImDrawList* draw, ImVec2 min, ImVec2 max, std::size_t index) {
-    if (!yuriSwordLoaded(index)) return false;
-    constexpr auto kHeight = static_cast<float>(kYuriSwordHeight);
-    const float scale = std::min((max.x - min.x) / g_yuri_swords.w, (max.y - min.y) / kHeight);
-    const ImVec2 half(g_yuri_swords.w * scale * 0.5f, kHeight * scale * 0.5f);
+void appendTcCounter(FaceAtlas& atlas, const RgbaImage& sheet) { g_tc_counter = appendColumn(atlas, sheet); }
+
+// Where that sheet is in the texture.
+static std::optional<TcPictures> tcPictures() {
+    if (g_faces_texture == 0 || g_tc_counter.w <= 0.0f) return std::nullopt;
+    return TcPictures{.texture = static_cast<ImTextureID>(g_faces_texture),
+                      .from = {g_tc_counter.x / g_atlas_width, g_tc_counter.y / g_atlas_height},
+                      .to = {(g_tc_counter.x + g_tc_counter.w) / g_atlas_width,
+                             (g_tc_counter.y + g_tc_counter.h) / g_atlas_height}};
+}
+
+void drawChaseLinksOver(const ChaseView& view) {
+    const ImGuiViewport* screen = ImGui::GetMainViewport();
+    std::optional<MarkPictures> pictures;
+    if (g_faces_texture != 0 && g_chase_mark.w > 0.0f) {
+        pictures = MarkPictures{.texture = static_cast<ImTextureID>(g_faces_texture),
+                                .from = {g_chase_mark.x / g_atlas_width, g_chase_mark.y / g_atlas_height},
+                                .to = {(g_chase_mark.x + g_chase_mark.w) / g_atlas_width,
+                                       (g_chase_mark.y + g_chase_mark.h) / g_atlas_height}};
+    }
+    drawChaseLinks(ImGui::GetBackgroundDrawList(), view, screen->Pos,
+                   ImVec2(screen->Pos.x + screen->Size.x, screen->Pos.y + screen->Size.y), pictures);
+}
+
+bool yuriSwordLoaded(const YuriSwordPicture& sword) {
+    if (g_faces_texture == 0 || sword.guest >= loadedGuests().size()) return false;
+    const std::size_t end = (sword.index + 1) * guestFighter(sword.guest).sword_picture_height;
+    return static_cast<float>(end) <= g_yuri_swords[sword.guest].h;
+}
+
+bool drawYuriSword(ImDrawList* draw, ImVec2 min, ImVec2 max, const YuriSwordPicture& sword) {
+    if (!yuriSwordLoaded(sword)) return false;
+    const HudRect& all = g_yuri_swords[sword.guest];
+    const auto height = static_cast<float>(guestFighter(sword.guest).sword_picture_height);
+    const float scale = std::min((max.x - min.x) / all.w, (max.y - min.y) / height);
+    const ImVec2 half(all.w * scale * 0.5f, height * scale * 0.5f);
     const ImVec2 centre((min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f);
-    const float top = g_yuri_swords.y + static_cast<float>(index) * kHeight;
+    const float top = all.y + static_cast<float>(sword.index) * height;
     draw->AddImage(static_cast<ImTextureID>(g_faces_texture), ImVec2(centre.x - half.x, centre.y - half.y),
-                   ImVec2(centre.x + half.x, centre.y + half.y),
-                   ImVec2(g_yuri_swords.x / g_atlas_width, top / g_atlas_height),
-                   ImVec2((g_yuri_swords.x + g_yuri_swords.w) / g_atlas_width, (top + kHeight) / g_atlas_height));
+                   ImVec2(centre.x + half.x, centre.y + half.y), ImVec2(all.x / g_atlas_width, top / g_atlas_height),
+                   ImVec2((all.x + all.w) / g_atlas_width, (top + height) / g_atlas_height));
     return true;
 }
 
-bool drawYuriSwordDiagonal(ImDrawList* draw, ImVec2 min, float side, std::size_t index) {
-    if (!yuriSwordLoaded(index)) return false;
-    constexpr auto kHeight = static_cast<float>(kYuriSwordHeight);
+bool drawYuriSwordDiagonal(ImDrawList* draw, ImVec2 min, float side, const YuriSwordPicture& sword) {
+    if (!yuriSwordLoaded(sword)) return false;
+    const HudRect& all = g_yuri_swords[sword.guest];
+    const auto height = static_cast<float>(guestFighter(sword.guest).sword_picture_height);
     constexpr float kTurn = 0.70710678f;  // sine and cosine of 45 degrees
-    // The turned picture just fits into the square.
-    const float scale = side / ((g_yuri_swords.w + kHeight) * kTurn);
-    const float along = g_yuri_swords.w * scale * 0.5f * kTurn;
-    const float across = kHeight * scale * 0.5f * kTurn;
+    // A turned sword just fits into the square. The corners of a wider picture are empty, so they may stand out.
+    const float scale = side / ((all.w + static_cast<float>(kYuriSwordHeight)) * kTurn);
+    const float along = all.w * scale * 0.5f * kTurn;
+    const float across = height * scale * 0.5f * kTurn;
     const ImVec2 centre(min.x + side * 0.5f, min.y + side * 0.5f);
-    const float left = g_yuri_swords.x / g_atlas_width;
-    const float right = (g_yuri_swords.x + g_yuri_swords.w) / g_atlas_width;
-    const float top = (g_yuri_swords.y + static_cast<float>(index) * kHeight) / g_atlas_height;
-    const float bottom = top + kHeight / g_atlas_height;
+    const float left = all.x / g_atlas_width;
+    const float right = (all.x + all.w) / g_atlas_width;
+    const float top = (all.y + static_cast<float>(sword.index) * height) / g_atlas_height;
+    const float bottom = top + height / g_atlas_height;
     draw->AddImageQuad(static_cast<ImTextureID>(g_faces_texture),
                        ImVec2(centre.x - along - across, centre.y + along - across),
                        ImVec2(centre.x + along - across, centre.y - along - across),
@@ -1696,23 +1882,27 @@ bool drawMenuPiece(ImDrawList* draw, MenuPiece piece, ImVec2 min, ImVec2 max, fl
 
 namespace {
 
-// Whose portrait stands for `character` in the running duel: Yuri fights in Ludger's place.
-std::uint32_t faceOf(std::uint32_t character) {
-    return character == kLudger && yuriActive() && versusFaceLoaded(kYuriFace) ? kYuriFace : character;
+// Whose portrait stands for a fighter of the running duel.
+std::uint32_t faceOf(const PvpActorInfo& fighter) {
+    return fighter.guest && versusFaceLoaded(guestFace(*fighter.guest)) ? guestFace(*fighter.guest) : fighter.character;
 }
+
+// The horizontal centre of the face in each portrait, measured from the art; guests' portraits are made for 78. The
+// disc and the square share this table: the square had one of its own without the second guest and read past its end.
+constexpr std::array<float, kFacePlaces> kFaceCentreX = {88, 70, 78, 72, 74, 64, 82, 70, 70, 78, 78};
+static_assert(kFaceCentreX.back() > 0.0f, "a portrait has no centre");
 
 }  // namespace
 
 bool versusFaceLoaded(std::uint32_t character) {
-    return g_faces_texture != 0 && character >= 1 && character <= 10 &&
+    return g_faces_texture != 0 && character >= 1 && character <= static_cast<std::uint32_t>(kFacePlaces) &&
            (g_faces_present & (1u << (character - 1))) != 0;
 }
 
 bool drawFaceDisc(ImDrawList* draw, ImVec2 centre, float radius, std::uint32_t character, bool mirrored) {
     if (!versusFaceLoaded(character)) return false;
-    // The atlas holds portraits 00..09 side by side (portrait = character - 1), each 152x104. The circle shows a
-    // 100x100 square around the face; the face's horizontal centre in each picture, measured from the art.
-    constexpr std::array<float, 10> kFaceCentreX = {88, 70, 78, 72, 74, 64, 82, 70, 70, 78};
+    // The atlas holds the portraits side by side (portrait = character - 1), each 152x104. The circle shows a
+    // 100x100 square around the face.
     constexpr float kWidth = 152.0f;
     constexpr float kSide = 100.0f;
     const std::uint32_t face = character - 1;
@@ -1797,22 +1987,9 @@ void drawRoundRibbon(ImDrawList* draw, const char* text, bool pink, ImVec2 displ
     draw->AddText(face, size, at, pink ? IM_COL32(0xff, 0x4f, 0x9a, 0xff) : IM_COL32(0xf6, 0xd6, 0x82, 0xff), text);
 }
 
-// A banner piece centred across the screen, its top at design y `top`, at `scale` of its size.
-void hudBanner(ImDrawList* draw, HudPiece piece, float top, float scale, float u, float width) {
-    const HudRect& r = g_hud_rects[static_cast<std::size_t>(piece)];
-    const float atlas_w = g_atlas_width;
-    const float w = r.w * scale * u;
-    const ImVec2 p0((width - w) * 0.5f, top * u);
-    const ImVec2 p1(p0.x + w, p0.y + r.h * scale * u);
-    draw->AddImage(static_cast<ImTextureID>(g_faces_texture), p0, p1, ImVec2(r.x / atlas_w, r.y / g_atlas_height),
-                   ImVec2((r.x + r.w) / atlas_w, (r.y + r.h) / g_atlas_height));
-}
-
 // That portrait as a square from `min` to `max`, mirrored when asked. False when it is not loaded.
 bool drawFaceSquare(ImDrawList* draw, ImVec2 min, ImVec2 max, std::uint32_t character, bool mirrored) {
-    character = faceOf(character);
     if (!versusFaceLoaded(character)) return false;
-    constexpr std::array<float, 10> kFaceCentreX = {88, 70, 78, 72, 74, 64, 82, 70, 70, 78};
     constexpr float kWidth = 152.0f;
     constexpr float kSide = 100.0f;
     const std::uint32_t face = character - 1;
@@ -1860,7 +2037,7 @@ void drawVersusTopBarArt(bool declined, const std::array<std::string, 2>& player
             });
             const bool known = found != actors.end();
             const std::uint32_t hp = known ? found->hp : 0u;
-            std::string name = known && found->character != 0 ? pvpCharacterName(found->character)
+            std::string name = known && found->character != 0 ? pvpCharacterName(found->character, found->guest)
                                                               : std::format("P{}", player + 1);
             std::transform(name.begin(), name.end(), name.begin(),
                            [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
@@ -1878,7 +2055,7 @@ void drawVersusTopBarArt(bool declined, const std::array<std::string, 2>& player
             // Portrait in its frame (interior 11..139 of the 150 canvas).
             hudPiece(draw, HudPiece::PortraitFrame, 36.0f, 36.0f, 1.0f, left, u, display.x);
             {
-                const std::uint32_t character = known ? found->character : 0u;
+                const std::uint32_t character = known ? faceOf(*found) : 0u;
                 const ImVec2 a(sx(left ? 47.0f : 175.0f), 47.0f * u);
                 const ImVec2 b(a.x + 128.0f * u, 175.0f * u);
                 if (!drawFaceSquare(draw, a, b, character, !left)) {
@@ -1908,8 +2085,16 @@ void drawVersusTopBarArt(bool declined, const std::array<std::string, 2>& player
             text(20.0f * u, ImVec2(sx(800.0f), 146.0f * u),
                  ImGui::GetColorU32(knocked_out ? rgb(kPink) : rgb(kGoldBright)),
                  knocked_out ? std::string("KO") : std::format("{} HP", hp), align_in);
-            // AC in the gear, centred at (110, 110) of the 220 canvas; the dim gear when it is spent.
-            if (known) {
+            // AC in the gear, centred at (110, 110) of the 220 canvas; the dim gear when it is spent. A fighter with a
+            // gauge has that instead, with the sign for the mark of their chase.
+            if (known && found->gauge) {
+                const ImVec2 middle(sx(234.0f), (226.0f - kTcUp) * u);
+                const float across = 188.0f * kTcSize * u;
+                const std::optional<TcPictures> pictures = tcPictures();
+                drawChaseSign(draw, found->gauge->sign, middle, across, !left, pictures,
+                              static_cast<float>(ImGui::GetTime()));
+                drawTcCounter(draw, found->gauge->tc, middle, across, !left, pictures);
+            } else if (known) {
                 hudPiece(draw, found->ac == 0 ? HudPiece::AcGearEmpty : HudPiece::AcGear, 124.0f, 116.0f, 1.0f, left, u,
                          display.x);
                 const ImVec2 centre(sx(234.0f), 226.0f * u);
@@ -2064,7 +2249,7 @@ void drawVersusTopBar(bool declined, const std::array<std::string, 2>& players) 
             std::string name = std::format("P{}", player + 1);
             if (found != actors.end()) {
                 hp = found->hp;
-                if (found->character != 0) name = pvpCharacterName(found->character);
+                if (found->character != 0) name = pvpCharacterName(found->character, found->guest);
             }
             std::transform(name.begin(), name.end(), name.begin(),
                            [](unsigned char ch) { return static_cast<char>(std::toupper(ch)); });
@@ -2142,7 +2327,7 @@ void drawVersusTopBar(bool declined, const std::array<std::string, 2>& players) 
             // The character's portrait from the player's own game files; the player tag when it is missing. P2's
             // portrait is mirrored so the two look at each other.
             {
-                const std::uint32_t character = faceOf(found != actors.end() ? found->character : 0u);
+                const std::uint32_t character = found != actors.end() ? faceOf(*found) : 0u;
                 if (!drawFaceDisc(draw, medal, 60.0f * u, character, !left)) {
                     text(34.0f * u, medal, ImGui::GetColorU32(rgb(0x9ca3af)), std::format("P{}", player + 1), 0.5f);
                 }
@@ -2456,6 +2641,28 @@ void drawSpeechLine(std::uint32_t face, const char* name, const char* text) {
         draw->AddText(font, kTextSize * u, ImVec2(left, from.y + 46.0f * u), IM_COL32_WHITE, text);
     }
     ImGui::End();
+}
+
+void drawKnockOutLine(int player) {
+    // By the game's character id, see pvpCharacterName.
+    constexpr std::array<const char*, 10> kLines = {"",
+                                                    "I still have so much to learn...",
+                                                    "So even I have limits...",
+                                                    "Guess my luck ran out.",
+                                                    "Teepo... we lost...",
+                                                    "These old bones need a rest.",
+                                                    "Aww, I was so close!",
+                                                    "You have earned this victory.",
+                                                    "Oh my... that wasn't very nice.",
+                                                    "Not... yet..."};
+    const std::uint32_t slot = pvpBackend().playerSlot(player);
+    for (const PvpActorInfo& info : pvpSnapshot()) {
+        if (info.enemy || info.slot != slot || info.character == 0 || info.character >= kLines.size()) continue;
+        // The guests have a spoken line of their own game instead, see fn_00052ac0 in versus_combo.c.
+        if (info.guest) return;
+        drawSpeechLine(info.character, pvpCharacterName(info.character), kLines[info.character]);
+        return;
+    }
 }
 
 void drawRoundBanner(const char* text) {

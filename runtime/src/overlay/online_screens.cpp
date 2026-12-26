@@ -567,6 +567,7 @@ void DebugOverlay::startOnlineDuel(const OnlineFightSetup& setup) {
     for (std::size_t player = 0; player < artes.size(); ++player) {
         artes[player].character = setup.picks[player].character;
         artes[player].yuri = setup.picks[player].yuri;
+        artes[player].guest = setup.picks[player].guest;
         artes[player].slots = setup.artes[player];
     }
     std::optional<std::string> error;

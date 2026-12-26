@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <utility>
 
 namespace tox2 {
@@ -34,6 +36,28 @@ constexpr bool isAction(std::uint32_t action, ActorAction expected) {
     return action == static_cast<std::uint32_t>(expected);
 }
 
+// The three parts of the run to the opponent that comes before an attack out of its reach.
+constexpr bool runsUp(std::uint32_t action) { return action >= 0x28u && action <= 0x2au; }
+
+// Whether an attack has been asked for but is not far enough for the game to note the press for the next one.
+constexpr bool attackBegins(std::uint32_t action, std::uint32_t frame) {
+    constexpr std::uint32_t kNotesPresses = 6;  // its script starts four frames after the action
+    return runsUp(action) || isAction(action, ActorAction::AttackStart) ||
+           (isAction(action, ActorAction::Attack) && frame < kNotesPresses);
+}
+
+// Whether a fighter in this action does as they are told: standing, walking, running, jumping, landing and guarding.
+constexpr bool isFree(std::uint32_t action) {
+    constexpr std::uint32_t kGuarding = 0xau;
+    return action <= kGuarding;
+}
+
+// The same for a jump, of one who stands on the ground.
+constexpr bool canJump(std::uint32_t action) {
+    constexpr std::uint32_t kJumpStart = 7u, kInAir = 8u;
+    return isFree(action) && action != kJumpStart && action != kInAir;
+}
+
 constexpr bool isAttacking(std::uint32_t action) {
     return isAction(action, ActorAction::AttackStart) || isAction(action, ActorAction::Attack) ||
            isAction(action, ActorAction::Cast) || isAction(action, ActorAction::ArteRelease);
@@ -52,8 +76,8 @@ constexpr bool isReacting(std::uint32_t action) {
            isAction(action, ActorAction::Stunned) || isAction(action, ActorAction::Bound);
 }
 
-// What some of Yuri's normals do beyond the hit's own reaction (RaeveinFG, 2026-12-22). He plays through Ludger's slot,
-// so these are Ludger's attack numbers; ask only while Yuri is picked.
+// What some of Yuri's normals do beyond the hit's own reaction (RaeveinFG, 2026-12-22). By Ludger's attack numbers, see
+// yuriNumber() in core/guest_fighter.h; ask only for a hit of Yuri's.
 enum class YuriHit : std::uint8_t { Plain, LightLaunch, PickUp, Trip, Spin, TurnAround, Stagger };
 
 constexpr YuriHit yuriHit(std::uint32_t attack) {
@@ -91,6 +115,122 @@ inline float spinLength(YuriHit hit, float from, float yuri) {
 }
 constexpr float spinTurn(std::uint32_t frame, std::uint32_t frames, float length) {
     return length * static_cast<float>(std::min(frame, frames)) / static_cast<float>(frames);
+}
+
+// The normals of a guest with strings of their own, "normals=own" in kGuestAbout. In their own game a string is three
+// of them and a break attack, and each press picks its attack by the direction held (measured, 2026-12-25). What is
+// different here is in nextOwnNormal().
+enum class OwnNormal : std::uint8_t {
+    First,  // no direction, left or right
+    Second,
+    LowFirst,  // down
+    LowSecond,
+    Launcher,  // up
+    Rising,    // the second one takes her into the air as well
+    AirFirst,
+    AirSecond,
+    BreakAway,  // the fourth attack: left or right
+    BreakLaunch,
+    AirBreakAway,
+    AirBreak,
+};
+
+// Ludger's attack number whose script and row each of them has, in their order. The last two are normals of his hammer:
+// his swords have only ten.
+inline constexpr std::array<std::uint32_t, 12> kOwnNormals{0x4d5u, 0x4d9u, 0x4d8u, 0x4dcu, 0x4d6u, 0x4dau,
+                                                           0x4ddu, 0x4deu, 0x4d7u, 0x4dbu, 0x4e0u, 0x4dfu};
+
+constexpr std::uint32_t ownNormalNumber(OwnNormal normal) { return kOwnNormals[static_cast<std::size_t>(normal)]; }
+
+constexpr std::optional<OwnNormal> ownNormal(std::uint32_t attack) {
+    for (std::size_t i = 0; i < kOwnNormals.size(); ++i) {
+        if (kOwnNormals[i] == attack) return static_cast<OwnNormal>(i);
+    }
+    return std::nullopt;
+}
+
+constexpr bool isAirNormal(OwnNormal normal) {
+    return normal == OwnNormal::AirFirst || normal == OwnNormal::AirSecond || normal == OwnNormal::AirBreakAway ||
+           normal == OwnNormal::AirBreak;
+}
+
+// The motion of each of them, in their order.
+inline constexpr std::array<std::uint32_t, 12> kOwnMotions{50u, 54u, 65u, 66u, 51u, 64u, 58u, 59u, 55u, 56u, 69u, 70u};
+
+constexpr std::optional<OwnNormal> ownNormalOfMotion(std::uint32_t motion) {
+    for (std::size_t i = 0; i < kOwnMotions.size(); ++i) {
+        if (kOwnMotions[i] == motion) return static_cast<OwnNormal>(i);
+    }
+    return std::nullopt;
+}
+
+// The direction of an attack button, as the game notes it at the press.
+enum class PressDirection : std::uint32_t { None, Up, Side, Down };
+
+// A running string of these normals.
+struct OwnString {
+    std::uint32_t attacks = 0;
+    std::uint32_t in_a_row = 0;       // the last ones that came from the same direction
+    std::optional<OwnNormal> last{};  // nothing before the first
+};
+
+constexpr OwnNormal firstOfPair(OwnNormal normal) {
+    return static_cast<OwnNormal>(static_cast<std::uint8_t>(normal) & ~1u);
+}
+
+// The frames in which such a fighter goes over from one motion into the next. `frames`: what the game takes, which is 4
+// for nearly everything; where it asks for something else, that stays. The game such a guest comes from (measured,
+// 2026-12-25) takes 12 from a normal into the other one of its pair, 6 into standing, running and landing, and none
+// into another attack. Her swings here hit after 12 frames instead of 19, so 12 is 8.
+constexpr double ownBlend(std::uint32_t from, std::uint32_t to, double frames) {
+    constexpr double kUsual = 4.0;
+    constexpr double kInPair = 8.0;
+    constexpr double kToRest = 6.0;
+    constexpr std::array<std::uint32_t, 6> kAtRest{0u, 2u, 3u, 11u, 141u, 142u};  // standing, running, landing
+    constexpr auto kIsAttack = [](std::uint32_t motion) {
+        return (motion >= 50u && motion <= 70u) || (motion >= 100u && motion <= 140u);
+    };
+    if (frames != kUsual) return frames;
+    if (std::ranges::find(kAtRest, to) != kAtRest.end()) return kToRest;
+    if (!kIsAttack(from) || !kIsAttack(to)) return frames;
+    const auto last = ownNormalOfMotion(from), next = ownNormalOfMotion(to);
+    return last && next && firstOfPair(*last) == firstOfPair(*next) ? kInPair : 0.0;
+}
+
+constexpr bool isBreakAttack(OwnNormal normal) {
+    return firstOfPair(normal) == OwnNormal::BreakAway || firstOfPair(normal) == OwnNormal::AirBreakAway;
+}
+
+// The attack that a press brings next; nothing once a break attack has ended the string. Without a direction she goes
+// on swinging left and right, and with down she does the same low (RaeveinFG, 2026-12-25). From the fourth attack on up
+// and the sides bring the break attack on the ground. In the air there are only the plain swings, and how many of each
+// she has is up to the gauge (core/tc_counter.h). `strong`: with the button of the strong attacks, which in the air
+// brings a break attack at any time.
+constexpr std::optional<OwnNormal> nextOwnNormal(const OwnString& string, PressDirection direction, bool in_air,
+                                                 bool strong = false) {
+    constexpr std::uint32_t kNormals = 3u;
+    if (string.last && isBreakAttack(*string.last)) return std::nullopt;
+    // She leaves the ground in the middle of the rising attack, and what follows it is always an attack in the air.
+    if (string.last == OwnNormal::Rising) in_air = true;
+    if (strong && in_air) return OwnNormal::AirBreakAway;
+    const bool side = direction == PressDirection::Side;
+    const bool loops = direction == PressDirection::None || direction == PressDirection::Down;
+    if (string.attacks >= kNormals && !in_air && !loops) return side ? OwnNormal::BreakAway : OwnNormal::BreakLaunch;
+    OwnNormal first = OwnNormal::First;
+    if (in_air)
+        first = OwnNormal::AirFirst;
+    else if (direction == PressDirection::Up)
+        first = OwnNormal::Launcher;
+    else if (direction == PressDirection::Down)
+        first = OwnNormal::LowFirst;
+    const bool goes_on = string.last && firstOfPair(*string.last) == first;
+    const std::uint32_t second = goes_on ? string.in_a_row % 2u : 0u;
+    return static_cast<OwnNormal>(static_cast<std::uint8_t>(first) + second);
+}
+
+constexpr OwnString withOwnNormal(const OwnString& string, OwnNormal normal) {
+    const bool goes_on = string.last && firstOfPair(*string.last) == firstOfPair(normal);
+    return {.attacks = string.attacks + 1u, .in_a_row = goes_on ? string.in_a_row + 1u : 1u, .last = normal};
 }
 
 // Whether a fighter keeps their place when the two bodies touch: they are attacking and the other is being hit, so the
@@ -135,6 +275,163 @@ constexpr bool alwaysStaggers(std::uint32_t attack) {
 constexpr bool pullsOpponent(std::uint32_t action, std::uint32_t attack) {
     constexpr std::uint32_t kMillaSplash = 0x42u;
     return isAction(action, ActorAction::ArteRelease) && attack == kMillaSplash;
+}
+
+// Whether a fighter is in a step or a backstep, and whether it is still the dash itself: a step on the ground slides to
+// a stop after so many frames, a backstep is a hop until they land.
+inline constexpr std::uint32_t kDashFrames = 8u;
+constexpr bool isStep(std::uint32_t action) {
+    constexpr std::uint32_t kStep = 0xfu, kBackstep = 0x10u;
+    return action == kStep || action == kBackstep;
+}
+constexpr bool isDash(std::uint32_t action, std::uint32_t frame) {
+    constexpr std::uint32_t kStep = 0xfu;
+    return isStep(action) && (action != kStep || frame < kDashFrames);
+}
+
+// Whether a fighter with the D-pad controls starts to run in this frame of an action that the game would let end first.
+// Held free run ends a step on the ground once it has moved (RaeveinFG, 2026-12-24, for the double tap), and any held
+// direction ends a landing or the slide after a run, as in their own game (RaeveinFG, 2026-12-25).
+constexpr bool runsFromStep(std::uint32_t action, std::uint32_t frame, bool free_run, bool direction) {
+    constexpr std::uint32_t kStep = 0xfu;
+    constexpr std::uint32_t kLanding = 9u;
+    constexpr std::uint32_t kStopping = 6u;
+    return (action == kStep && !isDash(action, frame) && free_run) ||
+           ((action == kLanding || action == kStopping) && (free_run || direction));
+}
+
+// Whether such a fighter can start a dash in the direction of the left stick now: out of free run, or on the way into
+// it. RaeveinFG, 2026-12-25: "she needs dash on her free run".
+constexpr bool dashesFromRun(std::uint32_t action, bool free_run, bool on_ground) {
+    constexpr std::uint32_t kStanding = 3u, kStopping = 6u;  // free run and running are between these two
+    constexpr std::uint32_t kLanding = 9u;
+    return ((action >= kStanding && action <= kStopping) || action == kLanding) && free_run && on_ground;
+}
+
+// How far such a fighter turns to the opponent in this frame, in radians: once they stop after a run, until half a turn
+// is done, at the speed they turn with in their own game (measured, 2026-12-25). There they keep their back to the
+// opponent until the next press; RaeveinFG wants them to turn here (2026-12-25). A guard or a jump during the turn
+// brings them round within four frames, as a jump does there. Attacks and steps turn everybody at once, by the game.
+constexpr float turnAfterRunPerFrame(std::uint32_t action, std::uint32_t last_action, std::uint32_t frame) {
+    constexpr std::uint32_t kStanding = 3u, kFreeRun = 4u, kStopping = 6u, kJumpStart = 7u, kInAir = 8u,
+                            kGuarding = 0xau;
+    constexpr std::uint32_t kHalfTurnFrames = 17u, kQuickFrames = 4u;
+    constexpr float kCalm = 0.1885f;   // 10.8 degrees
+    constexpr float kQuick = 0.7854f;  // 45 degrees
+    const bool stops = action == kStopping || (action == kStanding && frame <= kHalfTurnFrames &&
+                                               (last_action == kStopping || last_action == kFreeRun));
+    if (stops) return kCalm;
+    const bool quick = action == kJumpStart || action == kInAir || action == kGuarding;
+    return quick && frame <= kQuickFrames ? kQuick : 0.0f;
+}
+
+inline constexpr float kHalfTurn = 3.14159265f;
+
+// The angle of (x, z) from the z axis, as atan2(x, z) gives it, good to 0.0001. Both PCs of a match have to get the
+// same to the last digit, and the function of the C library goes another way on another processor.
+constexpr float angleOf(float x, float z) {
+    const float across = x < 0.0f ? -x : x, along = z < 0.0f ? -z : z;
+    if (across == 0.0f && along == 0.0f) return 0.0f;
+    const bool steep = across > along;
+    const float t = steep ? along / across : across / along;
+    const float s = t * t;
+    float angle = t * (0.9998660f + s * (-0.3302995f + s * (0.1801410f + s * (-0.0851330f + s * 0.0208351f))));
+    if (steep) angle = 0.5f * kHalfTurn - angle;
+    if (z < 0.0f) angle = kHalfTurn - angle;
+    return x < 0.0f ? -angle : angle;
+}
+
+// The facing of a fighter who looks along (x, z). The game counts it from the other side.
+constexpr float facingAlong(float x, float z) { return angleOf(-x, -z); }
+
+// The facing one frame further on the way from `from` to `to`, `most` radians at most. Half a turn goes through the
+// side where the camera stands, so the player sees the fighter's face and not their back. `camera`: the angle of its
+// place, as angleOf() gives it.
+inline float turnedTowards(float from, float to, float camera, float most) {
+    constexpr float kNearlyHalf = 2.6f;
+    constexpr float kWhole = 2.0f * kHalfTurn;
+    float rest = std::remainder(to - from, kWhole);
+    if (std::fabs(rest) > kNearlyHalf) {
+        const bool rising = std::remainder(from - camera, kWhole) > 0.0f;
+        if (rising != (rest > 0.0f)) rest += rising ? kWhole : -kWhole;
+    }
+    return std::fabs(rest) <= most ? to : std::remainder(from + (rest > 0.0f ? most : -most), kWhole);
+}
+
+// Whether such a fighter stands still in this frame, because an attack of theirs begins: until its script makes the
+// first step, which is after the fourth frame at the earliest. The game lets everybody slide on with what is left of
+// the run to the opponent, or of the step of the attack before, for 60 units and more. In the game such a guest comes
+// from whoever attacks out of a run stands at once, and RaeveinFG saw her slide (2026-12-25). A jump keeps its way.
+constexpr bool standsForAttack(std::uint32_t action, std::uint32_t last_action, std::uint32_t frame, bool on_ground) {
+    constexpr std::uint32_t kFirstFrames = 4u;
+    const bool starts = isAction(action, ActorAction::AttackStart);
+    if (!starts && !(isAction(action, ActorAction::Attack) && frame < kFirstFrames)) return false;
+    // In the air only out of another attack. The second action of an attack follows the first, which had its turn.
+    return on_ground || isAction(last_action, ActorAction::Attack);
+}
+
+// The attacks that such a fighter does not stand still for, by Ludger's numbers: her running attack goes on with the
+// run it comes out of, and the two dodges, on the strong attack with up and with down, are nothing but their way to the
+// side.
+constexpr bool goesOnWithItsWay(std::uint32_t attack) {
+    constexpr std::uint32_t kDodgeUp = 0x584u, kRunningAttack = 0x585u, kDodgeDown = 0x586u;
+    return attack == kDodgeUp || attack == kRunningAttack || attack == kDodgeDown;
+}
+
+// The strong attack of such a fighter, the one that starts a chase, goes after the opponent before it hits: as far as
+// two of her neutral attacks step, but no closer than the hit needs, so that it shoves nobody who is near already
+// (RaeveinFG, 2026-12-25: "she needs a slight step further, about two swings of her neutral attack"). `strong`: the
+// attack in the air came from the button of the strong attacks. Returns how far she goes in this frame of the attack, 0
+// while she stands for the hit, and nothing for the frames and attacks that are none of this. `launches`: it is the
+// launch, which goes as far.
+constexpr std::optional<float> strongStep(std::uint32_t attack, bool strong, std::uint32_t frame, float distance,
+                                          bool launches = false) {
+    constexpr std::uint32_t kOnGround = 0x583u, kInAir = 0x4e0u;
+    constexpr float kWay = 104.0f;
+    constexpr float kNearEnough = 110.0f;  // from middle to middle
+    const bool in_air = attack == kInAir && strong;
+    if (attack != kOnGround && !in_air && !launches) return std::nullopt;
+    const std::uint32_t frames = in_air ? 8u : 11u;  // the hits are in the 9th, and in the 13th for the other two
+    if (frame == 0u || frame > frames + 1u) return std::nullopt;
+    if (frame > frames) return 0.0f;
+    return std::clamp(distance - kNearEnough, 0.0f, kWay / static_cast<float>(frames));
+}
+
+// The lift of a hit that draws a lower opponent up to the attacker (RaeveinFG, 2026-12-25: "pulls the opponent up to
+// her height"), in units a second. `own`: what the hit lifts anyway, `missing`: how far below the wanted height the
+// opponent is. Each hit of the whirl makes up half of it before the next one, so the way gets shorter from hit to hit
+// and the opponent does not jump there at once. Whoever is high enough gets the hit's own lift.
+constexpr float drawnLift(float own, float missing) {
+    constexpr float kBetweenHits = 0.1f;  // six frames
+    constexpr float kGravity = 1800.0f;
+    constexpr float kFastest = 900.0f;  // the strong attack of Ludger throws up with 914
+    if (missing <= 0.0f) return own;
+    return std::clamp(missing * 0.5f / kBetweenHits + kGravity * kBetweenHits * 0.5f, own, std::max(own, kFastest));
+}
+
+// The speed such a fighter has left after one more frame of stopping, `frame` frames into it. The game brakes everybody
+// evenly, which takes a run 33 frames and 220 units. In their own game every frame leaves 85 percent, and her clip goes
+// on after the slide until it is over (measured, 2026-12-25). The game ends the stop as soon as the speed is 0, so it
+// is a very low one until then. Speeds are in units a second.
+constexpr double stoppingSpeed(double speed, std::uint32_t frame) {
+    constexpr double kLeft = 0.85;
+    constexpr double kSlowest = 30.0;
+    constexpr double kStandsStill = 0.1;
+    constexpr std::uint32_t kClipFrames = 30u;
+    if (frame >= kClipFrames) return 0.0;
+    const double left = speed * kLeft;
+    return left < kSlowest ? kStandsStill : left;
+}
+
+// Which step a fighter comes down from while in this action: 0 a step, 1 a backstep, nothing for a jump.
+constexpr std::optional<std::size_t> landsFromStep(std::uint32_t action, std::uint32_t last_action) {
+    constexpr std::uint32_t kStep = 0xfu;
+    constexpr std::uint32_t kBackstep = 0x10u;
+    constexpr std::uint32_t kLanding = 9u;
+    const std::uint32_t from = action == kLanding ? last_action : action;
+    if (from == kStep) return 0u;
+    if (from == kBackstep) return 1u;
+    return std::nullopt;
 }
 
 // Whether a fighter in this action can be pulled. Steps dodge the pull and a fighter on the ground is left alone.
@@ -233,6 +530,9 @@ struct DamagingHit {
     std::uint32_t attacker_character = 0;
     bool arte = true;
     bool from_behind = false;
+    bool by_motion = false;  // an arte done with its motion
+    // In a chase of the attacker: what its warps leave of a hit from the front.
+    std::optional<std::uint32_t> chase_percent;
 };
 
 // What a hit of `full` damage in the game costs in a duel; `level_percent` is the share of damage at the duel's level.
@@ -240,9 +540,18 @@ constexpr std::uint32_t versusDamage(std::uint32_t full, std::uint32_t level_per
     // A back hit keeps 60 % (RaeveinFG, 2026-12-21: back hits far too strong). The game adds about 20 % from behind
     // (median of 7 Gaius attacks, 2026-12-22), so a back hit does about 0.72 times a front hit.
     constexpr std::uint32_t kBackHitPercent = 60u;
-    const std::array<std::uint32_t, 4> shares{hit.arte ? level_percent : normalAttackPercent(level_percent),
-                                              hit.from_behind ? kBackHitPercent : 100u, attackDamagePercent(hit.attack),
-                                              fighterDamagePercent(hit.attacker_character)};
+    // In a chase the fighter is behind the opponent after every other warp. There only the warps count, so this takes
+    // just the game's own 20 % off again (RaeveinFG, 2026-12-25).
+    constexpr std::uint32_t kBackHitInChase = 83u;
+    constexpr std::uint32_t kMotionPercent = 115u;  // RaeveinFG, 2026-12-25; not for buttons, right stick or L1
+    const std::array<std::uint32_t, 6> shares{hit.arte ? level_percent : normalAttackPercent(level_percent),
+                                              !hit.from_behind    ? 100u
+                                              : hit.chase_percent ? kBackHitInChase
+                                                                  : kBackHitPercent,
+                                              attackDamagePercent(hit.attack),
+                                              fighterDamagePercent(hit.attacker_character),
+                                              hit.by_motion ? kMotionPercent : 100u,
+                                              hit.chase_percent.value_or(100u)};
     if (full == 0u) return 0u;
     std::uint64_t damage = full;
     for (const std::uint32_t share : shares) damage = damage * share / 100u;
@@ -375,7 +684,14 @@ public:
         neutral_ = 0;
         since_hit_ = 0;
         if (arte && !arteUsed(attack) && arte_count_ < artes_.size()) artes_[arte_count_++] = attack;
-        if (arte && !blocked && first_arte_ == 0u) first_arte_ = attack;
+        if (arte && !blocked) {
+            if (first_arte_ == 0u) first_arte_ = attack;
+            const auto place = static_cast<std::size_t>(std::ranges::find(artes_, attack) - artes_.begin());
+            static_assert(std::tuple_size_v<decltype(artes_)> <= 64u);
+            const std::uint64_t bit = place < artes_.size() ? std::uint64_t{1} << place : 0u;
+            if ((landed_ & bit) == 0u) newest_arte_ = attack;
+            landed_ |= bit;
+        }
         if (!blocked && !free_pickup && isAction(action_, ActorAction::LyingDown)) picked_up_ = true;
     }
 
@@ -409,6 +725,12 @@ public:
 
     // The first arte that landed unblocked in the running combo; 0 while there is none.
     [[nodiscard]] std::uint32_t firstArte() const { return active_ ? first_arte_ : 0u; }
+    // How many different artes landed unblocked in it.
+    [[nodiscard]] std::uint32_t landedArtes() const {
+        return active_ ? static_cast<std::uint32_t>(std::popcount(landed_)) : 0u;
+    }
+    // The last one of them that was new to the combo; 0 for none.
+    [[nodiscard]] std::uint32_t newestArte() const { return active_ ? newest_arte_ : 0u; }
 
     // Whether this critical hit is the combo's first, which gives the attacker +1 AC.
     // The game may give the bonus before it reports the hit, so this starts the combo too.
@@ -427,8 +749,10 @@ private:
     }
 
     std::array<std::uint32_t, 48> artes_{};
+    std::uint64_t landed_ = 0;  // a bit for each of them that hit without being blocked
     std::size_t arte_count_ = 0;
     std::uint32_t first_arte_ = 0;
+    std::uint32_t newest_arte_ = 0;
     std::uint32_t action_ = 0;
     std::uint32_t neutral_ = 0;
     std::uint32_t since_hit_ = 0;

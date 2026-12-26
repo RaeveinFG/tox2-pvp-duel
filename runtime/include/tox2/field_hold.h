@@ -14,6 +14,10 @@ extern "C" {
 bool tox2FieldHeld(void);
 void tox2HoldField(bool held);
 
+// Whether enemies stand on the field. In Versus the one that is hidden in the arena is the only enemy the game loads
+// (RaeveinFG, 2026-12-25).
+bool tox2FieldHasEnemies(void);
+
 #ifdef __cplusplus
 }
 #endif

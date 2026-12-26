@@ -7,7 +7,9 @@
 #include <string>
 #include <vector>
 
+#include "core/chase_look.h"
 #include "core/game_faces.h"
+#include "core/guest_fighter.h"
 #include "core/online_fight.h"
 #include "imgui.h"
 #include "overlay/local_vs_model.h"
@@ -81,26 +83,36 @@ bool drawDuelWindowFrame(ImDrawList* draw, ImVec2 min, ImVec2 max);
 // edges kept at `scale` of their size (9-slice); fixed-size pieces are stretched whole. False when not loaded.
 bool drawMenuPiece(ImDrawList* draw, MenuPiece piece, ImVec2 min, ImVec2 max, float scale);
 // Whether character `character`'s (1 Jude .. 9 Ludger) portrait is loaded.
-// kYuriFace is Yuri's, once his picture is in the atlas.
+// kYuriFace is Yuri's, once his picture is in the atlas, or another guest's: guestFace() counts on for loadedGuests().
 inline constexpr std::uint32_t kYuriFace = 10;
+constexpr std::uint32_t guestFace(std::size_t guest) { return kYuriFace + static_cast<std::uint32_t>(guest); }
+static_assert(kYuriFace == kFaceCount && kFaceCount + static_cast<int>(kMostGuests) - 1 == kFacePlaces);
 bool versusFaceLoaded(std::uint32_t character);
 // Draws that portrait clipped to a circle, mirrored left to right when asked. False when it is not loaded.
 bool drawFaceDisc(ImDrawList* draw, ImVec2 centre, float radius, std::uint32_t character, bool mirrored);
-// Adds the pictures of Yuri's swords (kYuriSwordPictures) as a column on the right of `atlas`. False when they do not
-// have the size they should. Runs like appendVersusHudArt, after it.
-bool appendYuriSwords(FaceAtlas& atlas, const RgbaImage& pictures);
-// Whether there is a picture of sword `index` of his list.
-bool yuriSwordLoaded(std::size_t index);
+// Adds the pictures of the mark of a chase (kChaseMarkPictures) to `atlas`. False when they are no square.
+bool appendChaseMark(FaceAtlas& atlas, const RgbaImage& pictures);
+// Adds the sheet of the TC counter (readTcPictures() in overlay/tc_counter.h) to `atlas`.
+void appendTcCounter(FaceAtlas& atlas, const RgbaImage& sheet);
+// Draws the marks and hoops of the chases in `view` over the game's picture.
+void drawChaseLinksOver(const ChaseView& view);
+// Adds the pictures of a guest's swords (kYuriSwordPictures) as a column on the right of `atlas`. False when they do
+// not have the size they should. Runs like appendVersusHudArt, after it.
+bool appendYuriSwords(FaceAtlas& atlas, const RgbaImage& pictures, std::size_t guest = 0);
+// Whether there is a picture of that sword.
+bool yuriSwordLoaded(const YuriSwordPicture& sword);
 // Draws it as large as it fits into the middle of `min`..`max`. False when there is none.
-bool drawYuriSword(ImDrawList* draw, ImVec2 min, ImVec2 max, std::size_t index);
+bool drawYuriSword(ImDrawList* draw, ImVec2 min, ImVec2 max, const YuriSwordPicture& sword);
 // The same with the sword turned to point up and right, as the game's own pictures of long weapons do, in a square
 // `side` wide.
-bool drawYuriSwordDiagonal(ImDrawList* draw, ImVec2 min, float side, std::size_t index);
+bool drawYuriSwordDiagonal(ImDrawList* draw, ImVec2 min, float side, const YuriSwordPicture& sword);
 // The rematch / reset prompt: each player's Yes/No choice (0 Yes, 1 No) and whether they confirmed it.
 // A big centred announcement over the arena ("K.O.", "ROUND 2", "FIGHT!").
 void drawRoundBanner(const char* text);
 // Something a fighter says: a strip near the bottom of the screen with their portrait, name and words.
 void drawSpeechLine(std::uint32_t face, const char* name, const char* text);
+// What `player`'s fighter says when they are knocked out, as such a line. Nothing for Yuri, who speaks it.
+void drawKnockOutLine(int player);
 // A line in the middle of the screen, for what the players have to know during a fight.
 void drawNotice(const char* text);
 void drawRematchPrompt(const std::array<int, 2>& choice, const std::array<bool, 2>& locked);

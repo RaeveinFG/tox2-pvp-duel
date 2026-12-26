@@ -113,7 +113,7 @@ void artesAreLearned() {
 }
 
 void skillsAreFixed() {
-    constexpr std::array<std::size_t, 9> kSkillsOn = {22, 25, 22, 18, 16, 24, 32, 28, 46};
+    constexpr std::array<std::size_t, 9> kSkillsOn = {22, 26, 22, 18, 16, 25, 32, 28, 46};
     for (std::uint32_t character = 1; character <= 9; ++character) {
         Record record = savedRecord(character, 77);
         tox2::makeVersusFighter(record, kArtes);
@@ -128,6 +128,8 @@ void skillsAreFixed() {
         }
         CHECK(!on(record, 0x11a));
         CHECK(!on(record, 0xe1));  // Damage Reflect, which Gaius had until 1.5.1
+        // Dash: Jude, Milla, Leia and Ludger, whose skills Yuri has too.
+        CHECK(on(record, 0x4e) == (character == 1u || character == 2u || character == 6u || character == kLudger));
         // Alvin's charges go by the level, the attacks of two linked characters have no place in a duel.
         for (const std::uint32_t skill : {0x7au, 0x7bu, 0x7cu, 0x1fbu, 0x1fcu}) CHECK(!on(record, skill));
         // The Second Artes of Ludger's three weapons.

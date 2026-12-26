@@ -197,7 +197,10 @@ frame) gets no ground speed while a player uses the arte that slides its user si
 ailment meters by a hit's elements) does nothing for a blocked hit. `0x00067230` (changes an actor's HP) takes the duel's damage rules off the
 damage first, so a hit knocks a player out only by the damage that is left; between two rounds none is left. `0x00085c48`
 (reads the step input) starts the step at once, not only in the attack's own cancel window, for an attack that a step may
-cancel on hit, and for Alvin's charge. `0x00058f14` and `0x00062b88` (the speed and the
+cancel on hit, and for Alvin's charge. It does not start one that the rules for steps and for blocked or missed attacks
+refuse (`runtime/src/core/commitment.h`). `0x0008e0c8` (runs an attack at a time of its animation) keeps the attack's
+windows for the next attack, for a guard, and for a step and a jump shut by the same rules: all of them while the attack
+has touched nobody, except the step out of a normal attack, and the last two after a block. `0x00058f14` and `0x00062b88` (the speed and the
 reaction a hit gives) put a player into long standing hit stun for hits that catch a launched player. Everything else runs the generated body.
 
 `runtime/src/ppu_overrides/round_poses.c` shows the end of a round of a Versus match with motions that the game keeps
@@ -210,7 +213,12 @@ the wrapper of `0x00085c48`, once per frame. The next round brings the stance ba
 `runtime/src/ppu_overrides/field_hold.c` keeps the field from starting something of its own while a Versus page is open
 or a Versus battle is about to start or end. In the handler for what an enemy there reports about the party
 (`0x0031ef28`), the touch that would start a battle returns 0 as if nothing had touched; every other report runs the
-generated body. The function that makes Ludger's phone ring (`0x0038a918`) does nothing.
+generated body. The function that makes Ludger's phone ring (`0x0038a918`) does nothing. In Versus the field has no
+enemies at all: the function that picks and makes them after every change of map (`0x0028bca4`) does nothing there, so
+the one hidden in the arena is the only enemy the game loads. When a Versus duel begins (`0x004e9fec`, after the field
+has been taken down), the same file has the game throw out every file that nobody uses any more (`0x007e65a4`). The game
+keeps such files until another one needs the room, and they had filled a quarter to a third of the memory a fight takes
+its objects from.
 
 `runtime/src/ppu_overrides/duel_answers.c` answers for the save in a Versus duel, so that a duel is the same whatever
 save is loaded. It wraps the functions that return the difficulty (`0x001d789c`), a setting of the battle

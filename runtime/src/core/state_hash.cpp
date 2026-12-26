@@ -4032,10 +4032,12 @@ void setArenaEnemy(std::uint8_t* base, std::uint32_t actor, std::uint32_t status
 }
 
 // Elize's doll has the level of that place too; it gets hers. It floats at 120 + 15 * sin(pi * seconds) beside her, and
-// its seconds count from the moment the game created it, so it starts from 0 seconds.
+// its seconds count from the moment the game created it, so it starts from 0 seconds. It also starts at the place where
+// it comes to rest: when two Elizes meet, the game puts both on the same spot and pushes them apart while it loads, and
+// how far their dolls have followed depends on how long that takes.
 void setDoll(std::uint8_t* base, std::uint32_t actor, std::uint32_t status) {
-    constexpr float kSwing = 15.0f;
-    constexpr float kPi = 3.14159265f;
+    // From her place on the ground to the middle of the doll's swing.
+    constexpr std::array<float, 3> kBesideHer = {35.0f, 121.4f, 50.0f};
     const GuestMemory& memory = process().memory;
     const std::uint32_t owner = tox2Read32(base, actor + 0x540u);
     if (!memory.isCommitted(owner, 0x800u)) return;
@@ -4050,20 +4052,29 @@ void setDoll(std::uint8_t* base, std::uint32_t actor, std::uint32_t status) {
         }
     }
 
-    const std::uint32_t model = tox2Read32(base, actor + 0x50u);
-    if (!memory.isCommitted(model, 0x38u)) return;
-    const std::uint32_t node = tox2Read32(base, model + 0x34u);
-    if (!memory.isCommitted(node, 0x9c8u)) return;
-    const std::uint32_t place = tox2Read32(base, node + 0x9c4u);
-    if (!memory.isCommitted(place, 0xd0u)) return;
-    const float seconds = std::bit_cast<float>(tox2Read32(base, actor + 0x24u));
-    const float height = std::bit_cast<float>(tox2Read32(base, place + 0x2cu));
-    // The middle of the swing is a whole number, which the subtraction only comes close to.
-    const float middle = std::round(height - kSwing * std::sin(kPi * seconds));
+    // Where a fighter's model stands: the matrix it is drawn with and the place that is computed from, 0 without one.
+    struct Model {
+        std::uint32_t node = 0;
+        std::uint32_t place = 0;
+    };
+    const auto modelOf = [&](std::uint32_t fighter) {
+        const std::uint32_t model = tox2Read32(base, fighter + 0x50u);
+        if (!memory.isCommitted(model, 0x38u)) return Model{};
+        const std::uint32_t node = tox2Read32(base, model + 0x34u);
+        if (!memory.isCommitted(node, 0x9c8u)) return Model{};
+        const std::uint32_t place = tox2Read32(base, node + 0x9c4u);
+        return memory.isCommitted(place, 0xd0u) ? Model{.node = node, .place = place} : Model{};
+    };
+    const Model doll = modelOf(actor);
+    const Model hers = modelOf(owner);
+    if (doll.place == 0u || hers.place == 0u) return;
     tox2Write32(base, actor + 0x20u, 0u);
     tox2Write32(base, actor + 0x24u, 0u);
-    for (const std::uint32_t at : {place + 0x2cu, node + 0x294u}) {
-        tox2Write32(base, at, std::bit_cast<std::uint32_t>(middle));
+    for (std::uint32_t axis = 0; axis < 3; ++axis) {
+        const float at = std::bit_cast<float>(tox2Read32(base, hers.place + 0x28u + axis * 4u)) + kBesideHer[axis];
+        for (const std::uint32_t to : {doll.place + 0x28u, doll.node + 0x290u}) {
+            tox2Write32(base, to + axis * 4u, std::bit_cast<std::uint32_t>(at));
+        }
     }
 }
 

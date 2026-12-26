@@ -10,6 +10,8 @@
 #include <utility>
 #include <vector>
 
+#include "core/chase_link.h"
+#include "core/chase_look.h"
 #include "core/combo_scaling.h"
 #include "core/versus_rules.h"
 #include "overlay/local_vs_model.h"
@@ -137,6 +139,29 @@ void artesHitOncePerCombo() {
     CHECK(!combo.arteUsed(kArte));
 }
 
+// The mark of the chase goes by the different artes that hit.
+void landedArtesAreCounted() {
+    tox2::VersusCombo combo;
+    combo.hit(0x500u, false, false);  // a normal attack
+    CHECK(combo.landedArtes() == 0u);
+    combo.hit(0x4d1u, true, false);
+    combo.hit(0x4d1u, true, false);
+    CHECK(combo.landedArtes() == 1u);
+    combo.hit(0x4d2u, true, true);  // blocked, and then it gets through
+    CHECK(combo.landedArtes() == 1u && combo.arteUsed(0x4d2u));
+    combo.hit(0x4d2u, true, false);
+    CHECK(combo.landedArtes() == 2u);
+    combo.hit(0x4d3u, true, false);
+    CHECK(combo.landedArtes() == 3u);
+    run(combo, kStanding, 1u);
+    run(combo, kHitStun, 100u);
+    CHECK(combo.landedArtes() == 3u);
+    run(combo, kStanding, tox2::VersusCombo::kNeutralFrames);
+    CHECK(combo.landedArtes() == 0u);
+    combo.hit(0x4d3u, true, false);
+    CHECK(combo.landedArtes() == 1u);
+}
+
 void secondKnockdownIsHard() {
     tox2::VersusCombo combo;
     combo.hit(1u, false, false);
@@ -184,19 +209,27 @@ void startsOnDifferentCharacters() {
     CHECK(!model.bothReady() && !model.started() && !model.cancelled());
 }
 
-void characterSkipsTheOtherPlayers() {
+void bothMayTakeTheSameCharacter() {
     LocalVsModel model;
-    // P1 on Ludger (9) going right wraps to 1, which P2 has, so it lands on 2.
+    // P1 on Ludger (9) going right wraps to 1, which P2 has too.
     model.apply(0, SelectAction::Right);
-    CHECK(model.pick(0).character == 2);
-    // P2 on 1 going left wraps to 9, now free.
+    CHECK(model.pick(0).character == 1 && model.pick(1).character == 1);
     model.apply(1, SelectAction::Left);
     CHECK(model.pick(1).character == 9);
-    // P2 on 9 going right wraps to 1, then skips 2 (P1's).
     model.apply(1, SelectAction::Right);
-    CHECK(model.pick(1).character == 1);
+    // Each keeps their own level.
+    model.apply(1, SelectAction::Down);
     model.apply(1, SelectAction::Right);
-    CHECK(model.pick(1).character == 3);
+    CHECK(model.pick(0).character == model.pick(1).character && model.pick(0).level() != model.pick(1).level());
+    for (int player = 0; player < 2; ++player) {
+        while (model.pick(player).row != SelectRow::Ready) model.apply(player, SelectAction::Down);
+        model.apply(player, SelectAction::Accept);
+    }
+    const LocalVsModel::Clock::time_point now{};
+    model.tick(now);
+    CHECK(model.secondsLeft(now) == 3);
+    model.tick(now + tox2::kLocalVsStartDelay);
+    CHECK(model.started());
 }
 
 void variantRowForEveryCharacter() {
@@ -556,14 +589,14 @@ void yuriStandsAfterLudger() {
     costumes[tox2::kLudger] = {{0x4000054, 0, 0, "Default"}, {0x40000b0, 0, 0, "No Jacket"}};
     LocalVsModel model;
     model.setCostumes(costumes);
-    // Without his files the row goes from Ludger straight back to the first character (Jude, whom P2 has, is skipped).
+    // Without his files the row goes from Ludger straight back to the first character.
     model.apply(0, SelectAction::Right);
-    CHECK(model.pick(0).character == 2 && !model.pick(0).yuri);
+    CHECK(model.pick(0).character == 1 && !model.pick(0).yuri);
     model.apply(0, SelectAction::Left);
     CHECK(model.pick(0).character == tox2::kLudger && !model.pick(0).yuri);
 
     model.setYuriAvailable(true);
-    // Ludger in another costume, then Yuri: Yuri starts from the default one, which his files stand in for.
+    // Ludger in another costume, then Yuri: Ludger's costumes are not for him.
     model.apply(0, SelectAction::Down);
     model.apply(0, SelectAction::Down);
     model.apply(0, SelectAction::Right);
@@ -572,23 +605,160 @@ void yuriStandsAfterLudger() {
     model.apply(0, SelectAction::Right);
     CHECK(model.pick(0).yuri && model.pick(0).character == tox2::kLudger);
     CHECK(std::string(tox2::pickName(model.pick(0))) == "Yuri");
-    CHECK(model.costume(0)->item == 0x4000054);
+    CHECK(model.costume(0) == nullptr);
     // No costume row for him: Level leads to Version.
     model.apply(0, SelectAction::Down);
     model.apply(0, SelectAction::Down);
     CHECK(model.pick(0).row == SelectRow::Variant);
     model.apply(0, SelectAction::Back);
-    // Both use Ludger's place in the party, so P2 gets neither.
-    for (int i = 0; i < 12; ++i) {
+    // P2 gets everybody while P1 has Yuri: Ludger, and Yuri as well.
+    int yuris = 0;
+    int ludgers = 0;
+    for (int i = 0; i < 10; ++i) {
         model.apply(1, SelectAction::Right);
-        CHECK(model.pick(1).character != tox2::kLudger && !model.pick(1).yuri);
+        if (model.pick(1).character == tox2::kLudger) ++(model.pick(1).yuri ? yuris : ludgers);
     }
+    CHECK(yuris == 1 && ludgers == 1 && model.pick(1).character == 1);
     model.apply(0, SelectAction::Left);
     CHECK(model.pick(0).character == tox2::kLudger && !model.pick(0).yuri);
     CHECK(std::string(tox2::pickName(model.pick(0))) == "Ludger");
     model.apply(0, SelectAction::Right);
     model.setYuriAvailable(false);
     CHECK(!model.pick(0).yuri);
+}
+
+void twoGuestsStandAfterLudger() {
+    tox2::CostumeCatalog catalog{};
+    catalog[tox2::kLudger] = {{0x4000054, 0, 0, "Default"}, {0x40000b0, 0, 0, "No Jacket"}};
+    catalog[tox2::guestCostumeList(1)] = {{0x4000399, 0x40000c9, 199, "Default"}, {0x400039a, 0x40000c9, 199, "Coat"}};
+    LocalVsModel model;
+    model.setCostumes(catalog);
+    model.setYuriAvailable(true);
+    model.setGuestNames({"Yuri", "Second"});
+    model.setYuriSwords({{999, "First Sword"}, {918, "Second Sword"}});
+    model.setYuriSwords({{901, "Spear"}}, 1);
+    model.setOtherGuests({{"third", "Third"}});
+    // Ludger, the two guests, then the one who needs a restart.
+    model.apply(0, SelectAction::Right);
+    CHECK(model.pick(0).yuri && model.pick(0).guest == 0 && model.name(0) == "Yuri");
+    CHECK(model.costume(0) == nullptr && model.skin(0)->name == "First Sword" && model.shows(0, SelectRow::Skin));
+    model.apply(0, SelectAction::Right);
+    CHECK(model.pick(0).yuri && model.pick(0).guest == 1 && model.name(0) == "Second");
+    CHECK(model.pick(0).character == tox2::kLudger && !model.seenWeapon(0));
+    // Looks of their own, and only one weapon, which needs no row.
+    CHECK(model.skin(0)->number == 901 && !model.shows(0, SelectRow::Skin));
+    CHECK(model.costume(0)->item == 0x4000399 && model.costume(0)->dlc == 199);
+    model.apply(0, SelectAction::Down);
+    model.apply(0, SelectAction::Down);
+    CHECK(model.pick(0).row == SelectRow::Costume);
+    model.apply(0, SelectAction::Right);
+    CHECK(model.costume(0)->name == "Coat");
+    // Both in one match, player 2 as the other one.
+    model.apply(1, SelectAction::Left);
+    CHECK(model.name(1) == "Third" && !model.pick(1).yuri && model.pick(1).guest == 0);
+    model.apply(1, SelectAction::Left);
+    CHECK(model.name(1) == "Second");
+    model.apply(1, SelectAction::Left);
+    CHECK(model.name(1) == "Yuri" && model.pick(1).guest == 0 && model.name(0) == "Second");
+    model.apply(1, SelectAction::Left);
+    CHECK(model.name(1) == "Ludger" && !model.pick(1).yuri);
+    // New swords for one guest leave the other's choice alone.
+    CHECK(model.setPick(1, tox2::PlayerPick{.character = tox2::kLudger, .yuri = true, .skin_index = 1}));
+    model.setYuriSwords({{901, "Spear"}}, 1);
+    CHECK(model.pick(1).skin_index == 1);
+    // What arrives has to fit: no third guest, no guest without the mark, and nobody else is one.
+    CHECK(!model.setPick(1, tox2::PlayerPick{.character = tox2::kLudger, .yuri = true, .guest = 2}));
+    CHECK(!model.setPick(1, tox2::PlayerPick{.character = tox2::kLudger, .guest = 1}));
+    CHECK(!model.setPick(1, tox2::PlayerPick{.character = 1, .yuri = true, .guest = 1}));
+    CHECK(!model.setPick(1, tox2::PlayerPick{.character = tox2::kLudger, .yuri = true, .guest = 1, .skin_index = 1}));
+    // Online there is only the first one: Ludger takes the other's place, in a costume of his own.
+    model.setGuestNames({"Yuri"});
+    CHECK(!model.pick(0).yuri && model.pick(0).guest == 0 && model.name(0) == "Ludger");
+    CHECK(model.costume(0)->item == 0x4000054 && model.name(1) == "Yuri");
+}
+
+void otherGuestsNeedARestart() {
+    tox2::CostumeCatalog catalog{};
+    catalog[tox2::kLudger] = {{0x4000054, 0, 0, "Default"}, {0x40000b0, 0, 0, "No Jacket"}};
+    LocalVsModel model;
+    model.setCostumes(catalog);
+    model.setYuriAvailable(true);
+    model.setGuestNames({"Second"});
+    model.setOtherGuests({{"yuri", "Yuri"}, {"third", "Third"}});
+    // Ludger, the guest of this run, then the two others, then the first character again.
+    CHECK(model.name(0) == "Ludger" && model.otherGuest(0) == nullptr);
+    model.apply(0, SelectAction::Right);
+    CHECK(model.pick(0).yuri && model.name(0) == "Second" && model.otherGuest(0) == nullptr);
+    CHECK(model.costume(0) == nullptr && !model.shows(0, SelectRow::Costume));
+    model.apply(0, SelectAction::Right);
+    CHECK(!model.pick(0).yuri && model.name(0) == "Yuri" && model.otherGuest(0)->id == "yuri");
+    model.apply(0, SelectAction::Right);
+    CHECK(model.name(0) == "Third" && model.pick(0).character == tox2::kLudger);
+    // There is nothing to set for them, and Ready does not make the player ready.
+    CHECK(model.costume(0) == nullptr && model.skin(0) == nullptr && !model.seenWeapon(0));
+    CHECK(!model.shows(0, SelectRow::Level) && !model.shows(0, SelectRow::Costume));
+    model.apply(0, SelectAction::Down);
+    CHECK(model.pick(0).row == SelectRow::Ready && model.restartFor() == nullptr);
+    model.apply(0, SelectAction::Accept);
+    CHECK(!model.pick(0).ready && model.restartFor() != nullptr && model.restartFor()->id == "third");
+    model.forgetRestart();
+    CHECK(model.restartFor() == nullptr);
+    // Nobody can fight as one, whatever arrives.
+    CHECK(!model.setPick(1, model.pick(0)));
+    model.apply(0, SelectAction::Back);
+    model.apply(0, SelectAction::Right);
+    CHECK(model.pick(0).character == 1 && model.otherGuest(0) == nullptr && model.shows(0, SelectRow::Level));
+    model.apply(0, SelectAction::Left);
+    CHECK(model.name(0) == "Third");
+    // Online there are none, and the guest of this run is away as well when it is not Yuri.
+    model.setOtherGuests({});
+    model.setYuriAvailable(false);
+    CHECK(model.name(0) == "Ludger");
+    model.apply(0, SelectAction::Right);
+    CHECK(model.pick(0).character == 1);
+}
+
+void yuriHasCostumesOfHisOwn() {
+    tox2::CostumeCatalog catalog{};
+    catalog[tox2::kLudger] = {{0x4000054, 0, 0, "Default"}, {0x40000a1, 0, 0, "Color"}, {0x40000a2, 0, 0, "Jacket"}};
+    LocalVsModel model;
+    model.setCostumes(catalog);
+    model.setYuriAvailable(true);
+    const auto to_third_row = [&model] {
+        for (int i = 0; i < 2; ++i) model.apply(0, SelectAction::Down);
+    };
+    // Without costumes of his own he has no row for them, although Ludger has some.
+    model.apply(0, SelectAction::Right);
+    CHECK(model.pick(0).yuri && model.costume(0) == nullptr);
+    to_third_row();
+    CHECK(model.pick(0).row == SelectRow::Variant);
+
+    catalog[tox2::kYuriCostumeList] = {{0x40000a3, 0x40000c9, 0, "Default"}, {0x4000340, 0x40000c9, 190, "Robe"}};
+    model.setCostumes(catalog);
+    model.apply(0, SelectAction::Back);
+    to_third_row();
+    CHECK(model.pick(0).row == SelectRow::Costume);
+    CHECK(model.costume(0) != nullptr && model.costume(0)->item == 0x40000a3);
+    model.apply(0, SelectAction::Right);
+    CHECK(model.costume(0)->name == "Robe");
+    model.apply(0, SelectAction::Right);
+    CHECK(model.costume(0)->name == "Default");
+
+    // What the other PC sends has to be on his list, which can be shorter than Ludger's.
+    tox2::PlayerPick pick = model.pick(0);
+    pick.costume_index = 2;
+    CHECK(!model.setPick(0, pick));
+    pick.costume_index = 1;
+    CHECK(model.setPick(0, pick) && model.costume(0)->item == 0x4000340);
+    // Without his files Ludger takes his place, in a costume of Ludger's own.
+    model.setYuriAvailable(false);
+    CHECK(!model.pick(0).yuri && model.costume(0)->item == 0x4000054);
+    model.setYuriAvailable(true);
+    CHECK(model.setPick(0, pick));
+    // Ludger starts on a costume of his own again.
+    model.apply(0, SelectAction::Back);
+    model.apply(0, SelectAction::Left);
+    CHECK(!model.pick(0).yuri && model.costume(0)->item == 0x4000054);
 }
 
 void yuriHasSwordsOfHisOwn() {
@@ -779,6 +949,13 @@ void damageRulesStack() {
     CHECK(versusDamage(1000u, 100u, DamagingHit{.arte = false}) == 1000u);
     CHECK(versusDamage(1000u, 50u, DamagingHit{.attack = 0x3feu, .attacker_character = 7u}) == 432u);
     CHECK(versusDamage(1000u, 25u, DamagingHit{.from_behind = true}) == 150u);
+    CHECK(versusDamage(1000u, 100u, DamagingHit{.by_motion = true}) == 1150u);
+    CHECK(versusDamage(1000u, 40u, DamagingHit{.by_motion = true}) == 460u);
+    CHECK(versusDamage(1000u, 40u, DamagingHit{.chase_percent = 75u}) == 300u);
+    CHECK(versusDamage(1000u, 25u, DamagingHit{.arte = false, .chase_percent = 25u}) == 125u);
+    // In a link it does not matter that a hit comes from behind: 1200 there are 1000 from the front.
+    CHECK(versusDamage(1200u, 100u, DamagingHit{.from_behind = true, .chase_percent = 100u}) == 996u);
+    CHECK(versusDamage(1200u, 100u, DamagingHit{.from_behind = true, .chase_percent = 75u}) == 747u);
     CHECK(versusDamage(1u, 25u, DamagingHit{}) == 1u);
     CHECK(versusDamage(0u, 25u, DamagingHit{}) == 0u);
 }
@@ -826,7 +1003,663 @@ void yuriHitReactions() {
     CHECK(near(tox2::spinTurn(tox2::kSpinFrames + 40u, tox2::kSpinFrames, 8.0f), 8.0f));
 }
 
+// The strings as measured in the game they come from: N no direction, U up, S left or right, D down, L the strong
+// attack without a direction; "air" from a jump.
+void ownStringsGoByTheDirections() {
+    using enum tox2::OwnNormal;
+    const auto string = [](const char* presses, bool in_air = false) {
+        tox2::OwnString running;
+        std::vector<tox2::OwnNormal> attacks;
+        for (const char* press = presses; *press != '\0'; ++press) {
+            const auto direction = *press == 'U'   ? tox2::PressDirection::Up
+                                   : *press == 'S' ? tox2::PressDirection::Side
+                                   : *press == 'D' ? tox2::PressDirection::Down
+                                                   : tox2::PressDirection::None;
+            const auto next = tox2::nextOwnNormal(running, direction, in_air, *press == 'L');
+            if (!next) break;
+            attacks.push_back(*next);
+            running = tox2::withOwnNormal(running, *next);
+            in_air = in_air || *next == Rising;
+        }
+        return attacks;
+    };
+    using Attacks = std::vector<tox2::OwnNormal>;
+    // Without a direction it goes on and on; the gauge ends it. On the ground a direction ends it with a break attack,
+    // from the fourth on. In the air there are only the plain swings.
+    CHECK((string("NNNNNNN") == Attacks{First, Second, First, Second, First, Second, First}));
+    CHECK((string("NNNUN") == Attacks{First, Second, First, BreakLaunch}));
+    CHECK((string("NNNNNSN") == Attacks{First, Second, First, Second, First, BreakAway}));
+    // The strong attack in the air is the break attack, whenever it comes, and ends the string.
+    CHECK((string("UULN") == Attacks{Launcher, Rising, AirBreakAway}));
+    CHECK((string("LN", true) == Attacks{AirBreakAway}) && (string("NLN", true) == Attacks{AirFirst, AirBreakAway}));
+    // Down goes on and on too, and either can take over from the other.
+    CHECK((string("DDDDDDD") == Attacks{LowFirst, LowSecond, LowFirst, LowSecond, LowFirst, LowSecond, LowFirst}));
+    CHECK((string("NNNNNDU") == Attacks{First, Second, First, Second, First, LowFirst, BreakLaunch}));
+    CHECK((string("DDDDNNS") == Attacks{LowFirst, LowSecond, LowFirst, LowSecond, First, Second, BreakAway}));
+    CHECK((string("SSSS") == Attacks{First, Second, First, BreakAway}));
+    CHECK((string("NSNS") == Attacks{First, Second, First, BreakAway}));  // left and right have no pair of their own
+    CHECK((string("UUNN") == Attacks{Launcher, Rising, AirFirst, AirSecond}));
+    CHECK((string("UUUU") == Attacks{Launcher, Rising, AirFirst, AirSecond}));
+    CHECK((string("UUNS") == Attacks{Launcher, Rising, AirFirst, AirSecond}));
+    CHECK((string("UNNNN") == Attacks{Launcher, First, Second, First, Second}));
+    CHECK((string("NNUU") == Attacks{First, Second, Launcher, BreakLaunch}));
+    CHECK((string("NUUN") == Attacks{First, Launcher, Rising, AirFirst}));
+    CHECK((string("UNUN") == Attacks{Launcher, First, Launcher, First}));
+    CHECK((string("NDND") == Attacks{First, LowFirst, First, LowFirst}));
+    CHECK((string("NDUS", true) == Attacks{AirFirst, AirSecond, AirFirst, AirSecond}));
+    // Every attack has one number, and the game's other numbers are none of them.
+    for (std::uint8_t i = 0; i < tox2::kOwnNormals.size(); ++i) {
+        const auto normal = static_cast<tox2::OwnNormal>(i);
+        CHECK(tox2::ownNormal(tox2::ownNormalNumber(normal)) == normal);
+    }
+    CHECK(!tox2::ownNormal(0x4d4u) && !tox2::ownNormal(0x583u) && !tox2::ownNormal(0u));
+    // The press for the second attack comes too early while she still runs up for the first one, and in its first
+    // frames.
+    for (const std::uint32_t action : {0x28u, 0x29u, 0x2au, 0x11u}) CHECK(tox2::attackBegins(action, 40));
+    CHECK(tox2::attackBegins(0x12u, 5) && !tox2::attackBegins(0x12u, 6));
+    for (const std::uint32_t action : {0u, 1u, 0x13u, 0x17u, 0x27u, 0x2bu}) CHECK(!tox2::attackBegins(action, 0));
+    // A jump comes out of standing, walking, a landing and the guard, but not in the air, in a step, an attack or a
+    // hit.
+    for (const std::uint32_t action : {3u, 5u, 9u, 0xau}) CHECK(tox2::canJump(action) && tox2::isFree(action));
+    CHECK(tox2::isFree(8u) && !tox2::isFree(0xbu) && !tox2::isFree(0x12u) && !tox2::isFree(0x17u));
+    for (const std::uint32_t action : {7u, 8u, 0xbu, 0xfu, 0x10u, 0x11u, 0x12u, 0x17u, 0x28u})
+        CHECK(!tox2::canJump(action));
+}
+
+// How a fighter turns to somebody: the angles, and the way there in frames.
+void turnsGoTheShortWay() {
+    constexpr float kHalf = tox2::kHalfTurn;
+    float worst = 0.0f;
+    for (int i = -180; i <= 180; ++i) {
+        const float angle = static_cast<float>(i) * kHalf / 180.0f;
+        const float got = tox2::angleOf(250.0f * std::sin(angle), 250.0f * std::cos(angle));
+        worst = std::max(worst, std::fabs(std::remainder(got - angle, 2.0f * kHalf)));
+    }
+    CHECK(worst < 0.0001f && tox2::angleOf(0.0f, 0.0f) == 0.0f);
+    // Somebody with the facing 0 looks along -z, with a quarter turn along -x.
+    CHECK(std::fabs(tox2::facingAlong(0.0f, -5.0f)) < 0.0001f);
+    CHECK(std::fabs(tox2::facingAlong(-5.0f, 0.0f) - 0.5f * kHalf) < 0.0001f);
+
+    const auto turn = [](float from, float to, float camera, float most = 0.1885f) {
+        int frames = 0;
+        float way = 0.0f;
+        while (from != to && frames < 100) {
+            const float next = tox2::turnedTowards(from, to, camera, most);
+            way += std::remainder(next - from, 2.0f * tox2::kHalfTurn);
+            from = next;
+            ++frames;
+        }
+        return std::pair{frames, way};
+    };
+    // Half a turn takes 17 frames and passes the camera, whichever way she looked and wherever the opponent went
+    // meanwhile. Where she looks passes the angle of the camera, which is the facing half a turn from it.
+    for (const float side : {1.0f, -1.0f}) {
+        for (const float off : {-0.3f, 0.0f, 0.3f}) {
+            const float camera = 0.4f, from = camera + side * 0.5f * kHalf;
+            const auto [frames, way] = turn(from, camera - side * 0.5f * kHalf + off, camera);
+            CHECK(frames >= 15 && frames <= 19 && std::fabs(way) < 1.2f * kHalf);
+            CHECK((way > 0.0f) == (side > 0.0f));
+        }
+    }
+    // Everything else goes the short way, across the ends of the scale too.
+    const auto [few, back] = turn(3.0f, -3.0f, 0.0f);
+    CHECK(few == 2 && std::fabs(back - (2.0f * kHalf - 6.0f)) < 0.0001f);
+    CHECK(turn(0.2f, 0.2f, 1.0f).first == 0 && turn(1.0f, 0.0f, 1.0f).first == 6);
+    CHECK(turn(0.0f, kHalf, 1.0f, 0.7854f).first == 4);
+}
+
+// The chase: a mark after three different artes, the link after a strong attack under the mark.
+void chaseLinkFollowsTheCombo() {
+    using tox2::ChaseLink;
+    constexpr std::uint32_t kArtes = ChaseLink::kMarkArtes;
+    // A combo of so many hits, as long as nothing else is said with enough artes for the mark; 0: they are free.
+    const auto wait = [](ChaseLink& chase, std::uint32_t frames, std::uint32_t hits, std::uint32_t artes = kArtes) {
+        for (std::uint32_t i = 0; i < frames; ++i) chase.frame(hits, hits == 0u ? 0u : artes);
+    };
+    ChaseLink chase;
+    for (std::uint32_t artes = 0; artes < kArtes; ++artes) wait(chase, 20, 30, artes);
+    CHECK(!chase.marked() && !chase.mark() && !chase.strongAttackHit() && chase.ready());
+    wait(chase, 1, 3);
+    CHECK(chase.marked() && !chase.running() && chase.mark() == ChaseLink::Mark{} && !chase.ready());
+    // It stays for its two seconds, also when the combo is over, and breaks up. The same combo brings no second one.
+    wait(chase, 40, 9);
+    wait(chase, 40, 0);
+    CHECK(chase.marked() && (chase.mark() == ChaseLink::Mark{.age = 80u, .breaking = 0u}));
+    wait(chase, 10, 0);
+    CHECK(!chase.marked() && (chase.mark() == ChaseLink::Mark{.age = 90u, .breaking = 1u}));
+    wait(chase, ChaseLink::kMarkBreaksUp, 0);
+    CHECK(!chase.mark());
+    ChaseLink one;
+    CHECK(one.waited() == 1.0f);
+    wait(one, 10, 12);
+    CHECK(one.marked() && one.waited() == 0.0f);
+    wait(one, ChaseLink::kMarkFrames + 40, 12);
+    CHECK(!one.marked() && std::fabs(one.waited() - 49.0f / 600.0f) < 0.001f);
+    // After a mark that nobody used the next one takes its time.
+    wait(one, 1, 0);
+    wait(one, ChaseLink::kWaitAfterMark - 51, 8, 0);
+    CHECK(!one.marked() && !one.ready());
+    wait(one, 1, 8);
+    CHECK(one.marked());
+
+    // Artes that hit while the next mark has to wait do not count for it.
+    ChaseLink late;
+    wait(late, ChaseLink::kMarkFrames + 1, 8);
+    wait(late, 1, 0);
+    wait(late, ChaseLink::kWaitAfterMark, 8, 2);
+    wait(late, 100, 8, 4);
+    CHECK(late.ready() && !late.marked());
+    wait(late, 1, 9, 5);
+    CHECK(late.marked());
+
+    // The time of the mark begins with the last hit of the arte that brought it.
+    ChaseLink held_back;
+    held_back.frame(9, kArtes, 0x507u);
+    wait(held_back, 80, 12);
+    held_back.arteHit(0x502u);
+    CHECK(held_back.marked());
+    held_back.arteHit(0x507u);
+    wait(held_back, ChaseLink::kMarkFrames - 1, 12);
+    CHECK(held_back.marked());
+    wait(held_back, 1, 12);
+    CHECK(!held_back.marked());
+
+    // The strong attack: both stand still, with the mark, then the link runs. No second mark meanwhile.
+    CHECK(one.strongAttackHit() && one.running() && one.standsStill() && one.marked() && !one.spent());
+    CHECK(!one.strongAttackHit());
+    wait(one, ChaseLink::kStandstill - 1, 9);
+    CHECK(one.standsStill() && one.marked());
+    wait(one, 1, 9);
+    CHECK(!one.standsStill() && one.running() && !one.marked() && one.mark()->breaking == 1u && one.spent() == 0.0f);
+    wait(one, ChaseLink::kLinkFrames / 2, 20);
+    CHECK(one.spent() == 0.5f && one.linkAge() == ChaseLink::kLinkFrames / 2 && !one.marked());
+    wait(one, ChaseLink::kLinkFrames / 2, 30);
+    CHECK(!one.running() && !one.spent() && !one.marked());
+    wait(one, 5, 31);
+    CHECK(!one.marked());
+    // After a link it takes longer.
+    CHECK(std::fabs(one.waited() - 5.0f / 1200.0f) < 0.001f);
+    wait(one, 1, 0);
+    wait(one, ChaseLink::kWaitAfterLink - 7, 8, 0);
+    CHECK(!one.marked() && !one.ready());
+    wait(one, 1, 8);
+    CHECK(one.marked());
+    // An attack in it that throws lets both stand still for a while, and that does not cost any time of the link.
+    ChaseLink again;
+    wait(again, 1, 8);
+    again.strongAttackHit();
+    again.standAgain();  // they stand still already
+    wait(again, ChaseLink::kStandstill, 9);
+    CHECK(!again.standsStill() && again.spent() == 0.0f);
+    wait(again, 60, 9);
+    CHECK(again.spent() == 0.25f);
+    again.standAgain();
+    wait(again, ChaseLink::kShortStandstill - 1, 9);
+    CHECK(again.standsStill() && again.spent() < 0.26f);
+    wait(again, 1, 9);
+    CHECK(!again.standsStill() && again.spent() == 0.25f);
+    wait(again, 179, 9);
+    CHECK(again.running());
+    wait(again, 1, 9);
+    CHECK(!again.running());
+    // The Finisher ends it at once, and the wait begins there.
+    ChaseLink finished;
+    wait(finished, 1, 8);
+    finished.strongAttackHit();
+    wait(finished, 60, 9);
+    finished.end();
+    CHECK(!finished.running() && !finished.marked());
+    wait(finished, 1, 0);
+    wait(finished, ChaseLink::kWaitAfterLink - 2, 8, 0);
+    CHECK(!finished.marked());
+    wait(finished, 1, 8);
+    CHECK(finished.marked());
+
+    // Something has to follow an attack that throws, in the second after it began. Nobody has to hurry while both stand
+    // still, and what began in time may still come a little later.
+    constexpr std::uint32_t kSecond = ChaseLink::kConfirmFrames,
+                            kWhole = ChaseLink::kStandstill + ChaseLink::kLinkFrames;
+    const auto thrown = [&](std::uint32_t since) {
+        ChaseLink link;
+        wait(link, 1, 8);
+        link.strongAttackHit();
+        link.waitForFollowUp(since);
+        return link;
+    };
+    // For how many frames the link runs on, with something on its way until `begun`.
+    const auto lasts = [&](ChaseLink link, std::uint32_t begun = 0u) {
+        std::uint32_t frames = 0;
+        while (link.running()) {
+            wait(link, 1, 9);
+            link.endUnlessFollowed(++frames < begun);
+        }
+        return frames;
+    };
+    CHECK(kSecond == 60u && lasts(thrown(18)) == 42u && lasts(thrown(14)) == 46u);
+    CHECK(lasts(thrown(50)) == ChaseLink::kStandstill && lasts(thrown(200)) == ChaseLink::kStandstill);
+    CHECK(lasts(thrown(18), 40) == 42u && lasts(thrown(18), 55) == 55u);
+    CHECK(lasts(thrown(18), 1000) == 42u + ChaseLink::kConfirmWaits);
+    // With a warp or a hit it has all of its time again, until the next one that throws.
+    ChaseLink followed = thrown(18);
+    CHECK(!followed.endUnlessFollowed(false));
+    followed.followedUp();
+    CHECK(lasts(followed) == kWhole);
+    followed = thrown(18);
+    followed.warp();
+    CHECK(lasts(followed) == kWhole);
+    wait(followed, 100, 9);
+    followed.standAgain();
+    followed.waitForFollowUp(18);
+    CHECK(lasts(followed) == 42u);
+    // The spikes of a warp give a second as well: with them the link is over, unless something hits. A second warp does
+    // not begin that time anew while they are there.
+    const auto pins = [&](std::uint32_t second_warp) {
+        ChaseLink link = thrown(18);
+        wait(link, 40, 9);
+        link.warp();
+        std::uint32_t frames = 0;
+        link.pin();
+        while (link.running()) {
+            wait(link, 1, 9);
+            link.endUnlessFollowed(false);
+            if (++frames == second_warp) link.warp();
+            if (frames == second_warp + 14u) link.pin();
+        }
+        return frames;
+    };
+    CHECK(ChaseLink::kPinFrames == 60u && pins(1000) == 60u && pins(27) == 60u);
+    CHECK(pins(50) == 64u + 60u);  // they had gone before its own came
+    ChaseLink hit_in_time = thrown(18);
+    wait(hit_in_time, 40, 9);
+    hit_in_time.warp();
+    hit_in_time.pin();
+    wait(hit_in_time, 30, 9);
+    hit_in_time.letGo();
+    hit_in_time.followedUp();
+    CHECK(lasts(hit_in_time) == kWhole - 70u);
+    // The wait for the next mark begins with that end.
+    ChaseLink alone = thrown(18);
+    for (std::uint32_t i = 0; i < 42u; ++i) {
+        wait(alone, 1, 9);
+        CHECK(alone.endUnlessFollowed(false) == (i == 41u));
+    }
+    CHECK(!alone.running() && !alone.marked() && !alone.endUnlessFollowed(false));
+    wait(alone, 1, 0);
+    wait(alone, ChaseLink::kWaitAfterLink - 2, 8, 0);
+    CHECK(!alone.marked());
+    wait(alone, 1, 8);
+    CHECK(alone.marked());
+    ChaseLink none;
+    none.waitForFollowUp(18);  // there is no link
+    CHECK(!none.endUnlessFollowed(false) && !none.running());
+
+    // Every warp makes what follows weaker, until the combo is over; the next link begins with all of it again. After
+    // two the link has none left, and goes on without them.
+    ChaseLink warping;
+    warping.warp();  // there is no link yet
+    CHECK(warping.damagePercent() == 100u && !warping.hasWarps());
+    wait(warping, 1, 8);
+    warping.strongAttackHit();
+    CHECK(warping.damagePercent() == 100u);
+    for (const std::uint32_t percent : {60u, 40u}) {
+        CHECK(warping.hasWarps());
+        warping.warp();
+        CHECK(warping.damagePercent() == percent);
+    }
+    CHECK(ChaseLink::kMostWarps == 2u && !warping.hasWarps() && warping.running());
+    warping.warp();
+    CHECK(warping.damagePercent() == 40u);
+    wait(warping, ChaseLink::kStandstill + ChaseLink::kLinkFrames + 10, 20);
+    CHECK(!warping.running() && warping.damagePercent() == 40u);
+    wait(warping, 1, 0);
+    CHECK(warping.damagePercent() == 100u);
+    wait(warping, ChaseLink::kWaitAfterLink, 8, 0);
+    wait(warping, 1, 9);
+    CHECK(warping.strongAttackHit() && warping.hasWarps());
+    warping.warp();
+    CHECK(warping.damagePercent() == 60u);
+    warping.reset();
+    CHECK(warping.damagePercent() == 100u && warping.ready());
+
+    // The spikes hold the opponent in a link only: until the next hit, for two seconds at most, or until it is over.
+    using Spikes = ChaseLink::Spikes;
+    ChaseLink pinned;
+    pinned.pin();
+    CHECK(!pinned.pinned() && !pinned.spikes());
+    wait(pinned, 1, 8);
+    pinned.strongAttackHit();
+    wait(pinned, ChaseLink::kStandstill + 10, 9);
+    pinned.pin();
+    CHECK(pinned.pinned() && pinned.spikes() == Spikes{});
+    wait(pinned, 20, 9);
+    pinned.pin();
+    CHECK((pinned.spikes() == Spikes{.age = 20u, .going = 0u}));
+    pinned.letGo();
+    CHECK(!pinned.pinned() && (pinned.spikes() == Spikes{.age = 20u, .going = 1u}));
+    wait(pinned, ChaseLink::kPinFliesApart, 10);
+    CHECK(!pinned.spikes());
+    pinned.pin();
+    wait(pinned, ChaseLink::kPinFrames - 1, 10);
+    CHECK(pinned.pinned());
+    wait(pinned, 1, 10);
+    CHECK(!pinned.pinned() && pinned.running());
+    pinned.pin();
+    wait(pinned, ChaseLink::kLinkFrames, 10);
+    CHECK(!pinned.running() && !pinned.pinned());
+
+    // Back at their starts there is neither mark nor link, and the hits of the combo before bring none.
+    ChaseLink reset;
+    wait(reset, 1, 8);
+    reset.reset();
+    CHECK(!reset.marked() && !reset.mark() && !reset.running());
+    wait(reset, 5, 9);
+    CHECK(!reset.marked());
+    wait(reset, 1, 0);
+    wait(reset, 1, 8);
+    CHECK(reset.marked());
+
+    // The throws go exactly as far as they should, whatever the length of the frames. On the ground they stay there.
+    for (const std::uint32_t attack : {0x583u, 0x4d7u, 0x4dbu, 0x4e0u, 0x4dfu}) {
+        auto by = tox2::chaseThrow(attack);
+        CHECK(by.has_value());
+        if (!by) continue;
+        if (by->to_ground) by->down = 165.0f;
+        CHECK(by->stays() == (attack == 0x583u || attack == 0x4d7u));
+        for (const float frame : {1.0f, 0.4f, 0.02f, 1.7f}) {
+            tox2::ChaseFlight flight{.by = *by, .direction = {0.6f, -0.8f}, .on = true, .stays = by->stays()};
+            float x = 0.0f, y = 0.0f, z = 0.0f;
+            for (int i = 0; i < 3000; ++i) {
+                const auto step = flight.step(frame);
+                x += step[0] * frame / 60.0f;
+                y += step[1] * frame / 60.0f;
+                z += step[2] * frame / 60.0f;
+                if (!flight.on) break;
+            }
+            CHECK(std::fabs(std::hypot(x, z) - by->away - by->slides) < 0.5f && x > 0.0f && z < 0.0f);
+            CHECK(std::fabs(y - by->up + by->down) < 0.5f && flight.on == by->stays());
+        }
+    }
+    // An even flight and then a slide that begins with its speed; up slower and slower; down in an arc or steeply.
+    const auto way = [](std::uint32_t attack, int frames) {
+        tox2::ChaseThrow by = *tox2::chaseThrow(attack);
+        if (by.to_ground) by.down = 200.0f;
+        tox2::ChaseFlight flight{.by = by, .direction = {1.0f, 0.0f}, .on = true, .stays = by.stays()};
+        std::array<float, 2> at{};
+        for (int i = 0; i < frames; ++i) {
+            const auto step = flight.step(1.0f);
+            at[0] += step[0] / 60.0f;
+            at[1] += step[1] / 60.0f;
+        }
+        return at;
+    };
+    const auto close = [](std::array<float, 2> is, float x, float y) {
+        return std::fabs(is[0] - x) < 1.0f && std::fabs(is[1] - y) < 1.0f;
+    };
+    CHECK(close(way(0x583u, 1), 30.0f, 0.0f) && close(way(0x583u, 17), 510.0f, 0.0f));
+    CHECK(way(0x583u, 18)[0] - way(0x583u, 17)[0] > 25.0f && close(way(0x583u, 40), 670.0f, 0.0f));
+    CHECK(close(way(0x4dbu, 25), 225.0f, 320.0f) && way(0x4dbu, 5)[1] > 110.0f);
+    CHECK(close(way(0x4e0u, 14), 280.0f, -50.0f) && close(way(0x4e0u, 28), 560.0f, -200.0f));
+    CHECK(close(way(0x4dfu, 4), 60.0f, -100.0f) && close(way(0x4dfu, 8), 120.0f, -200.0f));
+    // Held by the spikes they do not move at all.
+    tox2::ChaseFlight held{.by = {}, .on = true, .stays = true};
+    CHECK(held.step(1.0f) == (std::array<float, 3>{}) && held.on);
+    CHECK(!tox2::chaseThrow(0x4d5u) && !tox2::chaseThrow(0x50cu));
+    // The strong attack starts a link, on the ground and in the air, and the end of a string does not.
+    CHECK(tox2::startsChase(0x583u, true) && tox2::startsChase(0x4e0u, true));
+    CHECK(!tox2::startsChase(0x4e0u, false) && !tox2::startsChase(0x4d7u, false));
+
+    // The warp goes through the opponent, the Finisher stays in front of them. In the air she arrives below them.
+    const auto behind = tox2::chasePlace({300.0f, 2.0f, 0.0f}, {300.0f, 0.0f}, 2.0f, false);
+    CHECK(behind[0] == 370.0f && behind[1] == 2.0f && behind[2] == 0.0f);
+    const auto above = tox2::chasePlace({0.0f, 322.0f, 300.0f}, {0.0f, 200.0f}, 2.0f, false);
+    CHECK(above[0] == 0.0f && above[1] == 272.0f && above[2] == 370.0f);
+    CHECK(tox2::chasePlace({0.0f, 42.0f, 300.0f}, {0.0f, 200.0f}, 2.0f, false)[1] == 2.0f);
+    const auto front = tox2::chasePlace({0.0f, 322.0f, 300.0f}, {0.0f, 200.0f}, 2.0f, true);
+    CHECK(front[1] == 327.0f && front[2] == 115.0f);
+    CHECK(tox2::chasePlace({5.0f, 0.0f, 5.0f}, {0.0f, 0.0f}, 0.0f, false)[2] == 75.0f);
+    // From standing, running, stopping, the air and the landing, and out of an attack once the next one may follow.
+    for (const std::uint32_t action : {3u, 4u, 5u, 6u, 8u, 9u}) CHECK(tox2::canWarp(action, false, false));
+    CHECK(tox2::canWarp(0x12u, true, false) && !tox2::canWarp(0x12u, false, false) &&
+          !tox2::canWarp(0x12u, true, true));
+    for (const std::uint32_t action : {0xau, 0xbu, 0x11u, 0x17u, 0x28u}) CHECK(!tox2::canWarp(action, true, false));
+}
+
+// The attack that starts a link goes after the opponent, as far as two neutral attacks and not into them.
+void strongAttackReachesFurther() {
+    const auto goes = [](std::uint32_t attack, bool strong, float distance) {
+        float way = 0.0f;
+        for (std::uint32_t frame = 0; frame < 20u; ++frame)
+            way += tox2::strongStep(attack, strong, frame, distance - way).value_or(0.0f);
+        return way;
+    };
+    const auto near = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+    CHECK(near(goes(0x583u, true, 400.0f), 104.0f) && near(goes(0x583u, false, 214.0f), 104.0f));
+    CHECK(near(goes(0x583u, true, 160.0f), 50.0f) && goes(0x583u, true, 110.0f) == 0.0f &&
+          goes(0x583u, true, 40.0f) == 0.0f);
+    CHECK(near(goes(0x4e0u, true, 400.0f), 104.0f) && goes(0x4e0u, false, 400.0f) == 0.0f &&
+          goes(0x4d5u, false, 400.0f) == 0.0f);
+    CHECK(tox2::strongStep(0x508u, true, 5u, 400.0f, true) == tox2::strongStep(0x583u, true, 5u, 400.0f) &&
+          !tox2::strongStep(0x508u, true, 5u, 400.0f));
+    // She stands when it hits, and what comes after that is the attack's own.
+    CHECK(tox2::strongStep(0x583u, true, 12u, 400.0f) == 0.0f && !tox2::strongStep(0x583u, true, 13u, 400.0f));
+    CHECK(tox2::strongStep(0x4e0u, true, 9u, 400.0f) == 0.0f && !tox2::strongStep(0x4e0u, true, 0u, 400.0f));
+}
+
+// A whirl draws a lower opponent up to the attacker, a shorter way with every hit.
+void whirlDrawsTheOpponentUp() {
+    const auto near = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+    CHECK(tox2::drawnLift(144.0f, 0.0f) == 144.0f && tox2::drawnLift(144.0f, -50.0f) == 144.0f);
+    CHECK(near(tox2::drawnLift(144.0f, 100.0f), 590.0f) && tox2::drawnLift(340.0f, 10.0f) == 340.0f);
+    CHECK(tox2::drawnLift(144.0f, 500.0f) == 900.0f && tox2::drawnLift(950.0f, 500.0f) == 950.0f);
+    float missing = 130.0f;
+    for (int hit = 0; hit < 8; ++hit) {
+        const float before = missing;
+        missing -=
+                tox2::drawnLift(144.0f, missing) * 0.1f - 9.0f;  // six frames up, and what the game pulls down in them
+        CHECK(missing < before);
+    }
+    CHECK(missing < 0.0f && missing > -15.0f);
+}
+
+// The pictures of the link: the mark comes and goes as measured, and lies on the opponent in the picture.
+void chaseLinkLooksRight() {
+    using tox2::ChaseLink;
+    const auto near = [](float a, float b) { return std::fabs(a - b) < 0.02f; };
+    constexpr float kDegree = 0.01745329f;
+    const tox2::MarkLook first = tox2::markLook({.age = 2u, .breaking = 0u});
+    CHECK(near(first.ring_a.size, 0.585f) && near(first.ring_a.strength, 0.167f) && near(first.points.out, 24.3f));
+    CHECK(near(first.ring_a.turn, (75.0f - 1.8f) * kDegree) && near(first.ring_b.turn, (2.4f - 75.0f) * kDegree));
+    CHECK(near(first.points.strength, 0.333f) && near(first.bubble_across, 130.0f) &&
+          near(first.bubble_strength, 0.75f));
+    // The spikes slide in, stand still, and fly apart while they fade.
+    CHECK(near(tox2::spikesLook({.age = 0u, .going = 0u}).out, 110.0f));
+    CHECK(tox2::spikesLook({.age = 8u, .going = 0u}).out == 0.0f && tox2::spikesLook({.age = 60u}).strength == 1.0f);
+    CHECK(near(tox2::spikesLook({.age = 60u, .going = 6u}).out, 74.0f));
+    CHECK(tox2::spikesLook({.age = 60u, .going = 8u}).strength == 0.0f);
+    const tox2::MarkLook whole = tox2::markLook({.age = 100u, .breaking = 0u});
+    CHECK(whole.ring_a.size == 1.0f && whole.ring_b.size == 1.0f && whole.points.out == 0.0f);
+    CHECK(whole.ring_a.strength == 1.0f && whole.points.strength == 1.0f && whole.bubble_strength == 0.0f);
+    CHECK(near(whole.ring_a.turn, -90.0f * kDegree) && near(whole.ring_b.turn, 120.0f * kDegree));
+    const tox2::MarkLook gone = tox2::markLook({.age = 100u, .breaking = ChaseLink::kMarkBreaksUp});
+    CHECK(near(gone.ring_a.strength, 0.0f) && near(gone.points.strength, 0.0f) && gone.ring_a.size > 1.2f);
+    // The ball of a hoop is on its circle, and the line behind it closes after one round.
+    for (const int hoop : {0, 1}) {
+        const auto ball = tox2::hoopSpot(hoop, 33u, 0.0f), behind = tox2::hoopSpot(hoop, 33u, 1.0f);
+        CHECK(near(std::hypot(ball[0], ball[1], ball[2]), 83.0f) && near(ball[0], behind[0]) &&
+              near(ball[1], behind[1]));
+    }
+    CHECK(tox2::hoopColour(0.0f) == tox2::hoopColour(0.5f) && tox2::hoopColour(1.0f)[0] == 1.0f);
+    CHECK(tox2::hoopStrength(30u) == 0.5f && tox2::hoopStrength(100u) == 1.0f);
+
+    // A camera that looks along z from 1,000 away: the picture's right is -x.
+    tox2::ChaseView view{.camera = {.at = {0.0f, 100.0f, 0.0f}, .yaw = 0.0f, .pitch = 0.0f, .distance = 1000.0f},
+                         .lens = 45.0f * kDegree};
+    const auto middle = tox2::inPicture(view, {0.0f, 100.0f, 0.0f});
+    CHECK(middle && near(middle->x, 0.0f) && near(middle->y, 0.0f) && near(middle->depth, 1000.0f));
+    const auto edge = tox2::inPicture(view, {-100.0f, 100.0f + 414.2f, 0.0f});
+    CHECK(edge && near(edge->y, -0.5f) && near(edge->x, 0.1207f) && std::fabs(edge->unit - 0.001207f) < 0.00001f);
+    CHECK(!tox2::inPicture(view, {0.0f, 100.0f, 1000.0f}));
+    // From above, what is nearer lies lower in the picture.
+    view.camera.pitch = -0.2f;
+    CHECK(tox2::inPicture(view, {0.0f, 100.0f, 200.0f})->y > 0.0f &&
+          tox2::inPicture(view, {0.0f, 100.0f, -200.0f})->y < 0.0f);
+
+    // Each picture gets the view that was noted when the game asked for it.
+    tox2::forgetChaseView();
+    tox2::chaseViewIsShown();
+    CHECK(!tox2::chaseViewOf(1u));
+    view.lens = 2.0f;
+    tox2::noteChaseView(view);
+    tox2::chaseViewIsShown();
+    view.lens = 3.0f;
+    tox2::noteChaseView(view);
+    tox2::chaseViewIsShown();
+    CHECK(tox2::chaseViewOf(2u) && tox2::chaseViewOf(2u)->lens == 2.0f && tox2::chaseViewOf(3u)->lens == 3.0f);
+    CHECK(!tox2::chaseViewOf(4u) && !tox2::chaseViewOf(1u));
+    for (int i = 0; i < 8; ++i) tox2::chaseViewIsShown();
+    CHECK(!tox2::chaseViewOf(2u) && tox2::chaseViewOf(11u));
+    tox2::forgetChaseView();
+}
+
+// How such a fighter goes over from one motion into the next, runs out of a landing and stops after a run.
+void ownMotionsFlow() {
+    constexpr std::uint32_t kStanding = 0u, kRunning = 2u, kStopping = 4u, kFalling = 10u, kLanding = 11u;
+    constexpr std::uint32_t kKnee = 118u, kCirque = 105u, kUsual = 4u;
+    const auto blend = [](std::uint32_t from, std::uint32_t to) { return tox2::ownBlend(from, to, kUsual); };
+    const auto motion = [](tox2::OwnNormal normal) { return tox2::kOwnMotions[static_cast<std::size_t>(normal)]; };
+    for (std::uint8_t i = 0; i < tox2::kOwnMotions.size(); ++i)
+        CHECK(tox2::ownNormalOfMotion(tox2::kOwnMotions[i]) == static_cast<tox2::OwnNormal>(i));
+    CHECK(!tox2::ownNormalOfMotion(kStanding) && !tox2::ownNormalOfMotion(kKnee));
+    using enum tox2::OwnNormal;
+    // One swing flows into the other of its pair, both ways. Everything else in a string starts at once.
+    for (const auto& [first, second] : {std::pair{First, Second}, std::pair{LowFirst, LowSecond},
+                                        std::pair{Launcher, Rising}, std::pair{AirFirst, AirSecond}})
+        CHECK(blend(motion(first), motion(second)) == 8.0 && blend(motion(second), motion(first)) == 8.0);
+    for (const auto next : {LowFirst, Launcher, BreakAway, BreakLaunch})
+        CHECK(blend(motion(First), motion(next)) == 0.0);
+    CHECK(blend(motion(Rising), motion(AirFirst)) == 0.0 && blend(motion(AirSecond), motion(AirBreak)) == 0.0);
+    CHECK(blend(motion(First), kKnee) == 0.0 && blend(kKnee, motion(AirFirst)) == 0.0 && blend(kKnee, kCirque) == 0.0);
+    // Into standing, running and landing from anywhere.
+    for (const std::uint32_t from : {motion(First), kKnee, kRunning, kFalling}) {
+        for (const std::uint32_t to : {kStanding, kRunning, kLanding, 141u, 142u}) CHECK(blend(from, to) == 6.0);
+    }
+    // The rest is the game's own, also where it asks for another number.
+    CHECK(blend(kStanding, motion(First)) == kUsual && blend(kRunning, kKnee) == kUsual);
+    CHECK(blend(kRunning, kStopping) == kUsual && blend(motion(First), 27u) == kUsual);
+    CHECK(tox2::ownBlend(kKnee, kStanding, 16.0) == 16.0 && tox2::ownBlend(kKnee, kStanding, 0.0) == 0.0);
+
+    // A held direction ends every landing. A step needs free run and has to have moved.
+    constexpr std::uint32_t kLands = 9u, kStep = 0xfu;
+    CHECK(tox2::runsFromStep(kLands, 0u, false, true) && tox2::runsFromStep(kLands, 0u, true, false));
+    CHECK(!tox2::runsFromStep(kLands, 0u, false, false));
+    CHECK(tox2::runsFromStep(kStep, 8u, true, false) && !tox2::runsFromStep(kStep, 7u, true, false));
+    CHECK(!tox2::runsFromStep(kStep, 20u, false, true));
+    CHECK(tox2::isDash(kStep, 0u) && tox2::isDash(kStep, 7u) && !tox2::isDash(kStep, 8u) && tox2::isDash(0x10u, 15u));
+    CHECK(tox2::isStep(kStep) && tox2::isStep(0x10u) && !tox2::isStep(kLands) && !tox2::isDash(0x11u, 0u));
+    for (const std::uint32_t action : {3u, 8u, 0x10u, 0x12u, 0x17u}) CHECK(!tox2::runsFromStep(action, 9u, true, true));
+    // So does the slide after a run: she can turn round and run again at once.
+    constexpr std::uint32_t kStands = 3u, kFreeRun = 4u, kStops = 6u;
+    CHECK(tox2::runsFromStep(kStops, 0u, false, true) && tox2::runsFromStep(kStops, 3u, true, false));
+    CHECK(!tox2::runsFromStep(kStops, 3u, false, false));
+
+    // A dash in the direction of the stick needs free run and the ground, and is no way out of an attack or a step.
+    for (const std::uint32_t action : {kStands, kFreeRun, 5u, kStops, kLands}) {
+        CHECK(tox2::dashesFromRun(action, true, true));
+        CHECK(!tox2::dashesFromRun(action, false, true) && !tox2::dashesFromRun(action, true, false));
+    }
+    for (const std::uint32_t action : {1u, 7u, 8u, 0xau, kStep, 0x10u, 0x11u, 0x12u, 0x17u})
+        CHECK(!tox2::dashesFromRun(action, true, true));
+
+    // Once she stops she turns to the opponent, and is done after half a turn, also when the slide was cut short. A
+    // guard and a jump are quicker.
+    const auto turns = [](std::uint32_t action, std::uint32_t last, std::uint32_t frame) {
+        return tox2::turnAfterRunPerFrame(action, last, frame);
+    };
+    for (const std::uint32_t frame : {0u, 17u, 29u}) CHECK(turns(kStops, kFreeRun, frame) == turns(kStops, 5u, 0u));
+    CHECK(turns(kStops, kFreeRun, 0u) * 17.0f > tox2::kHalfTurn);
+    CHECK(turns(kStands, kStops, 0u) > 0.0f && turns(kStands, kFreeRun, 17u) > 0.0f);
+    CHECK(turns(kStands, kStops, 18u) == 0.0f && turns(kStands, 0x12u, 0u) == 0.0f);
+    for (const std::uint32_t action : {kFreeRun, 5u, kStep, 0x12u}) CHECK(turns(action, kStops, 0u) == 0.0f);
+    for (const std::uint32_t action : {7u, 8u, 0xau})
+        CHECK(turns(action, kStops, 0u) * 4.0f >= tox2::kHalfTurn && turns(action, kStops, 5u) == 0.0f);
+
+    // She stands while an attack begins, on the ground always, in the air only out of another attack.
+    constexpr std::uint32_t kStarts = 0x11u, kAttacks = 0x12u, kRunUp = 0x28u, kJumps = 8u;
+    for (const std::uint32_t last : {3u, 4u, kRunUp, kAttacks}) CHECK(tox2::standsForAttack(kStarts, last, 0u, true));
+    CHECK(tox2::standsForAttack(kAttacks, kStarts, 3u, true) && !tox2::standsForAttack(kAttacks, kStarts, 4u, true));
+    CHECK(tox2::standsForAttack(kStarts, kAttacks, 0u, false) && !tox2::standsForAttack(kStarts, kJumps, 0u, false));
+    CHECK(!tox2::standsForAttack(kAttacks, kStarts, 0u, false));
+    for (const std::uint32_t action : {3u, 4u, 6u, 0xfu, 0x17u, kRunUp})
+        CHECK(!tox2::standsForAttack(action, kAttacks, 0u, true));
+
+    // In her own game 540 units a second, 9 a frame, end after 57 units and 18 frames. After that she stands still
+    // until her clip is over.
+    double speed = 540.0, way = speed;
+    std::uint32_t slides = 1, frame = 1;
+    while ((speed = tox2::stoppingSpeed(speed, frame)) > 0.0) {
+        way += speed;
+        if (speed > 1.0) ++slides;
+        ++frame;
+    }
+    CHECK(slides == 18u && way > 56.0 * 60.0 && way < 58.0 * 60.0 && frame == 30u);
+}
+
+// The artes of a fighter who has them on motions only: whatever is on no shortcut gets a place of its own, and none
+// lies on the one of the launch.
+void everyArteHasAPlace() {
+    std::vector<std::uint16_t> artes;
+    for (std::uint16_t i = 0; i < 20; ++i) artes.push_back(static_cast<std::uint16_t>(0x500 + i));
+    const auto placed = [&](const tox2::ArteSets& sets, const std::vector<std::uint16_t>& extra) {
+        std::vector<std::uint16_t> all = extra;
+        for (std::size_t place = 0; place < tox2::kGamePlaces; ++place) {
+            const std::uint16_t arte = sets[place / tox2::kArteSlots][place % tox2::kArteSlots];
+            if (arte != 0) all.push_back(arte);
+        }
+        CHECK(sets[tox2::kLaunchPlace / tox2::kArteSlots][tox2::kLaunchPlace % tox2::kArteSlots] == 0);
+        CHECK(extra.size() <= tox2::kExtraPlaces);
+        std::ranges::sort(all);
+        all.erase(std::unique(all.begin(), all.end()), all.end());
+        return all == artes;
+    };
+    // Eight shortcuts: seven lie on the arte button, in their order, and the other five on the extra places.
+    tox2::ArteSets sets{};
+    for (std::size_t i = 0; i < 4; ++i) {
+        sets[0][tox2::kStickPlace + i] = artes[i];
+        sets[1][tox2::kStickPlace + i] = artes[4 + i];
+    }
+    std::vector<std::uint16_t> extra = tox2::fillHiddenPlaces(artes, sets);
+    CHECK(placed(sets, extra) && extra == std::vector<std::uint16_t>(artes.begin() + 15, artes.end()));
+    CHECK(sets[0][0] == artes[8] && sets[0][3] == artes[11] && sets[1][1] == artes[12] && sets[1][3] == artes[14]);
+    // Once more gives the same, so both PCs of a match come to it from the same shortcuts.
+    const tox2::ArteSets before = sets;
+    CHECK(tox2::fillHiddenPlaces(artes, sets) == extra && sets == before);
+    // The player takes shortcuts away, has one twice, or has none at all.
+    sets[0][tox2::kStickPlace] = 0;
+    CHECK(placed(sets, tox2::fillHiddenPlaces(artes, sets)));
+    sets[0][tox2::kStickPlace] = sets[1][tox2::kStickPlace] = artes[19];
+    CHECK(placed(sets, tox2::fillHiddenPlaces(artes, sets)));
+    sets = {};
+    extra = tox2::fillHiddenPlaces(artes, sets);
+    CHECK(placed(sets, extra) && extra.size() == 13);
+    // Few artes: the places that are left over are empty.
+    const std::vector<std::uint16_t> few(artes.begin(), artes.begin() + 12);
+    sets = {};
+    sets[0][0] = sets[1][0] = sets[1][3] = 0x7ff;  // from an older loadout
+    std::ranges::copy(std::span(few).first(4), sets[0].begin() + tox2::kStickPlace);
+    CHECK(tox2::fillHiddenPlaces(few, sets) == std::vector<std::uint16_t>{few[11]});
+    CHECK(sets[0][0] == few[4] && sets[1][0] == 0 && sets[1][3] == few[10]);
+    CHECK(tox2::fillHiddenPlaces({}, sets).empty() && sets[0][0] == 0 && sets[1][3] == 0);
+}
+
 int main() {
+    everyArteHasAPlace();
+    ownStringsGoByTheDirections();
+    ownMotionsFlow();
+    turnsGoTheShortWay();
+    chaseLinkFollowsTheCombo();
+    chaseLinkLooksRight();
+    strongAttackReachesFurther();
+    whirlDrawsTheOpponentUp();
     damageRulesStack();
     gaiusDoesLess();
     incinerationWaveDoesLess();
@@ -840,14 +1673,18 @@ int main() {
     windBallKeepsItsFlight();
     hammerStunsToTheSideOnly();
     artesHitOncePerCombo();
+    landedArtesAreCounted();
     secondKnockdownIsHard();
     critBonusOncePerCombo();
     startsOnDifferentCharacters();
-    characterSkipsTheOtherPlayers();
+    bothMayTakeTheSameCharacter();
     variantRowForEveryCharacter();
     ludgerSkinRowShowsHisSwords();
     costumeRowFollowsTheCharacter();
     yuriStandsAfterLudger();
+    twoGuestsStandAfterLudger();
+    otherGuestsNeedARestart();
+    yuriHasCostumesOfHisOwn();
     yuriHasSwordsOfHisOwn();
     versionCycles();
     controlRowCycles();

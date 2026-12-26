@@ -36,6 +36,8 @@ set(TOX2_PPU_OVERRIDE_SOURCES
   runtime/src/ppu_overrides/atrac_stream.c
   runtime/src/ppu_overrides/dlc_check.c
   runtime/src/ppu_overrides/duel_answers.c
+  runtime/src/ppu_overrides/duel_camera.c
+  runtime/src/ppu_overrides/fight_music.c
   runtime/src/ppu_overrides/field_hold.c
   runtime/src/ppu_overrides/field_hud.c
   runtime/src/ppu_overrides/body_push.c
@@ -45,6 +47,7 @@ set(TOX2_PPU_OVERRIDE_SOURCES
   runtime/src/ppu_overrides/load_gate.c
   runtime/src/ppu_overrides/pvp_enemy_ai.c
   runtime/src/ppu_overrides/round_poses.c
+  runtime/src/ppu_overrides/second_record.c
   runtime/src/ppu_overrides/versus_combo.c
   runtime/src/ppu_overrides/voice_clock.c)
 
@@ -129,6 +132,8 @@ function(tox2_ppu_add_generated_tree)
   target_link_libraries(tox2_game PRIVATE tox2_ppu_generated tox2_spu_generated tox2_runtime_core)
   if(WIN32)
     target_link_libraries(tox2_game PRIVATE tox2_audio_wasapi tox2_input_gameinput)
+    enable_language(RC)
+    target_sources(tox2_game PRIVATE runtime/src/app/icon.rc)
   endif()
   target_sources(tox2_game PRIVATE $<TARGET_OBJECTS:tox2_ppu_overrides>)
 

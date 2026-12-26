@@ -12,6 +12,7 @@
 
 #include "tox2/ppu_context.h"
 #include "tox2/ppu_stub.h"
+#include "tox2/versus_combo.h"
 
 // Generated code defines these. They are weak so that targets without generated code still link;
 // tox2HleCall then reports the bare index.
@@ -409,6 +410,7 @@ extern "C" bool tox2FieldHudHidden(void) { return false; }
 
 // Asked by runtime/src/ppu_overrides/field_hold.c; no Versus page is open here.
 extern "C" bool tox2FieldHeld(void) { return false; }
+extern "C" bool tox2FieldHasEnemies(void) { return true; }
 
 // Asked by runtime/src/ppu_overrides/duel_answers.c; the save answers here.
 extern "C" bool tox2DuelAsks(const Tox2PpuContext*) { return false; }
@@ -441,6 +443,27 @@ extern "C" void tox2StreamWait(const uint8_t*, uint32_t) {}
 extern "C" void tox2StreamStarted(uint32_t) {}
 extern "C" void tox2StreamStopped(const uint8_t*, uint32_t, int32_t) {}
 
+// Read by runtime/src/ppu_overrides/duel_camera.c; the camera is the game's own here.
+extern "C" bool tox2DuelCameraWay(const uint8_t*, float*) { return false; }
+extern "C" float tox2DuelCameraYaw(const uint8_t*, uint32_t) { return 0.0f; }
+extern "C" void tox2DuelCameraGoal(uint8_t*, uint32_t, float, const float*) {}
+extern "C" bool tox2DuelCameraMove(uint8_t*, uint32_t) { return false; }
+extern "C" bool tox2ShowChaseCamera(uint8_t*, uint32_t, uint8_t*) { return false; }
+extern "C" void tox2HideChaseCamera(uint8_t*, uint32_t, const uint8_t*) {}
+extern "C" uint32_t tox2DuelFighter(uint32_t) { return 0; }
+extern "C" float tox2ChasePlaceLight(void) { return 1.0f; }
+
+// Read by runtime/src/ppu_overrides/fight_music.c; the game chooses the music here.
+extern "C" int tox2AnswerFightSong(uint8_t*, uint32_t) { return -1; }
+extern "C" void tox2NameFightSong(uint8_t*) {}
+
+// Read by runtime/src/ppu_overrides/second_record.c; no two players have the same character here.
+extern "C" bool tox2SecondRecordOn() { return false; }
+extern "C" bool tox2IsSecondOne(const uint8_t*, uint32_t) { return false; }
+extern "C" void tox2FillSecondRecord(uint32_t, uint32_t) {}
+extern "C" bool tox2LendSecondLook(uint32_t) { return false; }
+extern "C" void tox2TakeSecondLookBack() {}
+
 // Read by runtime/src/ppu_overrides/versus_combo.c; there is no duel here.
 extern "C" bool tox2ArteUsedInCombo(const uint8_t*, uint32_t, uint32_t) { return false; }
 extern "C" bool tox2HardKnockdown(uint32_t) { return false; }
@@ -451,21 +474,69 @@ extern "C" bool tox2YuriAirHit(const uint8_t*, uint32_t, uint32_t, uint32_t*) { 
 extern "C" bool tox2YuriTaunts(const uint8_t*, uint32_t, uint32_t) { return false; }
 extern "C" bool tox2VersusDuel() { return false; }
 extern "C" bool tox2IsYuri(const uint8_t*, uint32_t) { return false; }
+extern "C" uint32_t tox2GuestOf(const uint8_t*, uint32_t) { return 0; }
+extern "C" uint32_t tox2GuestOfHit(const uint8_t*, uint32_t) { return 0; }
+extern "C" const char* tox2GuestSounds(uint32_t) { return ""; }
+extern "C" uint32_t tox2GuestVoice(const uint8_t*, uint32_t) { return 0; }
+extern "C" bool tox2GuestLine(uint32_t, const char*, char*, size_t) { return false; }
 extern "C" uint32_t tox2RoundPose(uint32_t) { return 0; }
 extern "C" bool tox2YuriTextKey(uint8_t*, uint32_t, uint32_t, uint32_t) { return false; }
-extern "C" bool tox2YuriHits(const uint8_t*, uint32_t) { return false; }
 extern "C" uint32_t tox2BattleSoundsRoom(uint32_t) { return 0; }
+extern "C" uint32_t tox2YuriTablesRoom() { return 0; }
+extern "C" void tox2YuriTablesAt(uint32_t) {}
+extern "C" uint32_t tox2YuriFighterRow(uint32_t) { return 0; }
+extern "C" uint32_t tox2YuriAttackList(uint32_t) { return 0; }
+extern "C" bool tox2BuildsYuri(const uint8_t*, uint32_t) { return false; }
 extern "C" bool tox2BreaksKnockdown(const uint8_t*, uint32_t) { return false; }
+extern "C" bool tox2PassesOver(const uint8_t*, uint32_t, uint32_t) { return false; }
 extern "C" uint32_t tox2AlteredArte(const uint8_t*, uint32_t, uint32_t) { return 0; }
+extern "C" bool tox2ExtraArtes(uint32_t, uint32_t*) { return false; }
 extern "C" void tox2NoteTriggers(const uint8_t*, uint32_t, bool) {}
 extern "C" void tox2NoteQueuedArte(const uint8_t*, uint32_t) {}
 extern "C" bool tox2BreaksLimits(const uint8_t*, uint32_t) { return false; }
+extern "C" void tox2GuestAttacks(const uint8_t*, uint32_t) {}
 extern "C" void tox2LimitBreakPaid(const uint8_t*, uint32_t, bool) {}
 extern "C" bool tox2NoWeaponElement(const uint8_t*, uint32_t, uint32_t) { return false; }
 extern "C" bool tox2BlockedNoAilment(const uint8_t*, uint32_t, uint32_t) { return false; }
 extern "C" void tox2ArmorTakesGuard(uint8_t*, uint32_t) {}
 extern "C" Tox2Armor tox2ArmorAgainst(uint8_t*, uint32_t, uint32_t) { return kTox2ArmorNone; }
 extern "C" bool tox2StepCancel(const uint8_t*, uint32_t) { return false; }
+extern "C" bool tox2RunsFromStep(const uint8_t*, uint32_t) { return false; }
+extern "C" bool tox2CanDash(const uint8_t*, uint32_t) { return false; }
+extern "C" bool tox2StrongStep(const uint8_t*, uint32_t, float[2]) { return false; }
+extern "C" bool tox2HitInLink(const uint8_t*, uint32_t, uint32_t) { return false; }
+extern "C" bool tox2TakeBell(uint32_t) { return false; }
+extern "C" bool tox2RunsAlready(const uint8_t*, uint32_t, uint32_t) { return false; }
+extern "C" bool tox2FollowsBreak(const uint8_t*, uint32_t, uint32_t) { return false; }
+extern "C" bool tox2TakeChime(uint32_t) { return false; }
+extern "C" bool tox2TcRefuses(const uint8_t*, uint32_t, uint32_t) { return false; }
+extern "C" double tox2TakeStandstill(uint32_t) { return 0.0; }
+extern "C" bool tox2LinkMoves(const uint8_t*, uint32_t) { return false; }
+extern "C" void tox2LinkSpeed(uint32_t, double, float[3]) {}
+extern "C" bool tox2ChaseRuns(uint32_t) { return false; }
+extern "C" uint32_t tox2NextChaseMove(const uint8_t*, uint32_t, bool) { return 0; }
+extern "C" bool tox2IsChaseAttack(const uint8_t*, uint32_t, uint32_t, bool*) { return false; }
+extern "C" bool tox2IsChaseMove(const uint8_t*, uint32_t, bool*) { return false; }
+extern "C" bool tox2ChasePlace(uint8_t*, uint32_t, float[3]) { return false; }
+extern "C" bool tox2NeverWalksBack(const uint8_t*, uint32_t) { return false; }
+extern "C" uint32_t tox2StepLanding(const uint8_t*, uint32_t) { return 0; }
+extern "C" double tox2OwnBlend(const uint8_t*, uint32_t, uint32_t, double frames) { return frames; }
+extern "C" bool tox2RecoversFromDash(uint32_t) { return false; }
+extern "C" bool tox2RecoversFromStep(const uint8_t*, uint32_t) { return false; }
+extern "C" bool tox2RefusesStep(const uint8_t*, uint32_t, uint32_t, bool*) { return false; }
+extern "C" bool tox2HasMissed(const uint8_t*, uint32_t) { return false; }
+extern "C" bool tox2MissHoldsGuard(void) { return true; }
+extern "C" bool tox2MissLetsStepOut(const uint8_t*, uint32_t) { return false; }
+extern "C" bool tox2StepHoldsAttacks(uint32_t) { return false; }
+extern "C" bool tox2OnlyBlocked(const uint8_t*, uint32_t) { return false; }
+extern "C" bool tox2BlockHoldsGuard(void) { return true; }
+extern "C" bool tox2MayCharge(const uint8_t*, uint32_t) { return false; }
+extern "C" void tox2NoteAttackEnd(uint32_t, uint32_t) {}
+extern "C" bool tox2StandsForAttack(const uint8_t*, uint32_t) { return false; }
+extern "C" bool tox2StopsShort(const uint8_t*, uint32_t) { return false; }
+extern "C" double tox2StoppingFriction(const uint8_t*, uint32_t, double) { return 0.0; }
+extern "C" bool tox2NotOfGuest(const uint8_t*, uint32_t, uint32_t) { return false; }
+extern "C" bool tox2NotTheNextNormal(const uint8_t*, uint32_t, uint32_t) { return false; }
 extern "C" bool tox2HitKeepsStanding(const uint8_t*, uint32_t, uint32_t) { return false; }
 extern "C" float tox2TakeStandingHitStun(uint32_t) { return 0.0f; }
 extern "C" uint32_t tox2VersusDamage(const uint8_t*, uint32_t, uint32_t full, uint32_t) { return full; }

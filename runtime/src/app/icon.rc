@@ -1,0 +1,2 @@
+// The gears of the Versus build. Explorer, the desktop shortcut and the game window take the first icon of the program.
+1 ICON "versus.ico"

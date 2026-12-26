@@ -58,17 +58,19 @@ constexpr Range kAttackAndDefence = {0x6f4c, 0x6f5c};
 constexpr std::array<std::uint16_t, 11> kSkillsForEveryone = {0x26, 0x27, 0x31, 0x48, 0x49, 0x4b,
                                                               0x54, 0x90, 0xd2, 0xd8, 0x10f};
 // The rest are the skills of the save that RaeveinFG tested the Versus balance with until 2026-12-23. Alvin's Charge
-// Plus skills are not here: they go by the level.
+// Plus skills are not here: they go by the level. 0x4e is Dash, which makes a fighter faster all the time: Ludger,
+// Jude, Milla and Leia have it, and Yuri with Ludger's skills. The others make up for being slow with their reach or
+// their weight (Raven and RaeveinFG, 2026-12-24).
 constexpr std::array<std::uint16_t, 11> kSkillsJude = {0x22, 0x28, 0x29, 0x2d, 0x32, 0x33,
                                                        0x45, 0x47, 0x4e, 0xc8, 0xc9};
-constexpr std::array<std::uint16_t, 14> kSkillsMilla = {0x1c, 0x29, 0x2d, 0x5b, 0x5c, 0x5d, 0x65,
+constexpr std::array<std::uint16_t, 15> kSkillsMilla = {0x1c, 0x29, 0x2d, 0x4e, 0x5b, 0x5c, 0x5d, 0x65,
                                                         0x66, 0x68, 0x6a, 0xac, 0xc3, 0xd3, 0xf7};
 constexpr std::array<std::uint16_t, 11> kSkillsAlvin = {0x21, 0x28, 0x29, 0x2d, 0x45, 0x70,
                                                         0x71, 0x73, 0x78, 0x79, 0xd5};
 constexpr std::array<std::uint16_t, 7> kSkillsElize = {0x28, 0x29, 0x2d, 0x89, 0x8b, 0x8e, 0x8f};
 constexpr std::array<std::uint16_t, 5> kSkillsRowen = {0x28, 0x29, 0x32, 0x33, 0x46};
-constexpr std::array<std::uint16_t, 13> kSkillsLeia = {0x1c, 0x1f, 0x28, 0x29, 0x2d, 0x32, 0x33,
-                                                       0xad, 0xb5, 0xb6, 0xbc, 0xc8, 0xc9};
+constexpr std::array<std::uint16_t, 14> kSkillsLeia = {0x1c, 0x1f, 0x28, 0x29, 0x2d, 0x32, 0x33,
+                                                       0x4e, 0xad, 0xb5, 0xb6, 0xbc, 0xc8, 0xc9};
 // Not in this list although the save had it: 0xe1, Damage Reflect. It sent part of every hit back to the attacker for
 // nothing, about a quarter of the damage dealt to him in a test (RaeveinFG, 2026-12-24).
 constexpr std::array<std::uint16_t, 21> kSkillsGaius = {0x1c, 0x23, 0x28, 0x2d,  0x32,  0x45,  0x68,

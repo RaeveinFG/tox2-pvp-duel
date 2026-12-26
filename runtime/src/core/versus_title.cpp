@@ -23,10 +23,12 @@
 #include <string>
 #include <vector>
 
+#include "core/duel_camera.h"
 #include "core/game_mode.h"
 #include "hle/hle.h"
 #include "core/log.h"
 #include "core/threads.h"
+#include "tox2/versus_combo.h"
 
 namespace tox2 {
 namespace {
@@ -69,7 +71,7 @@ std::mutex g_battle_mutex;
 std::optional<BattleRequest> g_battle_queued;
 std::atomic<bool> g_battle_pending{false};
 
-// fn_007e65a4() frees every file nobody holds any more. The game calls it itself when it changes scenes.
+// fn_007e65a4() frees every file nobody holds any more. The game itself keeps them until another one needs the room.
 constexpr std::uint32_t kDropUnusedFilesOpd = 0x0109d888;
 std::atomic<bool> g_drop_files_pending{false};
 
@@ -175,6 +177,10 @@ void runQueuedMove(Tox2PpuContext* ctx, std::uint8_t* base) {
         }
         *ctx = saved;
         logInfo("VERSUS: actor {:#x} moved through handle {:#x}", move.actor, handle);
+        if (move.actor == versusActor(0) || move.actor == versusActor(1)) {
+            startDuelCamera();
+            resetChaseLinks();
+        }
     }
 }
 

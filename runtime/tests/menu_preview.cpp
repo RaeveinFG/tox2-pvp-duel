@@ -180,6 +180,103 @@ LocalVsModel exampleSelect(const std::vector<GameWeapon>& weapons) {
     return model;
 }
 
+// The artes page with made-up choices. `kind`: "" for two fighters, "yuri", "ludger" or "online".
+std::array<ArteSelectHalf, 2> exampleArtes(std::string_view kind) {
+    ArteSelectHalf one;
+    one.fighter = "Milla";
+    one.face = 2;
+    one.loadout = 1;
+    one.weapon = 1;
+    one.tabs = {"Artes", "L1 Artes"};
+    one.slots = {"Wind Lance", "Cleansing Flood", "Flare Bomb", "Splash", "Binding Sphere",
+                 "",           "Assault Dance",   "Tempest"};
+    one.tp = {12, 24, 16, 14, 20, 0, 18, 22};
+    one.row = 3;
+    ArteSelectHalf two = one;
+    two.fighter = "Gaius";
+    two.face = 7;
+    two.loadout = 2;
+    two.tab = 1;
+    two.row = 0;
+    if (kind == "yuri") {
+        one.fighter = "Yuri";
+        one.face = kYuriFace;
+        one.yuri_sword = YuriSwordPicture{};
+        one.slots = {"Azure Edge", "Dragon Swarm", "Destruction Field", "Wolf Strike", "", "Ghost Wolf",
+                     "",           "Fatal Fury"};
+        one.altered[0] = "Azure Wolf Edge   16 TP";
+        one.altered[2] = "A long name of an arte of his   24 TP";
+        one.note = {"R2 + arte: its altered version", "L2 + R2 + arte: no combo limits, +1 AC"};
+        two.ready = true;
+    } else if (kind == "guest") {
+        // Shortcuts on the right stick, and on the other half the list of what starts each arte.
+        one.fighter = two.fighter = "A guest";
+        one.face = two.face = kYuriFace;
+        one.tabs = two.tabs = {"Right stick", "Commands"};
+        one.stick_only = two.stick_only = true;
+        one.slots = {"Rising Arte", "Back Arte", "Forward Arte", "Falling Arte", "Whirl", "Water Arte", "", "Hook"};
+        one.commands = {"236n", "214n", "46n", "28n", "623n", "214a", "", "421n"};
+        one.note = two.note = {"Shortcuts for the motions. See the next tab.",
+                               "Left or right twice: dash.  Left stick: run."};
+        two.list = {{"Forward Arte", "46n", 4, true},
+                    {"Rising Arte", "236n", 6, true},
+                    {"Three Thrusts", "646n", 12},
+                    {"Water Arte", "214a", 7, true},
+                    {"Falling Arte", "28n", 9, true},
+                    {"Back Arte", "214n", 5, true},
+                    {"Hook", "421n", 22},
+                    {"Whirl", "623n", 25, true},
+                    {"Bubbles", "236g", 10},
+                    {"A Long Name of an Arte", "632146a", 19},
+                    {"Column of Water", "28a", 16},
+                    {"Rows of Ice", "412364a", 23}};
+    } else if (kind == "guest-twenty") {
+        // The same with more artes than one tab can show in lines of a good size: both of its tabs next to each other.
+        one.fighter = two.fighter = "A guest";
+        one.face = two.face = kYuriFace;
+        one.tabs = two.tabs = {"Right stick", "Commands 1", "Commands 2"};
+        one.stick_only = two.stick_only = true;
+        one.tab = 1;
+        two.tab = 2;
+        one.row = two.row = 0;
+        one.note = two.note = {"Blue mark (3 artes): L1 + Circle up, L1 + Cross away.",
+                               "Square: warp, 3 times.  Hold the button: Finisher."};
+        one.list = {{"Forward Arte", "46n", 4, true},
+                    {"Rising Arte", "236n", 6, true},
+                    {"Three Thrusts", "646n", 12},
+                    {"Water Arte", "214a", 7, true},
+                    {"Falling Arte", "28n", 9, true},
+                    {"Back Arte", "214n", 5, true},
+                    {"Hook", "421n", 22},
+                    {"Whirl", "623n", 25, true},
+                    {"Bubbles", "236g", 10},
+                    {"A Long Name of an Arte", "632146a", 19}};
+        two.list = {{"Column of Water", "28a", 16},
+                    {"Rows of Ice", "412364a", 23},
+                    {"Pulling Cut", "412364n", 21},
+                    {"Water Dance", "421a", 8},
+                    {"Whirl over the Head", "2363214a", 17, true},
+                    {"Flower of Ice from Above", "2141236a", 25, true},
+                    {"Snow Storm", "236236a", 30, true},
+                    {"Ring of Ice", "623a", 21, true},
+                    {"Five Icicles", "22g", 13, true},
+                    {"Seven Blades", "236236g", 27}};
+    } else if (kind == "ludger") {
+        one.fighter = "Ludger";
+        one.face = 9;
+        one.tabs = {"Dual Swords", "Hammer", "Guns"};
+        one.tab = 2;
+        one.row = 8;
+        one.note[0] = "Swap the weapon in battle with L1 + R1.";
+    } else if (kind == "online") {
+        one.player = "RaeveinFG";
+        two.player = "A long player name 24 ch";
+        two.away = true;
+        two.loadout = 0;
+    }
+    return {one, two};
+}
+
 // Draws the page called `name`; false when there is none.
 bool drawPage(std::string_view name, const std::vector<GameWeapon>& weapons, const LocalVsFonts& fonts) {
     using enum SelectAction;
@@ -189,6 +286,11 @@ bool drawPage(std::string_view name, const std::vector<GameWeapon>& weapons, con
         const int down = name.size() == 5 ? name.back() - '0' : 0;
         for (int i = 0; i < down; ++i) menu.apply(Down);
         drawVersusEntryMenu(menu, "circle", "cross", fonts, false);
+        return true;
+    }
+    if (name.starts_with("artes")) {
+        const std::size_t dash = name.find('-');
+        drawArteSelect(exampleArtes(dash == name.npos ? "" : name.substr(dash + 1)), "circle", "cross", fonts);
         return true;
     }
     LocalVsModel model = exampleSelect(weapons);

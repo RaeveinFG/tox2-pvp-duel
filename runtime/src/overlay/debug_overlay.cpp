@@ -13,12 +13,14 @@
 #include <system_error>
 #include <optional>
 
+#include "core/fight_music.h"
 #include "core/game_faces.h"
 #include "core/game_mode.h"
 #include "core/guest_dump.h"
 #include "core/guest_fighter.h"
 #include "core/match_rounds.h"
 #include "core/online_fight.h"
+#include "core/restart.h"
 #include "core/state_hash.h"
 #include "core/threads.h"
 #include "core/versus_fighters.h"
@@ -32,6 +34,7 @@
 #include "pvp_menu/pvp_menu.h"
 #include "overlay/local_vs_screen.h"
 #include "overlay/start_screen.h"
+#include "overlay/tc_counter.h"
 #include "hle/hle.h"
 #include "hle/save_dialog_model.h"
 #include "hle/select_pads.h"
@@ -444,6 +447,7 @@ void DebugOverlay::updateMatch() {
 void DebugOverlay::drawMatch() const {
     const MatchView match = matchView();
     const bool named = online_duel_ && online_lobby_;
+    if (const std::optional<ChaseView> links = chaseViewOf(state_.frames.flip())) drawChaseLinksOver(*links);
     drawVersusTopBar(match.phase == MatchPhase::Leaving, named ? onlineNames() : std::array<std::string, 2>{});
     if (const std::optional<ConnectionView> connection = connectionView()) drawConnectionPlate(*connection);
     if (match.phase == MatchPhase::Ko) {
@@ -456,6 +460,7 @@ void DebugOverlay::drawMatch() const {
     if (match.intro_line) {
         drawSpeechLine(kYuriFace, "Yuri", "Careful. The invisible chicken always strikes first.");
     }
+    if (match.ko_line) drawKnockOutLine(static_cast<int>(*match.ko_line));
     if (match.phase == MatchPhase::Prompt) drawRematchPrompt(match.choice, match.locked);
     if (waitIsWorthANotice()) drawNotice("Waiting for the other player...");
 }
@@ -651,8 +656,9 @@ const YuriArte* findYuriArte(const std::vector<YuriArte>& artes, std::uint32_t a
     return at == artes.end() ? nullptr : &*at;
 }
 
-// The attack numbers a fighter can choose from on the open tab. Yuri uses Ludger's numbers, but only those that have an
-// arte of his own. The altered ones have no place of their own: R2 turns an arte into its altered version.
+// The attack numbers a fighter can choose from on the open tab. Yuri's go by Ludger's numbers here, and only those
+// count that have an arte of his own. The altered ones have no place of their own: R2 turns an arte into its altered
+// version.
 std::vector<std::uint16_t> choicesFor(const ArteCatalog& catalog, const std::vector<YuriArte>& yuri_artes, bool yuri,
                                       std::uint32_t character, int tab) {
     std::vector<std::uint16_t> out;
@@ -677,8 +683,59 @@ void keepYuriArtes(const std::vector<YuriArte>& artes, Sets& sets) {
     }
 }
 
-// The number a fighter's arte loadouts are saved under: Yuri has his own, apart from Ludger's.
-std::uint32_t loadoutOwner(std::uint32_t character, bool yuri) { return yuri ? kYuriFace : character; }
+// The guest that a pick stands for, or null for the game's own fighters.
+template <typename Pick>
+const GuestFighter* guestOf(const Pick& pick) {
+    return pick.yuri ? &guestFighter(pick.guest) : nullptr;
+}
+
+// The number a fighter's arte loadouts are saved under: Yuri has his own, apart from Ludger's, and any other guest a
+// third one.
+template <typename Pick>
+std::uint32_t loadoutOwner(const Pick& pick) {
+    const GuestFighter* const guest = guestOf(pick);
+    if (guest == nullptr) return pick.character;
+    // The loadouts from before 2026-12-25 have artes on the arte button, which such a fighter no longer has.
+    if (guest->dpad_controls) return kYuriFace + 2;
+    return guest->isYuri() ? kYuriFace : kYuriFace + 1;
+}
+
+// Whether the artes of a pick come out with their own motion and button only (see core/arte_commands.h). The places of
+// the arte button are then no choice of the player (see fillHiddenPlaces()).
+template <typename Pick>
+bool forcedInputs(const Pick& pick) {
+    const GuestFighter* const guest = guestOf(pick);
+    return guest != nullptr && guest->dpad_controls;
+}
+
+// The tabs such a fighter has on the artes page: the first has the shortcuts, and from this one on they show what
+// starts each arte. With many artes the list takes two tabs, or its lines would be too small to read.
+constexpr int kCommandsTab = 1;
+constexpr std::size_t kCommandsOnATab = 12;
+
+std::size_t commandCount(const std::vector<YuriArte>& artes) {
+    return static_cast<std::size_t>(
+            std::ranges::count_if(artes, [](const YuriArte& arte) { return arte.command.has_value(); }));
+}
+int commandTabs(const std::vector<YuriArte>& artes) {
+    return std::max(1, static_cast<int>((commandCount(artes) + kCommandsOnATab - 1) / kCommandsOnATab));
+}
+
+// The place that a row of the artes page shows, counted from the first below the tabs.
+template <typename Pick>
+auto& slotOfRow(Pick& pick, int row) {
+    const auto index = static_cast<std::size_t>(row);
+    if (forcedInputs(pick)) return pick.slots[index / kStickPlace][kStickPlace + index % kStickPlace];
+    return pick.slots[static_cast<std::size_t>(pick.tab)][index];
+}
+
+std::vector<std::uint16_t> hideOtherArtes(const std::vector<YuriArte>& artes, ArteSets& sets) {
+    std::vector<std::uint16_t> attacks;
+    for (const YuriArte& arte : artes) {
+        if (arte.altered_from.empty()) attacks.push_back(arte.attack);
+    }
+    return fillHiddenPlaces(attacks, sets);
+}
 
 // Whose loadouts `player` uses. Online, this PC's player has those of player 1 on either side.
 int loadoutPlayer(int player, bool online) { return online ? 0 : player; }
@@ -828,6 +885,7 @@ bool DebugOverlay::openArteSelect(const LocalVsModel& model) {
         ArtePick& pick = picks[static_cast<std::size_t>(player)];
         pick.character = model.pick(player).character;
         pick.yuri = model.pick(player).yuri;
+        pick.guest = model.pick(player).guest;
         // Each set starts from what the record holds now: Ludger's set for each weapon, or for everyone else the
         // active set and its L1 half (kL1Offset on).
         for (std::size_t set = 0; set < (pick.character == kLudger ? kLudgerWeaponCount : 2u); ++set) {
@@ -836,7 +894,8 @@ bool DebugOverlay::openArteSelect(const LocalVsModel& model) {
                                                  : kActiveArteSet + 4 + static_cast<std::uint32_t>(set) * kL1Offset;
             if (const auto words = readCharacterWords(pick.character, offset, 4)) {
                 for (std::size_t i = 0; i < 4 && i < words->size(); ++i) {
-                    pick.slots[set][i] = static_cast<std::uint16_t>((*words)[i]);
+                    // After a fight as a guest the record still has their artes.
+                    pick.slots[set][i] = isYuriNumber((*words)[i]) ? 0 : static_cast<std::uint16_t>((*words)[i]);
                 }
             }
             // Somebody who has not joined yet in the player's story has nothing on the buttons.
@@ -858,11 +917,19 @@ bool DebugOverlay::openArteSelect(const LocalVsModel& model) {
     }
     // Each player starts on their last loadout for the character, when one was saved.
     readArteLoadouts();
-    yuri_artes_ = readYuriArtes();
-    yuri_limit_break_ = readYuriLimitBreak();
+    // The moves of a chase are no artes to pick.
+    const auto of_a_chase = [](const YuriArte& arte) { return arte.chase != ChaseMove::None; };
+    for (std::size_t guest = 0; guest < loadedGuests().size(); ++guest) {
+        yuri_artes_[guest] = readYuriArtes(guest);
+        const auto launch = std::ranges::find(yuri_artes_[guest], ChaseMove::Launch, &YuriArte::chase);
+        yuri_launches_[guest] = launch == yuri_artes_[guest].end() ? std::uint16_t{0} : launch->attack;
+        yuri_chases_[guest] = std::erase_if(yuri_artes_[guest], of_a_chase) != 0;
+        yuri_limit_break_[guest] = readYuriLimitBreak(guest);
+    }
     for (int player = 0; player < 2; ++player) {
         ArtePick& pick = picks[static_cast<std::size_t>(player)];
-        const std::uint32_t owner = loadoutOwner(pick.character, pick.yuri);
+        const std::vector<YuriArte>& guest_artes = yuri_artes_[pick.guest];
+        const std::uint32_t owner = loadoutOwner(pick);
         const int saved_by = loadoutPlayer(player, online_);
         const auto start_slot = [&pick](const YuriArte& arte) -> std::uint16_t* {
             if (arte.slot >= kYuriArteOnNoButton) return nullptr;
@@ -870,7 +937,7 @@ bool DebugOverlay::openArteSelect(const LocalVsModel& model) {
         };
         if (pick.yuri) {
             pick.slots = {};
-            for (const YuriArte& arte : yuri_artes_) {
+            for (const YuriArte& arte : guest_artes) {
                 if (std::uint16_t* slot = start_slot(arte)) *slot = arte.attack;
             }
         }
@@ -879,21 +946,22 @@ bool DebugOverlay::openArteSelect(const LocalVsModel& model) {
         }
         if (const auto saved = arte_loadouts_.find({saved_by, owner, pick.loadout}); saved != arte_loadouts_.end()) {
             pick.slots = saved->second;
-            // An arte he got after this loadout was saved takes its starting slot, when that one is still empty.
+            // An arte a guest got after this loadout was saved takes its starting slot, when that one is still empty.
             if (pick.yuri) {
-                keepYuriArtes(yuri_artes_, pick.slots);
+                keepYuriArtes(guest_artes, pick.slots);
                 const auto on_a_button = [&pick](std::uint16_t attack) {
                     return std::ranges::any_of(pick.slots, [attack](const auto& set) {
                         return std::ranges::find(set, attack) != set.end();
                     });
                 };
-                for (const YuriArte& arte : yuri_artes_) {
+                for (const YuriArte& arte : guest_artes) {
                     std::uint16_t* slot = start_slot(arte);
                     if (slot != nullptr && *slot == 0 && !on_a_button(arte.attack)) *slot = arte.attack;
                 }
             }
         }
         if (!pick.yuri) dropForeignArtes(*arte_catalog_, pick.character, pick.slots);
+        if (forcedInputs(pick)) hideOtherArtes(guest_artes, pick.slots);
         pick.shoulders = 0xffff;  // shoulder buttons already held act only after a new press
     }
     // Training: one player picks both fighters, so only P1 sets artes; the opponent keeps theirs.
@@ -913,9 +981,11 @@ bool DebugOverlay::updateArteSelect() {
         if (player < 0) continue;
         const int saved_by = loadoutPlayer(player, online_);
         ArtePick& pick = (*arte_select_)[static_cast<std::size_t>(player)];
+        const std::vector<YuriArte>& guest_artes = yuri_artes_[pick.guest];
         const bool ludger = pick.character == kLudger;
-        // Tabs: Ludger's three weapons; everyone else, Yuri too, the plain artes and the L1 artes (16 in all).
-        const int tabs = ludger && !pick.yuri ? 3 : 2;
+        // Tabs: Ludger's three weapons; everyone else, the guests too, the plain artes and the L1 artes (16 in all).
+        const bool forced = forcedInputs(pick);
+        const int tabs = ludger && !pick.yuri ? 3 : forced ? kCommandsTab + commandTabs(guest_artes) : 2;
         const int first_slot = 1;
         // L1/R1: Ludger's weapon tab. L2/R2: the loadout (the open one is kept, the next one opens as saved).
         {
@@ -929,18 +999,20 @@ bool DebugOverlay::updateArteSelect() {
             pick.shoulders = held;
             if (!pick.ready && (pressed & 3) != 0) {
                 pick.tab = (pick.tab + ((pressed & 2) != 0 ? 1 : tabs - 1)) % tabs;
+                if (forced && pick.tab >= kCommandsTab) pick.row = 0;
             }
             if (!pick.ready && (pressed & 12) != 0) {
-                const std::uint32_t owner = loadoutOwner(pick.character, pick.yuri);
+                const std::uint32_t owner = loadoutOwner(pick);
                 arte_loadouts_[{saved_by, owner, pick.loadout}] = pick.slots;
                 pick.loadout = (pick.loadout + ((pressed & 8) != 0 ? 1 : 2)) % 3;
                 if (const auto saved = arte_loadouts_.find({saved_by, owner, pick.loadout});
                     saved != arte_loadouts_.end()) {
                     pick.slots = saved->second;
                     if (pick.yuri)
-                        keepYuriArtes(yuri_artes_, pick.slots);
+                        keepYuriArtes(guest_artes, pick.slots);
                     else
                         dropForeignArtes(*arte_catalog_, pick.character, pick.slots);
+                    if (forced) hideOtherArtes(guest_artes, pick.slots);
                 }
             }
         }
@@ -952,7 +1024,9 @@ bool DebugOverlay::updateArteSelect() {
             if (action == SelectAction::Up) {
                 pick.row = std::max(0, pick.row - 1);
             } else if (action == SelectAction::Down) {
-                pick.row = std::min(first_slot + static_cast<int>(kArteSlots) - 1, pick.row + 1);
+                // The list of commands is only there to read.
+                const bool to_read = forced && pick.tab >= kCommandsTab;
+                pick.row = to_read ? 0 : std::min(first_slot + static_cast<int>(kArteSlots) - 1, pick.row + 1);
             } else if (action == SelectAction::Left || action == SelectAction::Right) {
                 const int step = action == SelectAction::Right ? 1 : -1;
                 if (pick.row == 0) {
@@ -961,13 +1035,14 @@ bool DebugOverlay::updateArteSelect() {
                 }
                 // The choices: none, then the character's artes (Ludger: the open tab's weapon).
                 const std::vector<std::uint16_t> list =
-                        choicesFor(*arte_catalog_, yuri_artes_, pick.yuri, pick.character, pick.tab);
-                std::uint16_t& slot = pick.slots[static_cast<std::size_t>(pick.tab)][pick.row - first_slot];
+                        choicesFor(*arte_catalog_, guest_artes, pick.yuri, pick.character, pick.tab);
+                std::uint16_t& slot = slotOfRow(pick, pick.row - first_slot);
                 const auto at = std::ranges::find(list, slot);
                 const int count = static_cast<int>(list.size()) + 1;
                 const int index = at == list.end() ? 0 : static_cast<int>(at - list.begin()) + 1;
                 const int next = (index + step + count) % count;
                 slot = next == 0 ? 0 : list[static_cast<std::size_t>(next - 1)];
+                if (forced) hideOtherArtes(guest_artes, pick.slots);
             } else if (action == SelectAction::Accept) {
                 pick.ready = true;
             } else if (action == SelectAction::Back) {
@@ -1002,22 +1077,70 @@ bool DebugOverlay::updateArteSelect() {
     for (std::size_t player = 0; player < 2; ++player) {
         const ArtePick& pick = (*arte_select_)[player];
         ArteSelectHalf& half = halves[player];
-        const char* fighter = pick.yuri ? "Yuri" : characterName(pick.character);
+        const std::vector<YuriArte>& guest_artes = yuri_artes_[pick.guest];
+        const std::string fighter = pick.yuri ? guestFighter(pick.guest).name : characterName(pick.character);
         half.away = online_lobby_ && static_cast<int>(player) == online_lobby_->other();
-        half.fighter =
-                half.away ? std::string(fighter) : std::format("{}  \xc2\xb7  Loadout {}", fighter, pick.loadout + 1);
+        half.fighter = fighter;
+        half.face = pick.yuri ? guestFace(pick.guest) : pick.character;
+        if (!half.away) half.loadout = pick.loadout + 1;
+        if (online_lobby_) half.player = onlineNames()[player];
+        if (local_vs_) {
+            half.weapon = local_vs_->seenWeapon(static_cast<int>(player));
+            if (pick.yuri)
+                half.yuri_sword = {.guest = pick.guest, .index = local_vs_->pick(static_cast<int>(player)).skin_index};
+        }
+        const bool forced = forcedInputs(pick);
+        half.stick_only = forced;
         half.tabs = pick.character == kLudger && !pick.yuri ? std::vector<std::string>{"Dual Swords", "Hammer", "Guns"}
+                    : forced                                ? std::vector<std::string>{"Right stick"}
                                                             : std::vector<std::string>{"Artes", "L1 Artes"};
+        const int command_tabs = forced ? commandTabs(guest_artes) : 0;
+        for (int i = 0; i < command_tabs; ++i)
+            half.tabs.push_back(command_tabs == 1 ? "Commands" : std::format("Commands {}", i + 1));
         half.tab = pick.tab;
         half.row = pick.row;
         half.ready = pick.ready;
-        if (pick.yuri) {
-            const bool both = yuri_limit_break_ == LimitBreak::BothTriggers;
-            half.note = std::format("R2 + arte: altered version  \xc2\xb7  {}: no combo limits, +1 AC",
-                                    both ? "L2 + R2 + arte" : "after a regular arte");
+        const bool altered =
+                std::ranges::any_of(guest_artes, [](const YuriArte& arte) { return !arte.altered_from.empty(); });
+        if (pick.yuri && altered) {
+            const bool both = yuri_limit_break_[pick.guest] == LimitBreak::BothTriggers;
+            half.note = {"R2 + arte: its altered version",
+                         std::format("{}: no combo limits, +1 AC", both ? "L2 + R2 + arte" : "After a regular arte")};
+        } else if (pick.character == kLudger && !pick.yuri) {
+            half.note[0] = "Swap the weapon in battle with L1 + R1.";
         }
-        const auto& set = pick.slots[static_cast<std::size_t>(pick.tab)];
+        if (forced) {
+            half.note = {pick.tab >= kCommandsTab ? "Every arte has its own motion and button."
+                                                  : "Shortcuts for the motions. See the next tab.",
+                         "Left or right twice: dash.  Left stick: run."};
+            if (pick.tab >= kCommandsTab && yuri_chases_[pick.guest]) {
+                half.note = {"Blue mark (3 artes): L1 + Circle to chase.",
+                             "Square: warp, 3 times.  Hold Circle: Finisher."};
+                if (yuri_launches_[pick.guest] != 0) {
+                    half.note = {"Blue mark (3 artes): L1 + Circle up, L1 + Cross away.",
+                                 "Square: warp, 3 times.  Hold the button: Finisher."};
+                }
+            }
+            if (pick.tab >= kCommandsTab) {
+                // As many on each tab, so that the lines keep their height from one to the next.
+                const std::size_t count = commandCount(guest_artes), of_tabs = static_cast<std::size_t>(command_tabs);
+                const std::size_t on_a_tab = (count + of_tabs - 1) / of_tabs;
+                const std::size_t first = static_cast<std::size_t>(pick.tab - kCommandsTab) * on_a_tab;
+                std::size_t at = 0;
+                for (const YuriArte& arte : guest_artes) {
+                    if (!arte.command || at++ < first || half.list.size() == on_a_tab) continue;
+                    half.list.push_back({.arte = arte.name,
+                                         .command = commandText(*arte.command),
+                                         .tp = static_cast<int>(arte.tp.value_or(0u)),
+                                         .in_air = arte.air.value_or(false)});
+                }
+            }
+        }
+        std::array<std::uint16_t, kArteSlots> set{};
+        for (std::size_t i = 0; i < kArteSlots; ++i) set[i] = slotOfRow(pick, static_cast<int>(i));
         for (std::size_t i = 0; i < kArteSlots; ++i) {
+            const YuriArte* const of_guest = pick.yuri ? findYuriArte(guest_artes, set[i]) : nullptr;
+            if (forced && of_guest != nullptr && of_guest->command) half.commands[i] = commandText(*of_guest->command);
             const ArteInfo* arte = findArte(*arte_catalog_, pick.character, set[i]);
             if (arte != nullptr) {
                 half.slots[i] = arte->name;
@@ -1026,11 +1149,11 @@ bool DebugOverlay::updateArteSelect() {
                 half.slots[i] = std::format("Arte {:#x}", set[i]);
             }
             // The catalog holds what Ludger can learn; one of Yuri's artes sits on a number outside of it.
-            if (const YuriArte* own = pick.yuri ? findYuriArte(yuri_artes_, set[i]) : nullptr) {
+            if (const YuriArte* own = of_guest) {
                 half.slots[i] = own->name;
                 if (own->tp) half.tp[i] = *own->tp;
-                if (const YuriArte* altered = alteredVersionOf(yuri_artes_, own->attack))
-                    half.altered[i] = std::format("R2: {}   {} TP", altered->name, altered->tp.value_or(0u));
+                if (const YuriArte* altered = alteredVersionOf(guest_artes, own->attack))
+                    half.altered[i] = std::format("{}   {} TP", altered->name, altered->tp.value_or(0u));
             }
         }
     }
@@ -1044,7 +1167,7 @@ void DebugOverlay::rememberLoadouts() {
     for (int player = 0; player < 2; ++player) {
         if (online_lobby_ && player == online_lobby_->other()) continue;
         const ArtePick& pick = (*arte_select_)[static_cast<std::size_t>(player)];
-        const std::uint32_t owner = loadoutOwner(pick.character, pick.yuri);
+        const std::uint32_t owner = loadoutOwner(pick);
         const int saved_by = loadoutPlayer(player, online_);
         arte_loadouts_[{saved_by, owner, pick.loadout}] = pick.slots;
         arte_last_loadout_[{saved_by, owner}] = pick.loadout;
@@ -1056,18 +1179,45 @@ void DebugOverlay::writeChosenArtes() {
     if (!artes_chosen_) return;
     for (std::size_t player = 0; player < 2; ++player) {
         const ArtePick& pick = (*artes_chosen_)[player];
+        const std::uint32_t record = recordOfPlayer(player, pick.character);
+        const std::vector<YuriArte>& guest_artes = yuri_artes_[pick.guest];
+        FightControls controls{.dpad = forcedInputs(pick)};
+        auto slots = pick.slots;
+        std::vector<std::uint16_t> extra;
+        if (controls.dpad) extra = hideOtherArtes(guest_artes, slots);
+        const auto put = [&](std::size_t place, std::uint16_t arte) {
+            const auto own = std::ranges::find(guest_artes, arte, &YuriArte::attack);
+            if (!pick.yuri || own == guest_artes.end()) return;
+            if (controls.dpad) controls.commands[place] = own->command;
+            controls.needs[place] = {.tp = own->tp.value_or(0), .on_ground = !own->air.value_or(true)};
+        };
+        for (std::size_t place = 0; place < kGamePlaces; ++place)
+            put(place, slots[place / kArteSlots][place % kArteSlots]);
+        for (std::size_t i = 0; i < std::min(extra.size(), kExtraPlaces); ++i) {
+            put(kGamePlaces + i, extra[i]);
+            controls.extra[i] = yuriNumber(extra[i], guestFighter(pick.guest).numbers);
+        }
+        if (extra.size() > kExtraPlaces) logWarn("LOCALVS: {} artes have no place", extra.size() - kExtraPlaces);
+        // The launch has no place on the page: with these controls it lies on one that no arte can have.
+        const std::uint16_t launch = pick.yuri && controls.dpad ? yuri_launches_[pick.guest] : std::uint16_t{0};
+        controls.launches = launch != 0;
+        if (controls.launches) slots[kLaunchPlace / kArteSlots][kLaunchPlace % kArteSlots] = launch;
+        setFightControls(player, controls);
         std::vector<std::pair<std::uint32_t, std::uint32_t>> fields;
-        const auto addSet = [&](std::uint32_t base, const std::array<std::uint16_t, kArteSlots>& slots) {
-            for (std::uint32_t i = 0; i < 4; ++i) fields.emplace_back(base + 4 * i, slots[i]);
+        const auto addSet = [&](std::uint32_t base, const std::array<std::uint16_t, kArteSlots>& set) {
+            const auto number = [&pick](std::uint32_t arte) {
+                return pick.yuri ? yuriNumber(arte, guestFighter(pick.guest).numbers) : arte;
+            };
+            for (std::uint32_t i = 0; i < 4; ++i) fields.emplace_back(base + 4 * i, number(set[i]));
             // A shortcut with an arte gets the fighter's id; an emptied one that held an arte is cleared, and one that
             // holds something else (an item) is left as it is.
-            const auto types = readCharacterWords(pick.character, base + kStickTypes, 4);
+            const auto types = readCharacterWords(record, base + kStickTypes, 4);
             for (std::uint32_t i = 0; i < 4; ++i) {
-                const std::uint16_t arte = slots[4 + i];
+                const std::uint16_t arte = set[4 + i];
                 const bool held_arte = types && i < types->size() && (*types)[i] >= 1u && (*types)[i] <= kLudger;
                 if (arte != 0) {
                     fields.emplace_back(base + kStickTypes + 4 * i, pick.character);
-                    fields.emplace_back(base + kStickIds + 4 * i, arte);
+                    fields.emplace_back(base + kStickIds + 4 * i, number(arte));
                 } else if (held_arte) {
                     fields.emplace_back(base + kStickTypes + 4 * i, 0u);
                     fields.emplace_back(base + kStickIds + 4 * i, 0u);
@@ -1075,10 +1225,10 @@ void DebugOverlay::writeChosenArtes() {
             }
         };
         if (pick.yuri) {
-            // His artes sit with Ludger's dual swords, the one weapon he has.
+            // A guest's artes sit with Ludger's dual swords, the one weapon they have.
             const std::uint32_t swords = ludgerArteSet(LudgerWeapon::DualSwords) + 4;
-            addSet(swords, pick.slots[0]);
-            addSet(swords + kL1Offset, pick.slots[1]);
+            addSet(swords, slots[0]);
+            addSet(swords + kL1Offset, slots[1]);
         } else if (pick.character == kLudger) {
             for (std::size_t set = 0; set < kLudgerWeaponCount; ++set) {
                 addSet(ludgerArteSet(static_cast<LudgerWeapon>(set)) + 4, pick.slots[set]);
@@ -1086,9 +1236,9 @@ void DebugOverlay::writeChosenArtes() {
         }
         // The active set: what the weapon in hand uses (Ludger starts with his dual swords). Everyone else also has
         // the L1 set (Balanced Ludger fights without L1 artes).
-        addSet(kActiveArteSet + 4, pick.slots[0]);
-        if (pick.character != kLudger || pick.yuri) addSet(kActiveArteSet + 4 + kL1Offset, pick.slots[1]);
-        const bool ok = writeCharacterFields(pick.character, fields, false);
+        addSet(kActiveArteSet + 4, slots[0]);
+        if (pick.character != kLudger || pick.yuri) addSet(kActiveArteSet + 4 + kL1Offset, slots[1]);
+        const bool ok = writeCharacterFields(record, fields, false);
         logInfo("LOCALVS: P{} artes {}: {:#x} {:#x} {:#x} {:#x}", player + 1, ok ? "set" : "NOT set", pick.slots[0][0],
                 pick.slots[0][1], pick.slots[0][2], pick.slots[0][3]);
     }
@@ -1262,17 +1412,18 @@ void DebugOverlay::applyTrainingStrategy(bool run_away) {
     // choice is put back when the option changes or the duel ends, so the save keeps it.
     constexpr std::uint32_t kStrategyDistance = 0x4680;
     constexpr std::uint32_t kBeCareful = 18;
+    const std::uint32_t record = recordOfPlayer(1, training_p2_character_);
     if (run_away && !training_strategy_saved_) {
-        const auto words = readCharacterWords(training_p2_character_, kStrategyDistance, 1);
+        const auto words = readCharacterWords(record, kStrategyDistance, 1);
         if (!words || words->empty()) return;
         training_strategy_saved_ = (*words)[0];
         const std::array<std::pair<std::uint32_t, std::uint32_t>, 1> fields{{{kStrategyDistance, kBeCareful}}};
-        writeCharacterFields(training_p2_character_, fields, false);
+        writeCharacterFields(record, fields, false);
         logInfo("TRAINING: run away, Strategy {} -> {}", *training_strategy_saved_, kBeCareful);
     } else if (!run_away && training_strategy_saved_) {
         const std::array<std::pair<std::uint32_t, std::uint32_t>, 1> fields{
                 {{kStrategyDistance, *training_strategy_saved_}}};
-        writeCharacterFields(training_p2_character_, fields, false);
+        writeCharacterFields(record, fields, false);
         logInfo("TRAINING: Strategy back to {}", *training_strategy_saved_);
         training_strategy_saved_.reset();
     }
@@ -1359,11 +1510,25 @@ void DebugOverlay::openLocalVsSelect() {
     local_vs_->setWeapons(loadLocalVsWeapons());
     local_vs_->setCostumes(loadLocalVsCostumes());
     local_vs_->setYuriAvailable(yuriAvailable());
-    std::vector<WeaponOption> swords;
-    for (YuriSword& sword : readYuriSwords()) {
-        swords.push_back({.number = sword.number, .name = std::move(sword.name)});
+    const std::span<const GuestFighter> guests = loadedGuests();
+    std::vector<std::string> names;
+    // Online there is only Yuri, who comes first when there are two.
+    for (const GuestFighter& guest : guests.first(online_ ? 1 : guests.size())) names.push_back(guest.name);
+    local_vs_->setGuestNames(std::move(names));
+    if (!online_ && !online_waiting_) {
+        std::vector<OtherGuest> others;
+        for (GuestFighter& guest : guestFighters()) {
+            if (std::ranges::find(guests, guest.id, &GuestFighter::id) == guests.end())
+                others.push_back({.id = std::move(guest.id), .name = std::move(guest.name)});
+        }
+        local_vs_->setOtherGuests(std::move(others));
     }
-    local_vs_->setYuriSwords(std::move(swords));
+    for (std::size_t guest = 0; guest < guests.size(); ++guest) {
+        std::vector<WeaponOption> swords;
+        for (YuriSword& sword : readYuriSwords(guest))
+            swords.push_back({.number = sword.number, .name = std::move(sword.name)});
+        local_vs_->setYuriSwords(std::move(swords), guest);
+    }
     local_vs_inputs_ = {};  // buttons still down from the game act only after a new press
     local_vs_status_.clear();
     if (training_) {
@@ -1481,6 +1646,16 @@ void DebugOverlay::updateLocalVs() {
         }
     }
 
+    if (const OtherGuest* other = local_vs_->restartFor()) {
+        logInfo("LOCALVS: starting again with {}", other->name);
+        const std::string name = other->name;
+        if (!chooseGuestForNextStart(other->id))
+            local_vs_status_ = std::format("{} could not be chosen: {} cannot be written.", name, kGuestChoice);
+        else if (!restartProgram())
+            local_vs_status_ = std::format("Close the game and start it again to play with {}.", name);
+        local_vs_->forgetRestart();
+    }
+
     if (local_vs_->cancelled()) {
         // Back from the top row returns to the rules; the picks are kept for when the players come back.
         local_vs_->resume();
@@ -1543,6 +1718,9 @@ void DebugOverlay::startVersusDuel(std::uint64_t seed) {
     // TOX2_FIXED_LOCAL_VS=1 (tests): a duel on one PC that runs by its own frames, as an online one does.
     if (online_ || std::getenv("TOX2_FIXED_LOCAL_VS") != nullptr) {  // NOLINT(concurrency-mt-unsafe): only read
         startFixedFight(seed);
+        chooseFightSong(local_vs_->costumePacks(), seed);
+    } else {
+        chooseFightSong(local_vs_->costumePacks());
     }
     online_duel_ = online_;
     after_duel_ = After::Field;
@@ -1788,32 +1966,50 @@ void DebugOverlay::updateFaces(VkCommandBuffer cmd) {
             logInfo("tox2: faces: no game install found, the HUD shows player tags");
             return;
         }
-        faces_loading_ = std::async(std::launch::async, [dir = *usrdir, letters = names_codes_]() -> std::optional<LoadedPictures> {
-            std::optional<FaceAtlas> atlas = loadFaceAtlas(dir);
-            if (!atlas) atlas = FaceAtlas{.width = kFaceAtlasWidth, .height = 0, .rgba = {}, .present = 0};
-            if (atlas->height == kFaceHeight) {
-                std::ifstream file(std::filesystem::path(kYuriFolder) / kYuriPortrait, std::ios::binary);
-                const std::vector<std::uint8_t> png{std::istreambuf_iterator<char>(file), {}};
-                const auto picture = png.empty() ? std::nullopt : decodePngRgba8(png);
-                if (picture && replaceFace(*atlas, static_cast<int>(kYuriFace) - 1, *picture)) {
-                    logInfo("tox2: faces: Yuri's portrait read");
-                }
-            }
-            const bool art = appendVersusHudArt(*atlas);
-            {
-                std::ifstream file(std::filesystem::path(kYuriFolder) / kYuriSwordPictures, std::ios::binary);
-                const std::vector<std::uint8_t> png{std::istreambuf_iterator<char>(file), {}};
-                constexpr std::uint32_t kMaxSide = 4096;
-                const auto pictures = png.empty() ? std::nullopt : decodePngRgba8(png, kMaxSide);
-                if (pictures && appendYuriSwords(*atlas, *pictures)) {
-                    logInfo("tox2: faces: pictures of {} swords for Yuri read", pictures->height / kYuriSwordHeight);
-                }
-            }
-            // Last, so that the atlas has its full width.
-            std::optional<MenuArtSet> menu = appendMenuArt(*atlas, dir, letters);
-            if (atlas->present == 0 && !art && !menu) return std::nullopt;
-            return LoadedPictures{.atlas = std::move(*atlas), .menu = std::move(menu)};
-        });
+        faces_loading_ = std::async(
+                std::launch::async, [dir = *usrdir, letters = names_codes_]() -> std::optional<LoadedPictures> {
+                    std::optional<FaceAtlas> atlas = loadFaceAtlas(dir);
+                    if (!atlas) atlas = FaceAtlas{.width = kFaceAtlasWidth, .height = 0, .rgba = {}, .present = 0};
+                    const std::span<const GuestFighter> guests = loadedGuests();
+                    const auto read = [&guests](std::size_t guest, const char* name) {
+                        std::ifstream file(std::filesystem::path(guests[guest].folder()) / name, std::ios::binary);
+                        return std::vector<std::uint8_t>{std::istreambuf_iterator<char>(file), {}};
+                    };
+                    for (std::size_t guest = 0; atlas->height == kFaceHeight && guest < guests.size(); ++guest) {
+                        const std::vector<std::uint8_t> png = read(guest, kYuriPortrait);
+                        const auto picture = png.empty() ? std::nullopt : decodePngRgba8(png);
+                        if (picture && replaceFace(*atlas, static_cast<int>(guestFace(guest)) - 1, *picture)) {
+                            logInfo("tox2: faces: {}'s portrait read", guests[guest].name);
+                        }
+                    }
+                    const bool art = appendVersusHudArt(*atlas);
+                    for (std::size_t guest = 0; guest < guests.size(); ++guest) {
+                        const std::vector<std::uint8_t> png = read(guest, kYuriSwordPictures);
+                        constexpr std::uint32_t kMaxSide = 8192;  // 29 weapons of a guest are 5,916 high
+                        const auto pictures = png.empty() ? std::nullopt : decodePngRgba8(png, kMaxSide);
+                        if (pictures && appendYuriSwords(*atlas, *pictures, guest)) {
+                            logInfo("tox2: faces: pictures of {} swords for {} read",
+                                    pictures->height / guests[guest].sword_picture_height, guests[guest].name);
+                        }
+                    }
+                    // The mark looks the same whoever has the link, so the first guest with pictures of it is enough.
+                    for (std::size_t guest = 0; guest < guests.size(); ++guest) {
+                        const std::vector<std::uint8_t> png = read(guest, kChaseMarkPictures);
+                        const auto pictures = png.empty() ? std::nullopt : decodePngRgba8(png, 2048);
+                        if (!pictures || !appendChaseMark(*atlas, *pictures)) continue;
+                        logInfo("tox2: faces: the chase's mark for {} read", guests[guest].name);
+                        break;
+                    }
+                    // One counter for everybody who has it, too.
+                    const auto counts = std::ranges::find(guests, true, &GuestFighter::tc_gauge);
+                    if (counts != guests.end()) {
+                        if (const auto sheet = readTcPictures(counts->folder())) appendTcCounter(*atlas, *sheet);
+                    }
+                    // Last, so that the atlas has its full width.
+                    std::optional<MenuArtSet> menu = appendMenuArt(*atlas, dir, letters);
+                    if (atlas->present == 0 && !art && !menu) return std::nullopt;
+                    return LoadedPictures{.atlas = std::move(*atlas), .menu = std::move(menu)};
+                });
         return;
     }
     if (!faces_loading_.valid() || faces_loading_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {

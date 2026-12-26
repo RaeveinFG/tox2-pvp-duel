@@ -19,7 +19,10 @@ inline constexpr int kFaceCount = 10;  // GUI_MNU_COM_CHARA00_TOX2 .. 09_TOX2
 inline constexpr std::uint32_t kFaceWidth = 152;
 inline constexpr std::uint32_t kFaceHeight = 104;
 
-inline constexpr std::uint32_t kFaceAtlasWidth = kFaceWidth * kFaceCount;
+// The game's portraits, the last of which gives way to the guest's (core/guest_fighter.h), and a place for a second
+// guest.
+inline constexpr int kFacePlaces = kFaceCount + 1;
+inline constexpr std::uint32_t kFaceAtlasWidth = kFaceWidth * kFacePlaces;
 
 // All portraits side by side: kFaceAtlasWidth wide, 104 high, RGBA8. A portrait the install lacks stays
 // transparent. The Versus HUD pieces may be added below them (appendVersusHudArt), which makes the atlas taller.

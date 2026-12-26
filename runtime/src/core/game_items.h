@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tox2 {
@@ -30,6 +31,7 @@ struct GameCostume {
     std::uint32_t character = 0;  // the only one who can wear it
     std::uint32_t dlc = 0;        // the DLC pack it is from, 0 for the base game
     std::string name;
+    bool left_out = false;  // Versus does not offer it, see isLeftOutOfVersus()
 
     bool operator==(const GameCostume&) const = default;
 };
@@ -40,6 +42,11 @@ std::vector<GameWeapon> readWeaponItems(std::span<const std::uint8_t> items, std
 // pack the list is from. A character's own outfit comes first in the base game's.
 std::vector<GameCostume> readCostumeItems(std::span<const std::uint8_t> items, std::span<const std::uint8_t> strings,
                                           std::uint32_t dlc = 0);
+
+// Whether a text about an outfit, in any language of the game, means that Versus leaves the outfit out: there is no
+// swimwear in Versus, for no character (RaeveinFG, 2026-12-25). Only the character select asks. The game itself, its
+// story and the player's packs keep all of their costumes.
+bool isLeftOutOfVersus(std::string_view text);
 
 // The game's own names are written for a list of everybody's items: `Jude "Yuri" Costume`, "Pajamas (Ludger)". On a
 // fighter's own page only "Yuri" and "Pajamas" are left.

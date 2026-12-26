@@ -23,6 +23,7 @@
 #include "core/log.h"
 #include "core/versus_fighters.h"
 #include "crypto/host_crypto.h"
+#include "tox2/second_record.h"
 
 namespace tox2 {
 namespace {
@@ -272,11 +273,9 @@ bool characterRecordValid(std::uint32_t character) {
            readGuestId(memory.base() + record + 0x08u) == character;
 }
 
-// Puts a stored record in the character's place. The addresses inside it move along when it was stored in a run whose
-// party block was somewhere else. One that leads out of the record is not taken over: the record may come from another
-// PC (online).
-void placeCharacterRecord(std::uint32_t character, const std::uint8_t* stored) {
-    const std::uint32_t record = characterRecord(character);
+// Puts a stored record at `record`. The addresses inside it move along when it was stored somewhere else. One that
+// leads out of the record is not taken over: the record may come from another PC (online).
+void placeRecordAt(std::uint32_t record, const std::uint8_t* stored) {
     const std::uint32_t old_record = readGuestId(stored + kRecordOwnAddresses[0]) - kRecordOwnPart;
     std::uint8_t* to = process().memory.base() + record;
     std::array<std::uint32_t, kRecordOwnAddresses.size()> addresses{};
@@ -288,7 +287,67 @@ void placeCharacterRecord(std::uint32_t character, const std::uint8_t* stored) {
     for (std::size_t i = 0; i < addresses.size(); ++i) writeGuestWord(to + kRecordOwnAddresses[i], addresses[i]);
 }
 
+void placeCharacterRecord(std::uint32_t character, const std::uint8_t* stored) {
+    placeRecordAt(characterRecord(character), stored);
+}
+
+// Player 2's record (kSecondRecord) and the fighter the game last built with it. The character is 0 while the players
+// have different ones. Written on the renderer's thread before the battle, read by the game's thread in it.
+std::array<std::uint8_t, kCharacterRecordCopyBytes> g_second_record{};
+std::atomic<std::uint32_t> g_second_character{0};
+std::atomic<std::uint32_t> g_second_actor{0};
+std::atomic<std::uint32_t> g_second_live{0};
+// Where a record holds the outfit, the hair and three attachments, an item number each, and player 1's while player 2's
+// are in their place.
+constexpr std::uint32_t kWorn = 0x47e0;
+std::array<std::uint8_t, 5 * sizeof(std::uint32_t)> g_first_look{};
+
+constexpr std::uint32_t kActorCharacter = 0x2cu;
+constexpr std::uint32_t kActorPosition = 0x30u;
+constexpr std::uint32_t kActorSide = 0x34u;
+constexpr std::uint32_t kActorRecord = 0x4cu;
+
+// The record of player 2's fighter in the running battle, or nothing. The game empties a fighter's first word when it
+// takes them out of its table.
+std::uint8_t* liveSecondRecord() {
+    const std::uint32_t actor = g_second_actor.load();
+    const std::uint32_t record = g_second_live.load();
+    const GuestMemory& memory = process().memory;
+    if (actor == 0 || record == 0 || !memory.isCommitted(actor, kActorRecord + 4u) ||
+        !memory.isCommitted(record, kCharacterRecordBytes)) {
+        return nullptr;
+    }
+    const std::uint8_t* fighter = memory.base() + actor;
+    std::uint8_t* found = memory.base() + record;
+    const bool alive = readGuestId(fighter) != 0 && readGuestId(fighter + kActorRecord) == record &&
+                       readGuestId(found + 0x08u) == g_second_character.load();
+    return alive ? found : nullptr;
+}
+
 }  // namespace
+
+bool startSecondRecord(std::uint32_t character) {
+    if (character < 1u || character > kCharacterCount || !characterRecordValid(character)) return false;
+    std::memcpy(g_second_record.data(), process().memory.base() + characterRecord(character), g_second_record.size());
+    g_second_actor.store(0);
+    g_second_live.store(0);
+    g_second_character.store(character);
+    logInfo("CHARACTERS: both players have character {}, player 2 gets a record of their own", character);
+    return true;
+}
+
+void endSecondRecord() {
+    if (g_second_character.exchange(0) == 0) return;
+    g_second_actor.store(0);
+    g_second_live.store(0);
+    logInfo("CHARACTERS: player 2's own record is over");
+}
+
+bool secondRecordOn() { return g_second_character.load() != 0; }
+
+std::uint32_t recordOfPlayer(std::size_t player, std::uint32_t character) {
+    return player == 1 && secondRecordOn() ? kSecondRecord : character;
+}
 
 bool saveCharacterRecords(const std::string& path) {
     for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
@@ -577,12 +636,20 @@ namespace {
 bool g_records_touched = false;
 
 std::uint8_t* recordPointer(std::uint32_t character) {
+    if (character == kSecondRecord) return secondRecordOn() ? g_second_record.data() : nullptr;
     if (character < 1u || character > 9u) return nullptr;
     const std::uint32_t at = characterRecord(character);
     GuestMemory& memory = process().memory;
     if (!memory.isCommitted(at, 0x30u)) return nullptr;
     std::uint8_t* record = memory.base() + at;
     return readGuestId(record + 0x08u) == character ? record : nullptr;
+}
+
+// Whether `bytes` at `offset` of the record that recordPointer(character) found are there.
+bool recordHolds(std::uint32_t character, std::uint32_t offset, std::uint32_t bytes) {
+    if (character == kSecondRecord) return offset <= g_second_record.size() && bytes <= g_second_record.size() - offset;
+    return offset <= kCharacterRecordBytes && bytes <= kCharacterRecordBytes - offset &&
+           process().memory.isCommitted(characterRecord(character) + offset, bytes);
 }
 
 }  // namespace
@@ -609,8 +676,7 @@ std::optional<std::vector<std::uint32_t>> readCharacterWords(std::uint32_t chara
         offset > kCharacterRecordBytes - count * 4u) {
         return std::nullopt;
     }
-    const std::uint32_t at = characterRecord(character) + offset;
-    if (!process().memory.isCommitted(at, count * 4u)) return std::nullopt;
+    if (!recordHolds(character, offset, count * 4u)) return std::nullopt;
     std::vector<std::uint32_t> words(count);
     for (std::uint32_t i = 0; i < count; ++i) words[i] = readGuestId(record + offset + i * 4u);
     return words;
@@ -634,12 +700,14 @@ bool writeCharacterFields(std::uint32_t character, std::span<const std::pair<std
                           bool blocks_saving) {
     std::uint8_t* record = recordPointer(character);
     if (record == nullptr) return false;
-    const GuestMemory& memory = process().memory;
-    const std::uint32_t at = characterRecord(character);
     for (const auto& [offset, value] : fields) {
-        if (offset > kCharacterRecordBytes - 4u || !memory.isCommitted(at + offset, 4u)) return false;
+        if (!recordHolds(character, offset, 4u)) return false;
     }
-    for (const auto& [offset, value] : fields) writeGuestWord(record + offset, value);
+    std::uint8_t* const live = character == kSecondRecord ? liveSecondRecord() : nullptr;
+    for (const auto& [offset, value] : fields) {
+        writeGuestWord(record + offset, value);
+        if (live != nullptr) writeGuestWord(live + offset, value);
+    }
     if (blocks_saving) g_records_touched = true;
     logInfo("CHARACTERS: {} record fields written ({})", character, fields.size());
     return true;
@@ -729,14 +797,29 @@ std::uint32_t weaponFile() {
     return 0;
 }
 
-// Where the model name offset of `item` is, or 0.
-std::uint32_t weaponModelField(std::uint32_t file, std::uint32_t item) {
+// Where the record of `item` is, or 0.
+std::uint32_t weaponRecord(std::uint32_t file, std::uint32_t item) {
     const std::uint8_t* base = process().memory.base();
     for (std::uint32_t i = 0; i < kWeaponFileCount; ++i) {
         const std::uint32_t record = file + 8u + i * kWeaponFileRecord;
-        if (readGuestId(base + record) == item) return record + kWeaponFileModelName;
+        if (readGuestId(base + record) == item) return record;
     }
     return 0;
+}
+
+// Where the model name offset of `item` is, or 0.
+std::uint32_t weaponModelField(std::uint32_t file, std::uint32_t item) {
+    const std::uint32_t record = weaponRecord(file, item);
+    return record != 0 ? record + kWeaponFileModelName : 0;
+}
+
+// The model name of the item with that field; empty when it does not lead into the list.
+std::string weaponModelName(std::uint32_t file, std::uint32_t field) {
+    const std::uint8_t* base = process().memory.base();
+    const std::uint32_t name = field + readGuestId(base + field);
+    if (name < file || name >= file + kWeaponFileBytes) return {};
+    const std::uint8_t* const end = base + file + kWeaponFileBytes;
+    return {base + name, std::find(base + name, end, std::uint8_t{0})};
 }
 
 }  // namespace
@@ -771,6 +854,35 @@ bool setWeaponModel(std::uint32_t item, std::string_view model) {
     const std::string own(reinterpret_cast<const char*>(base) + name, model.size());
     changeLook(name, {reinterpret_cast<const std::uint8_t*>(model.data()), model.size()});
     logInfo("ITEMS: weapon {:#x} has the model {} instead of {}", item, model, own);
+    return true;
+}
+
+bool copyWeapon(std::uint32_t from, std::uint32_t item) {
+    // The other texts of a record: keys, pictures, effects.
+    constexpr std::array<std::uint32_t, 9> kTexts = {0x04u, 0x08u, 0x1cu, 0x28u, 0x30u, 0x38u, 0x54u, 0x5cu, 0x68u};
+    const std::uint32_t file = weaponFile();
+    const std::uint32_t source = file != 0 ? weaponRecord(file, from) : 0;
+    const std::uint32_t target = file != 0 ? weaponRecord(file, item) : 0;
+    if (source == 0 || target == 0 || source == target) return false;
+    const std::string model = weaponModelName(file, source + kWeaponFileModelName);
+    const std::string own_model = weaponModelName(file, target + kWeaponFileModelName);
+    if (model.empty() || model.size() != own_model.size()) return false;
+    const std::uint8_t* base = process().memory.base();
+    std::array<std::uint8_t, kWeaponFileRecord> record{};
+    std::copy_n(base + source, record.size(), record.begin());
+    writeGuestWord(record.data(), item);
+    for (const std::uint32_t text : kTexts) {
+        if (const std::uint32_t offset = readGuestId(record.data() + text); offset != 0) {
+            writeGuestWord(record.data() + text, source + offset - target);
+        }
+    }
+    // The model name is written over by setWeaponModel(), so it stays in the item's own place.
+    const std::uint32_t name = readGuestId(base + target + kWeaponFileModelName);
+    writeGuestWord(record.data() + kWeaponFileModelName, name);
+    changeLook(target, record);
+    changeLook(target + kWeaponFileModelName + name,
+               {reinterpret_cast<const std::uint8_t*>(model.data()), model.size()});
+    logInfo("ITEMS: weapon {:#x} is a copy of {:#x}", item, from);
     return true;
 }
 
@@ -959,3 +1071,35 @@ void saveLoaded() {
     g_max_ac_forgotten.store(true);
 }
 }  // namespace tox2
+
+bool tox2SecondRecordOn() { return tox2::secondRecordOn(); }
+
+bool tox2IsSecondOne(const std::uint8_t* base, std::uint32_t actor) {
+    const std::uint32_t character = tox2::g_second_character.load();
+    return character != 0 && actor != 0 && tox2::readGuestId(base + actor + tox2::kActorCharacter) == character &&
+           tox2::readGuestId(base + actor + tox2::kActorPosition) == kTox2SecondPosition &&
+           tox2::readGuestId(base + actor + tox2::kActorSide) == 0;
+}
+
+void tox2FillSecondRecord(std::uint32_t actor, std::uint32_t record) {
+    tox2::placeRecordAt(record, tox2::g_second_record.data());
+    tox2::g_second_actor.store(actor);
+    tox2::g_second_live.store(record);
+    tox2::logInfo("CHARACTERS: player 2's fighter at 0x{:x} has their own record at 0x{:x}", actor, record);
+}
+
+bool tox2LendSecondLook(std::uint32_t actor) {
+    const std::uint32_t character = tox2::g_second_character.load();
+    if (character == 0 || actor == 0 || actor != tox2::g_second_actor.load()) return false;
+    std::uint8_t* worn = tox2::process().memory.base() + tox2::characterRecord(character) + tox2::kWorn;
+    std::memcpy(tox2::g_first_look.data(), worn, tox2::g_first_look.size());
+    std::memcpy(worn, tox2::g_second_record.data() + tox2::kWorn, tox2::g_first_look.size());
+    return true;
+}
+
+void tox2TakeSecondLookBack() {
+    const std::uint32_t character = tox2::g_second_character.load();
+    if (character == 0) return;
+    std::uint8_t* worn = tox2::process().memory.base() + tox2::characterRecord(character) + tox2::kWorn;
+    std::memcpy(worn, tox2::g_first_look.data(), tox2::g_first_look.size());
+}

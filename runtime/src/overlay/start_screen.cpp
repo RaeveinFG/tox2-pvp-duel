@@ -35,8 +35,8 @@ constexpr std::array<Card, 2> kCards = {{
          "trainer: all items, and any character in your party."},
         {GameMode::Versus, "Tales of Xillia 2", "VERSUS", rgba(0xff, 0xd9, 0x4d), rgba(0xe7, 0x54, 0x80),
          rgba(0xff, 0xff, 0xff), rgba(0xe7, 0x54, 0x80), rgba(0xe6, 0x54, 0x80, 0.07f),
-         "The PvP mod on your Japanese disc, also fully translated to English, DLC included. In a battle, F3 starts a "
-         "1v1 duel between two controllers. F2 opens the Versus menu with the rules and a trainer for extra options."},
+         "The 1v1 mod on your Japanese disc, also fully translated to English, DLC included. Fight a friend on this PC "
+         "or online, or practise in Training. F2 opens the Versus menu with the rules and a trainer for extras."},
 }};
 
 constexpr ImU32 kGold = rgba(0xf0, 0xb4, 0x29);

@@ -57,9 +57,11 @@ public:
         std::string name;
         bool name_beside = false;  // the name fills the window instead of standing under the face
         std::string level = {};
-        std::string player = {};                     // the player's own name, online
-        std::optional<std::uint32_t> weapon = {};    // the item number of the weapon to show next to the face
-        std::optional<std::size_t> yuri_sword = {};  // or which of Yuri's swords
+        const char* level_label = "Lv.";
+        float level_label_end = 118;                      // from the window's right end
+        std::string player = {};                          // the player's own name, online
+        std::optional<std::uint32_t> weapon = {};         // the item number of the weapon to show next to the face
+        std::optional<YuriSwordPicture> yuri_sword = {};  // or a guest's sword
         bool ready = false;
         float strength = 1.0f;  // below 1 it stands back
     };
@@ -67,11 +69,16 @@ public:
 
     // The light behind a chosen row: its gear's middle at (x, y), as wide as the row needs.
     void rowLight(float x, float y, float width, float height) const;
+    // The same light without the gear, for a word among others; (x, y) is its top left corner.
+    void wordLight(float x, float y, float width, float height) const;
     void plate(float x, float y, float width, float height) const;
     // The gold cursor, its tip at (x, y).
     void cursor(float x, float y, float size = 1.0f) const;
     // A small arrow next to a value that left and right change; (x, y) is its middle.
     void arrow(float x, float y, bool left) const;
+    float symbol(std::string_view button, float x, float y, float height) const;
+    // An arrow around (x, y) in the direction of a number pad's digit: 6 to the right, 3 down and to the right.
+    void direction(char digit, float x, float y, float size, ImU32 colour) const;
 
     // An icon of the main menu around (x, y); a chosen one glows.
     void icon(MenuArt icon, float x, float y, float side, bool chosen) const;
@@ -112,7 +119,6 @@ private:
     };
     void ring(const Ring& ring) const;
     void bigGears() const;
-    float symbol(std::string_view button, float x, float y, float height) const;
     ImFont* spareFont(char32_t code) const;
 
     template <typename Each>
@@ -127,12 +133,14 @@ private:
     double seconds_ = 0.0;
 };
 
-// The two pages. Their arguments are those of drawVersusEntryMenu() and drawLocalVsScreen(), which call them when the
-// pieces are there.
+// The pages. Their arguments are those of drawVersusEntryMenu(), drawLocalVsScreen() and drawArteSelect(), which call
+// them when the pieces are there.
 void drawVersusEntryInGameLook(const VersusEntryMenu& menu, std::string_view enter, std::string_view back,
                                const LocalVsFonts& fonts, bool in_field);
 void drawLocalVsInGameLook(const LocalVsModel& model, std::uint32_t rounds_to_win, const std::string& status,
                            std::string_view enter, std::string_view back, const LocalVsFonts& fonts,
                            const OnlineSelectInfo* online);
+void drawArteSelectInGameLook(const std::array<ArteSelectHalf, 2>& halves, std::string_view enter,
+                              std::string_view back, const LocalVsFonts& fonts);
 
 }  // namespace tox2

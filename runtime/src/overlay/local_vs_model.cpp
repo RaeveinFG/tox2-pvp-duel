@@ -2,10 +2,31 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <string>
 #include <utility>
 
+#include "core/arte_commands.h"
+
 namespace tox2 {
+
+std::vector<std::uint16_t> fillHiddenPlaces(std::span<const std::uint16_t> artes, ArteSets& sets) {
+    const auto on_stick = [&sets](std::uint16_t arte) {
+        return std::ranges::any_of(sets, [arte](const auto& set) {
+            return std::find(set.begin() + kStickPlace, set.end(), arte) != set.end();
+        });
+    };
+    std::vector<std::uint16_t> left;
+    std::ranges::copy_if(artes, std::back_inserter(left), [&](std::uint16_t arte) { return !on_stick(arte); });
+    auto next = left.begin();
+    for (std::size_t place = 0; place < kGamePlaces; ++place) {
+        if (place % kArteSlots >= kStickPlace) continue;
+        const bool takes_one = place != kLaunchPlace && next != left.end();
+        sets[place / kArteSlots][place % kArteSlots] = takes_one ? *next++ : std::uint16_t{0};
+    }
+    left.erase(left.begin(), next);
+    return left;
+}
 
 const char* characterName(std::uint32_t character) {
     static constexpr std::array<const char*, 10> kNames = {"?",     "Jude", "Milla", "Alvin", "Elize",
@@ -48,6 +69,8 @@ std::array<const char*, 2> characterVersionDescription(std::uint32_t character, 
     return {"", ""};
 }
 
+std::uint32_t costumeList(const PlayerPick& pick) { return pick.yuri ? guestCostumeList(pick.guest) : pick.character; }
+
 const char* pickName(const PlayerPick& pick) { return pick.yuri ? "Yuri" : characterName(pick.character); }
 
 LocalVsModel::LocalVsModel() {
@@ -71,35 +94,84 @@ void LocalVsModel::setCostumes(CostumeCatalog catalog) {
     for (PlayerPick& pick : picks_) pick.costume_index = 0;
 }
 
-void LocalVsModel::setYuriAvailable(bool available) {
-    yuri_available_ = available;
-    if (available) return;
-    for (PlayerPick& pick : picks_) pick.yuri = false;
+std::vector<std::uint32_t> LocalVsModel::costumePacks() const {
+    std::vector<std::uint32_t> packs;
+    for (const std::vector<CostumeOption>& options : costumes_) {
+        for (const CostumeOption& option : options) {
+            if (option.dlc != 0u && std::ranges::find(packs, option.dlc) == packs.end()) packs.push_back(option.dlc);
+        }
+    }
+    return packs;
 }
 
-void LocalVsModel::setYuriSwords(std::vector<WeaponOption> swords) {
-    yuri_swords_ = std::move(swords);
+void LocalVsModel::setYuriAvailable(bool available) {
+    yuri_available_ = available;
+    dropMissingGuests();
+}
+
+void LocalVsModel::setGuestNames(std::vector<std::string> names) {
+    guest_names_ = std::move(names);
+    if (guest_names_.size() > kMostGuests) guest_names_.resize(kMostGuests);
+    dropMissingGuests();
+}
+
+void LocalVsModel::dropMissingGuests() {
     for (PlayerPick& pick : picks_) {
-        if (pick.yuri) pick.skin_index = 0;
+        if (!pick.yuri || pick.guest < guestsOnRow()) continue;
+        // Ludger takes their place, whose lists are others.
+        pick.yuri = false;
+        pick.guest = 0;
+        pick.skin_index = 0;
+        pick.costume_index = 0;
     }
+}
+
+void LocalVsModel::setYuriSwords(std::vector<WeaponOption> swords, std::size_t guest) {
+    if (guest >= yuri_swords_.size()) return;
+    yuri_swords_[guest] = std::move(swords);
+    for (PlayerPick& pick : picks_) {
+        if (pick.yuri && pick.guest == guest) pick.skin_index = 0;
+    }
+}
+
+void LocalVsModel::setOtherGuests(std::vector<OtherGuest> guests) {
+    other_guests_ = std::move(guests);
+    restart_for_ = nullptr;
+    for (PlayerPick& pick : picks_) pick.other_guest = 0;
+}
+
+const OtherGuest* LocalVsModel::otherGuest(int player) const {
+    const std::size_t place = pick(player).other_guest;
+    return place == 0 || place > other_guests_.size() ? nullptr : &other_guests_[place - 1];
+}
+
+std::string LocalVsModel::name(int player) const {
+    if (const OtherGuest* other = otherGuest(player)) return other->name;
+    const PlayerPick& p = pick(player);
+    return p.yuri && p.guest < guest_names_.size() ? guest_names_[p.guest] : pickName(p);
 }
 
 const CostumeOption* LocalVsModel::costume(int player) const {
     const PlayerPick& p = pick(player);
-    const std::vector<CostumeOption>& options = costumes_[p.character];
+    if (p.other_guest != 0) return nullptr;
+    const std::vector<CostumeOption>& options = costumes_[costumeList(p)];
     return p.costume_index < options.size() ? &options[p.costume_index] : nullptr;
 }
 
 const WeaponOption* LocalVsModel::skin(int player) const {
     const PlayerPick& p = pick(player);
-    if (p.yuri) return p.skin_index < yuri_swords_.size() ? &yuri_swords_[p.skin_index] : nullptr;
+    if (p.other_guest != 0) return nullptr;
+    if (p.yuri) {
+        const std::vector<WeaponOption>& swords = yuri_swords_[p.guest];
+        return p.skin_index < swords.size() ? &swords[p.skin_index] : nullptr;
+    }
     const std::vector<WeaponOption>& options = weapons_[p.character].options;
     return p.skin_index == 0 || p.skin_index > options.size() ? nullptr : &options[p.skin_index - 1];
 }
 
 std::optional<std::uint32_t> LocalVsModel::seenWeapon(int player) const {
     const PlayerPick& p = pick(player);
-    if (p.yuri) return std::nullopt;
+    if (p.yuri || p.other_guest != 0) return std::nullopt;
     if (const WeaponOption* picked = skin(player)) return picked->number;
     if (const std::optional<RecordFields> gear = gearFields(p.character, p.level(), p.version)) {
         const auto weapon =
@@ -111,11 +183,11 @@ std::optional<std::uint32_t> LocalVsModel::seenWeapon(int player) const {
 }
 
 bool LocalVsModel::rowShown(const PlayerPick& pick, SelectRow row) const {
-    // Yuri has the one look and swords of his own.
-    if (pick.yuri && row == SelectRow::Skin) return yuri_swords_.size() > 1;
-    if (pick.yuri && row == SelectRow::Costume) return false;
+    if (pick.other_guest != 0) return row == SelectRow::Character || row == SelectRow::Ready;
+    // The guests have swords of their own.
+    if (pick.yuri && row == SelectRow::Skin) return yuri_swords_[pick.guest].size() > 1;
     if (row == SelectRow::Skin) return weapons_[pick.character].options.size() > 1;
-    if (row == SelectRow::Costume) return costumes_[pick.character].size() > 1;
+    if (row == SelectRow::Costume) return costumes_[costumeList(pick)].size() > 1;
     return true;
 }
 
@@ -133,20 +205,18 @@ void LocalVsModel::change(int player, int step) {
     PlayerPick& pick = picks_[player];
     switch (pick.row) {
         case SelectRow::Character: {
-            // The party holds each character once, so the other player's character is skipped.
-            const std::uint32_t taken = picks_[1 - player].character;
-            // Yuri stands after Ludger and needs his place in the party, so the two cannot meet.
+            // The guests stand after Ludger, and after them those who are not in this run.
             constexpr auto kCharacters = static_cast<int>(kLastCharacter - kFirstCharacter + 1);
-            const int count = kCharacters + (yuri_available_ ? 1 : 0);
-            const auto character_at = [](int at) {
-                return at == kCharacters ? kLudger : static_cast<std::uint32_t>(at) + kFirstCharacter;
-            };
-            int index = pick.yuri ? kCharacters : static_cast<int>(pick.character - kFirstCharacter);
-            do {
-                index = (index + step + count) % count;
-            } while (character_at(index) == taken);
-            pick.character = character_at(index);
-            pick.yuri = index == kCharacters;
+            const int others = kCharacters + static_cast<int>(guestsOnRow());
+            const int count = others + static_cast<int>(other_guests_.size());
+            int index = pick.yuri ? kCharacters + static_cast<int>(pick.guest)
+                                  : static_cast<int>(pick.character - kFirstCharacter);
+            if (pick.other_guest != 0) index = others + static_cast<int>(pick.other_guest) - 1;
+            index = (index + step + count) % count;
+            pick.character = index >= kCharacters ? kLudger : static_cast<std::uint32_t>(index) + kFirstCharacter;
+            pick.yuri = index >= kCharacters && index < others;
+            pick.guest = pick.yuri ? static_cast<std::size_t>(index - kCharacters) : 0;
+            pick.other_guest = index < others ? 0 : static_cast<std::size_t>(index - others) + 1;
             pick.costume_index = 0;
             pick.skin_index = 0;
             break;
@@ -168,14 +238,14 @@ void LocalVsModel::change(int player, int step) {
             break;
         }
         case SelectRow::Skin: {
-            const auto count =
-                    static_cast<int>(pick.yuri ? yuri_swords_.size() : weapons_[pick.character].options.size() + 1);
+            const auto count = static_cast<int>(pick.yuri ? yuri_swords_[pick.guest].size()
+                                                          : weapons_[pick.character].options.size() + 1);
             if (count == 0) break;
             pick.skin_index = static_cast<std::size_t>((static_cast<int>(pick.skin_index) + step + count) % count);
             break;
         }
         case SelectRow::Costume: {
-            const auto count = static_cast<int>(costumes_[pick.character].size());
+            const auto count = static_cast<int>(costumes_[costumeList(pick)].size());
             if (count == 0) break;
             pick.costume_index =
                     static_cast<std::size_t>((static_cast<int>(pick.costume_index) + step + count) % count);
@@ -188,11 +258,12 @@ void LocalVsModel::change(int player, int step) {
 bool LocalVsModel::onLists(const PlayerPick& pick) const {
     if (pick.character < kFirstCharacter || pick.character > kLastCharacter) return false;
     if (pick.level_index >= kLocalVsLevels.size()) return false;
-    if (pick.yuri && (!yuri_available_ || pick.character != kLudger)) return false;
+    if (pick.yuri ? pick.guest >= guestsOnRow() || pick.character != kLudger : pick.guest != 0) return false;
+    if (pick.other_guest != 0) return false;  // nobody fights as one
     // Index 0 also stands for "nothing to pick from".
     const auto listed = [](std::size_t index, std::size_t count) { return index == 0 || index < count; };
-    const std::size_t skins = pick.yuri ? yuri_swords_.size() : weapons_[pick.character].options.size() + 1;
-    return listed(pick.skin_index, skins) && listed(pick.costume_index, costumes_[pick.character].size());
+    const std::size_t skins = pick.yuri ? yuri_swords_[pick.guest].size() : weapons_[pick.character].options.size() + 1;
+    return listed(pick.skin_index, skins) && listed(pick.costume_index, costumes_[costumeList(pick)].size());
 }
 
 bool LocalVsModel::setPick(int player, const PlayerPick& pick) {
@@ -205,13 +276,6 @@ bool LocalVsModel::setPicks(const std::array<PlayerPick, 2>& picks) {
     if (!onLists(picks[0]) || !onLists(picks[1])) return false;
     picks_ = picks;
     return true;
-}
-
-void LocalVsModel::moveOn(int player) {
-    PlayerPick& pick = picks_[player == 0 ? 0 : 1];
-    pick.ready = false;
-    pick.row = SelectRow::Character;
-    change(player == 0 ? 0 : 1, 1);
 }
 
 void LocalVsModel::apply(int player, SelectAction action) {
@@ -229,7 +293,9 @@ void LocalVsModel::apply(int player, SelectAction action) {
         case SelectAction::Left: change(player, -1); break;
         case SelectAction::Right: change(player, 1); break;
         case SelectAction::Accept:
-            if (pick.row == SelectRow::Ready) {
+            if (pick.row == SelectRow::Ready && pick.other_guest != 0) {
+                restart_for_ = otherGuest(player);
+            } else if (pick.row == SelectRow::Ready) {
                 pick.ready = true;
             } else {
                 moveRow(pick, 1);
@@ -249,7 +315,7 @@ void LocalVsModel::apply(int player, SelectAction action) {
 
 void LocalVsModel::tick(Clock::time_point now, bool may_start) {
     if (started_) return;
-    if (!bothReady() || sameCharacter()) {
+    if (!bothReady()) {
         both_ready_since_.reset();
         return;
     }

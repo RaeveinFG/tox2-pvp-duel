@@ -1,7 +1,9 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -46,12 +48,28 @@ void drawLocalVsScreen(const LocalVsModel& model, std::uint32_t rounds_to_win, c
 // then the four directions) and whether the player is ready.
 struct ArteSelectHalf {
     std::string fighter;
+    std::uint32_t face = 0;                           // as versusFaceLoaded() counts
+    int loadout = 0;                                  // 1 to 3; 0 when it is not known
+    std::optional<std::uint32_t> weapon = {};         // the item number of the weapon to show next to the face
+    std::optional<YuriSwordPicture> yuri_sword = {};  // or a guest's sword
+    std::string player = {};                          // the player's own name, online
     std::vector<std::string> tabs;
     int tab = 0;
     std::array<std::string, 8> slots;  // four arte button directions, then four right stick shortcuts
     std::array<int, 8> tp{};
-    std::array<std::string, 8> altered;  // what the arte turns into with R2; empty when it stays the same
-    std::string note;                    // a line under the rows about how this fighter's artes work
+    std::array<std::string, 8> altered;   // what the arte turns into with R2, and its TP; empty when it stays the same
+    std::array<std::string, 8> commands;  // the motion and button of each arte, as commandFromText() reads it, or empty
+    // For a fighter whose artes come out with a motion and a button only: the rows are the shortcuts of the right
+    // stick, four without L1 and four with it, and the second tab shows every arte with what starts it.
+    bool stick_only = false;
+    struct Command {
+        std::string arte;
+        std::string command;
+        int tp = 0;
+        bool in_air = false;
+    };
+    std::vector<Command> list;        // shown in place of the rows when it is not empty
+    std::array<std::string, 2> note;  // lines under the rows about how this fighter's artes work
     int row = 0;
     bool ready = false;
     bool away = false;  // online: the other player picks on their own PC, so only whether they are ready is known
@@ -97,9 +115,10 @@ inline constexpr std::array<const char*, 6> kVersusSaveSteps = {
         "Say no to the tutorial and beat the two birds.",
         "Save at the glowing save point right next to you.",
         "Return to the title with Start and open Versus again."};
-// Yuri's version line, as he has only the one.
-inline constexpr std::array<const char*, 2> kYuriVersionNote = {"Versus rules. His own Vesperia artes,",
-                                                                "8 plain and 8 with L1."};
+// The portrait of the fighter `player` picks, by its place among the faces; 0 for a guest who is not in this run.
+std::uint32_t selectFace(const LocalVsModel& model, int player);
+// Two lines about that pick: the version, the guest, or what it takes to have another guest.
+std::array<std::string, 2> selectNote(const LocalVsModel& model, int player);
 
 // The Versus menu that replaces the Download Shop (Local VS, Training, Online, Back), drawn like the Local VS
 // screen. Between ImGui::NewFrame and ImGui::Render. in_field: opened with F6 in the field, where Back closes it.

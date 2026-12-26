@@ -321,8 +321,6 @@ bool OnlineLobby::sync(LocalVsModel& select, LocalVsModel::Clock::time_point now
     if (started_ || !different_file_.empty()) return true;
     if (std::exchange(compared_new_, false)) limitChoices(select);
     if (std::exchange(other_pick_new_, false) && !select.setPick(other(), *other_pick_)) return false;
-    // Both took the same character before they heard of each other: the host keeps it.
-    if (!host_ && other_pick_ && select.sameCharacter()) select.moveOn(self());
     if (host_ && page_ == LobbyPage::Artes && !select.bothReady()) setPage(LobbyPage::Fighters);
     if (shown_page_ == LobbyPage::Artes && page_ != LobbyPage::Artes) select.unready();
     shown_page_ = page_;

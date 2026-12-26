@@ -158,8 +158,13 @@ function(tox2_runtime_add_core)
     runtime/src/core/directory_swap.cpp
     runtime/src/core/dispatch.cpp
     runtime/src/core/duel_answers.cpp
+    runtime/src/core/arte_commands.cpp
+    runtime/src/core/duel_camera.cpp
+    runtime/src/core/fight_music.cpp
     runtime/src/core/versus_title.cpp
+    runtime/src/core/chase_look.cpp
     runtime/src/core/guest_fighter.cpp
+    runtime/src/core/restart.cpp
     runtime/src/core/versus_labels.cpp
     runtime/src/core/elf_loader.cpp
     runtime/src/core/event_history.cpp
@@ -431,6 +436,38 @@ function(tox2_runtime_add_core)
   add_test(NAME relay COMMAND tox2_relay_tests)
   set_tests_properties(relay PROPERTIES
     PASS_REGULAR_EXPRESSION "relay tests: [0-9]+ passed, 0 failed")
+
+  add_executable(tox2_fight_music_tests runtime/tests/fight_music_test.cpp)
+  target_compile_options(tox2_fight_music_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_fight_music_tests PRIVATE tox2_runtime_core)
+
+  add_test(NAME fight_music COMMAND tox2_fight_music_tests)
+  set_tests_properties(fight_music PROPERTIES
+    PASS_REGULAR_EXPRESSION "fight music tests: [0-9]+ passed, 0 failed")
+
+  add_executable(tox2_arte_commands_tests runtime/tests/arte_commands_test.cpp)
+  target_compile_options(tox2_arte_commands_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_arte_commands_tests PRIVATE tox2_runtime_core)
+
+  add_test(NAME arte_commands COMMAND tox2_arte_commands_tests)
+  set_tests_properties(arte_commands PROPERTIES
+    PASS_REGULAR_EXPRESSION "arte command tests: [0-9]+ passed, 0 failed")
+
+  add_executable(tox2_duel_camera_tests runtime/tests/duel_camera_test.cpp)
+  target_compile_options(tox2_duel_camera_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_duel_camera_tests PRIVATE tox2_runtime_core)
+
+  add_test(NAME duel_camera COMMAND tox2_duel_camera_tests)
+  set_tests_properties(duel_camera PROPERTIES
+    PASS_REGULAR_EXPRESSION "duel camera tests: [0-9]+ passed, 0 failed")
+
+  add_executable(tox2_chase_camera_tests runtime/tests/chase_camera_test.cpp)
+  target_compile_options(tox2_chase_camera_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_chase_camera_tests PRIVATE tox2_runtime_core)
+
+  add_test(NAME chase_camera COMMAND tox2_chase_camera_tests)
+  set_tests_properties(chase_camera PROPERTIES
+    PASS_REGULAR_EXPRESSION "chase camera tests: [0-9]+ passed, 0 failed")
 
   add_executable(tox2_guest_fighter_tests runtime/tests/guest_fighter_test.cpp)
   target_compile_options(tox2_guest_fighter_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)

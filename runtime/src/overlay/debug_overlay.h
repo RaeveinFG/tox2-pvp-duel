@@ -273,7 +273,8 @@ private:
     // Ludger (dual swords, hammer, guns).
     struct ArtePick {
         std::uint32_t character = 0;
-        bool yuri = false;  // Yuri in Ludger's place: his own arte names and loadouts
+        bool yuri = false;      // a guest in Ludger's place: arte names and loadouts of their own
+        std::size_t guest = 0;  // which one of loadedGuests()
         int tab = 0;
         int row = 0;
         bool ready = false;
@@ -285,8 +286,10 @@ private:
     std::map<std::tuple<int, std::uint32_t, int>, ArteSets> arte_loadouts_;
     std::map<std::pair<int, std::uint32_t>, int> arte_last_loadout_;
     bool arte_loadouts_read_ = false;
-    std::vector<YuriArte> yuri_artes_;
-    LimitBreak yuri_limit_break_ = LimitBreak::BothTriggers;
+    std::array<std::vector<YuriArte>, kMostGuests> yuri_artes_;
+    std::array<bool, kMostGuests> yuri_chases_{};             // the guest has a chase
+    std::array<std::uint16_t, kMostGuests> yuri_launches_{};  // the number of their launch, 0 for none
+    std::array<LimitBreak, kMostGuests> yuri_limit_break_{};
     void readArteLoadouts();
     void saveArteLoadouts() const;
     std::optional<std::array<ArtePick, 2>> arte_select_;
@@ -355,7 +358,7 @@ private:
     // The atlas owns neither the bytes of the font for the game's names nor the list of its letters.
     std::optional<UiFontFile> names_font_;
     ImVector<ImWchar> names_letters_;
-    std::vector<char32_t> names_codes_;  // the same letters, for the game's own font (appendMenuArt)
+    std::vector<char32_t> names_codes_;     // the same letters, for the game's own font (appendMenuArt)
     std::uint32_t lock_check_counter_ = 0;  // renderer thread only
     bool hud_focus_ = false;  // focus last given to ImGui from record(); renderer thread only  // F3 pressed; the
                               // renderer's thread toggles the 1v1

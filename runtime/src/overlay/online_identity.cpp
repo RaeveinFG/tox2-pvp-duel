@@ -144,7 +144,10 @@ OnlineIdentity readOnlineIdentity(const CostumeCatalog& costumes, std::vector<st
     identity.content.build = {.hash = hash.value(), .packed = packBytes(build)};
     logInfo("ONLINE: the Versus build is {:016x}, {} bytes packed", hash.value(), identity.content.build.packed.size());
     identity.content.costumes = costumes;
-    if (yuriAvailable()) identity.content.yuri = hashPaths({kYuriFolder});
+    // Only Yuri is offered online: another guest is on one PC alone, and so is what they can wear.
+    for (std::size_t guest = 1; guest < kMostGuests; ++guest)
+        identity.content.costumes[guestCostumeList(guest)].clear();
+    if (yuriAvailable() && guestFighter().isYuri()) identity.content.yuri = hashPaths({kYuriFolder});
     logInfo("ONLINE: Yuri's files are {:016x}", identity.content.yuri);
     return identity;
 }

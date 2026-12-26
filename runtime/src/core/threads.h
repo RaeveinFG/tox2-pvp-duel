@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "core/latency_stats.h"
+#include "core/tc_counter.h"
 #include "tox2/ppu_context.h"
 
 namespace tox2 {
@@ -1063,13 +1064,15 @@ struct PvpActorInfo {
     std::uint32_t target = 0;   // current opponent (+0x260)
     bool enemy = false;         // spawned enemy (classified when first seen)
     bool frozen = false;
-    bool sidelined = false;       // party member moved aside for a 1v1
-    std::uint32_t hp = 0;         // party members only; 0 when unknown
-    std::uint32_t character = 0;  // party members only: 1 Jude, 2 Milla, 3 Alvin, 4 Elize, 5 Rowen,
-                                  // 6 Leia, 7 Gaius, 8 Muzet, 9 Ludger; 0 when unknown
-    std::uint32_t tp = 0;         // party members only: current TP, full TP (character record) and AC
+    bool sidelined = false;            // party member moved aside for a 1v1
+    std::uint32_t hp = 0;              // party members only; 0 when unknown
+    std::uint32_t character = 0;       // party members only: 1 Jude, 2 Milla, 3 Alvin, 4 Elize, 5 Rowen,
+                                       // 6 Leia, 7 Gaius, 8 Muzet, 9 Ludger; 0 when unknown
+    std::optional<std::size_t> guest;  // which one of loadedGuests(), who are all character 9 as well
+    std::uint32_t tp = 0;              // party members only: current TP, full TP (character record) and AC
     std::uint32_t tp_full = 0;
     std::uint32_t ac = 0;
+    std::optional<VersusGauge> gauge;  // for a guest fighter who has it in the place of AC
     // The control mode of the actor's controller (Select double tap): kControlAuto, kControlSemiAuto or
     // kControlManual; -1 when it cannot be read.
     int control_mode = -1;

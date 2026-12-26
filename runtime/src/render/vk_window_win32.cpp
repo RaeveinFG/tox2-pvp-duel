@@ -121,6 +121,7 @@ private:
         cls.lpfnWndProc = &Impl::wndProc;
         cls.hInstance = instance;
         cls.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW, whose macro is the ANSI form here
+        cls.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));  // the program's own; the test programs have none
         cls.lpszClassName = kWindowClass;
         if (RegisterClassExW(&cls) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
             ready_.set_value(std::format("RegisterClassExW failed ({})", GetLastError()));

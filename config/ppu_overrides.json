@@ -304,6 +304,116 @@
       "entry": "0x000a88e8",
       "generated_sha256": "9ec71f7ffd4044ade03397f35f4f572c8cb1616673d456684ffa3914e0d50794",
       "reason": "Versus: a hit on the armor of an attack (Gaius' Divine Ascension) keeps the damage of a guarded hit, but does not count as guarded"
+    },
+    {
+      "entry": "0x0023ba50",
+      "generated_sha256": "d8c2a2f041553e9c2be40076b8913eeb7dde9e4af84a73e5b7d190a21e5236f6",
+      "reason": "Versus: two of the same character, player 2 gets a record of their own (see second_record.h)"
+    },
+    {
+      "entry": "0x00255158",
+      "generated_sha256": "ed601f89f3b8fe02482988db475254cfdf31a2c81f9c417de6b94d0de878d042",
+      "reason": "Versus: two of the same character, player 1's record is not prepared a second time for player 2 (see second_record.h)"
+    },
+    {
+      "entry": "0x00478de8",
+      "generated_sha256": "2e2cad810450d6809a4a5b374eba722da70ba9c9d348ad609aa209492dafc7ab",
+      "reason": "Versus: two of the same character, player 2's body wears player 2's outfit (see second_record.h)"
+    },
+    {
+      "entry": "0x0023646c",
+      "generated_sha256": "a3e49c56cdae5c7b036f6a11345dc5ad179b7947f45ed80af17088ea86f001df",
+      "reason": "Versus: two of the same character, player 2's body wears player 2's outfit (see second_record.h)"
+    },
+    {
+      "entry": "0x00052ac0",
+      "generated_sha256": "136139cf10eb10c45cc23676ecbdc9cc8e8e799c12ed33b5c02944c953cd7647",
+      "reason": "Yuri's own cry at a K.O."
+    },
+    {
+      "entry": "0x0020d7c0",
+      "generated_sha256": "7170e9f9ca21264b336b84c117ce50039ece9b15be8238ac06441836932ca959",
+      "reason": "Versus: two of the same character, putting the party back after the battle would never end (see second_record.c)"
+    },
+    {
+      "entry": "0x000317a8",
+      "generated_sha256": "65983246d19ad0ffff1b40f58ef8763b1c5904749f0d6eca1b436cb2eea831d8",
+      "reason": "the camera of a duel belongs to neither player: it stands beside the fight (runtime/src/ppu_overrides/duel_camera.c)"
+    },
+    {
+      "entry": "0x00031ed8",
+      "generated_sha256": "6243742ca72b514b961427dcc0508f7538e1ba252f964a5478feb9dbb75f5df9",
+      "reason": "the camera of a duel belongs to neither player: it stands beside the fight (runtime/src/ppu_overrides/duel_camera.c)"
+    },
+    {
+      "entry": "0x00030c04",
+      "generated_sha256": "962735e4c163b906c3af6de8216da7cf4336f684459481dea771614f8df02934",
+      "reason": "the camera of a duel belongs to neither player: it stands beside the fight (runtime/src/ppu_overrides/duel_camera.c)"
+    },
+    {
+      "entry": "0x00728bcc",
+      "generated_sha256": "aa5e8a841a9b47914ac720141b0b541eafe58e4118a01c6f3ff67134ec4514a0",
+      "reason": "Versus: a random song for every duel (see fight_music.h)"
+    },
+    {
+      "entry": "0x0072b608",
+      "generated_sha256": "ed0f3d7bda14820ab0b73b55e6976c5e78d382cfbb0d6d3d466d6913022b977f",
+      "reason": "Versus: a random song for every duel (see fight_music.h)"
+    },
+    {
+      "entry": "0x00052904",
+      "generated_sha256": "57ad908ac3d4328eb6000f8e7159c9ec94abb623c4b7fd2d24a56eeaf202dd43",
+      "reason": "Another guest than Yuri speaks with a voice of their own (see versus_combo.c)"
+    },
+    {
+      "entry": "0x0004a880",
+      "generated_sha256": "bd2b9cc3396af26436e8794bca88047284d96281919701b64d80232d0a285649",
+      "reason": "Another guest than Yuri speaks with a voice of their own (see versus_combo.c)"
+    },
+    {
+      "entry": "0x00086408",
+      "generated_sha256": "2e62a0112f32ce12fc196b2c50c5fc1fb52a4ad4cc38a19db4c3b9ed302dd4c1",
+      "reason": "Another guest than Yuri speaks with a voice of their own (see versus_combo.c)"
+    },
+    {
+      "entry": "0x0023b994",
+      "generated_sha256": "ef4b9b549b7d6d1555f1fb194d8e256bb4907edf8deb70ee294d7c45c40303a3",
+      "reason": "Another guest than Yuri speaks with a voice of their own (see versus_combo.c)"
+    },
+    {
+      "entry": "0x00062048",
+      "generated_sha256": "dcc09d0596df9d2f5735be930efe8c8edad59c884ecd808fd3afd2aaaf402031",
+      "reason": "A fighter with the D-pad controls never walks backwards"
+    },
+    {
+      "entry": "0x0028bca4",
+      "generated_sha256": "9345817430876f8ab88a8ebc59c76f29c9475983a9ce9fab0519e16802b5108e",
+      "reason": "In Versus no enemy is put out on the field: the hidden one of the arena is the only one the game loads (see field_hold.h)."
+    },
+    {
+      "entry": "0x004e9fec",
+      "generated_sha256": "88bba5000c5ce62d22feceaf53ed19808b29517bb23197f613a73b1f31e7ea8b",
+      "reason": "A Versus duel begins to load without the files that nobody uses any more (see field_hold.c)."
+    },
+    {
+      "entry": "0x008139d0",
+      "generated_sha256": "3a93869cb538205edb135bd6060a455ab59d2ac9629af37ae08cb2c51ef7f9e5",
+      "reason": "The game's list of open costume packs had 16 places. With 16 packs installed there was none left for a song out of a pack, and the game stopped (see fight_music.c)."
+    },
+    {
+      "entry": "0x0002ff74",
+      "generated_sha256": "b2bd5fc7cc362f17ddfa485f8dee9e666304b608403939670033f50da66c7751",
+      "reason": "the view of a chase goes into the picture only (runtime/src/ppu_overrides/duel_camera.c)"
+    },
+    {
+      "entry": "0x00022ddc",
+      "generated_sha256": "e3dfed4707d965da0db5cbd212439f603093fcfc1dbd36d031bdd4ca434ced06",
+      "reason": "the place gets dark for the Finisher of a chase (runtime/src/ppu_overrides/duel_camera.c)"
+    },
+    {
+      "entry": "0x0008e0c8",
+      "generated_sha256": "7f206e3d239688df7ee0c990338abcfd1de221f97e6f9cde47bb24f9dfaf7b25",
+      "reason": "Nothing comes out of an attack that has touched nobody yet (see tox2HasMissed)"
     }
   ]
 }

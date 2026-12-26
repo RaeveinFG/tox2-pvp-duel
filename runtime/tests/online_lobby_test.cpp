@@ -240,23 +240,51 @@ void bothSeeThePicks() {
     CHECK(players.fits);
 }
 
-// Both go for the same character before they can see each other's choice.
-void sameCharacterGoesToTheHost() {
+// Both take the same character: the fight starts with the two of them.
+void bothTakeTheSameCharacter() {
     for (int delay : {1, 5, 30}) {
         TwoPlayers players(delay);
         players.lobbies[kHost].setPage(LobbyPage::Fighters);
         players.run(3 * delay + 5);
-        players.press(kHost, SelectAction::Right, 4);   // Ludger, 2, 3, 4, 5
+        players.press(kHost, SelectAction::Right, 5);   // Ludger, 1, 2, 3, 4, 5
         players.press(kGuest, SelectAction::Right, 4);  // 1, 2, 3, 4, 5
-        CHECK(players.selects[kHost].pick(0).character == 5 && players.selects[kGuest].pick(1).character == 5);
         players.ready(kHost);
         players.ready(kGuest);
-        // Nothing starts with the same character on both sides.
         players.run(4 * delay + 5);
         CHECK(players.agree());
-        CHECK(players.selects[kHost].pick(0).character == 5 && players.selects[kHost].pick(0).ready);
-        CHECK(players.selects[kGuest].pick(1).character == 6 && !players.selects[kGuest].pick(1).ready);
-        CHECK(players.bothOn(LobbyPage::Fighters) && players.fits);
+        for (int side : {kHost, kGuest}) {
+            CHECK(players.selects[side].pick(0).character == 5 && players.selects[side].pick(1).character == 5);
+            CHECK(players.selects[side].bothReady());
+        }
+        CHECK(players.fits);
+    }
+}
+
+// The one takes Ludger, the other Yuri: the fight starts with the two of them.
+void ludgerMeetsYuri() {
+    for (int delay : {1, 5, 30}) {
+        TwoPlayers players(delay);
+        players.lobbies = {OnlineLobby(true, contentOf(2, 7, {1})), OnlineLobby(false, contentOf(2, 7, {1}))};
+        for (OnlineLobby& lobby : players.lobbies) lobby.open();
+        for (LocalVsModel& select : players.selects) select.setYuriAvailable(true);
+        players.lobbies[kHost].setPage(LobbyPage::Fighters);
+        players.run(3 * delay + 5);
+        players.press(kHost, SelectAction::Left);
+        players.run(3 * delay + 5);
+        players.press(kHost, SelectAction::Right);  // back to Ludger
+        players.press(kGuest, SelectAction::Left);  // 1, Yuri
+        CHECK(players.selects[kHost].pick(0).character == tox2::kLudger && players.selects[kGuest].pick(1).yuri);
+        players.ready(kHost);
+        players.ready(kGuest);
+        players.run(4 * delay + 5);
+        CHECK(players.agree());
+        for (int side : {kHost, kGuest}) {
+            const tox2::PlayerPick& host = players.selects[side].pick(0);
+            const tox2::PlayerPick& guest = players.selects[side].pick(1);
+            CHECK(host.character == tox2::kLudger && !host.yuri && guest.character == tox2::kLudger && guest.yuri);
+            CHECK(players.selects[side].bothReady());
+        }
+        CHECK(players.fits);
     }
 }
 
@@ -607,7 +635,8 @@ int main() {
     offersWhatBothHave();
     hostSetsTheRules();
     bothSeeThePicks();
-    sameCharacterGoesToTheHost();
+    bothTakeTheSameCharacter();
+    ludgerMeetsYuri();
     fightStartsAlikeOnBothSides();
     bothTrainWithTheHostsSettings();
     eitherCanGoBackFromTheArtes();

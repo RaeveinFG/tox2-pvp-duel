@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstddef>
 #include <mutex>
+#include <optional>
 
 #include "core/fight_state.h"
 #include "core/guest_fighter.h"
@@ -21,7 +22,6 @@ constexpr std::uint32_t kActorSize = 0x800;
 constexpr std::uint32_t kActorAction = 0x14;
 constexpr std::uint32_t kActorStatus = 0x4c;
 constexpr std::uint32_t kActorMotion = 0x25c;
-constexpr std::uint32_t kStatusCharacter = 0x08;
 constexpr std::uint32_t kStatusHp = 0x10;
 
 struct Match {
@@ -75,15 +75,13 @@ std::uint32_t poseNumber(RoundPose pose) {
 
 // Whether Yuri is in the second of his two intros, which has a line of its own (RaeveinFG, 2026-12-22).
 bool yuriPlaysSecondTaunt(const std::uint8_t* base, std::uint32_t actors) {
-    constexpr std::uint32_t kLudger = 9;  // he fights in Ludger's place
+    constexpr std::uint32_t kActorFighterRow = 0x44;
     constexpr std::uint32_t kSecondTaunt = 72;
-    if (!yuriActive()) return false;
     for (const std::uint32_t slot : {pvpPlayer1Slot(), pvpPlayer2Slot()}) {
-        const std::uint32_t status = statusOf(base, actors, slot);
-        if (status != 0 && tox2Read32(base, status + kStatusCharacter) == kLudger &&
-            tox2Read32(base, actors + slot * kActorSize + kActorMotion) == kSecondTaunt) {
-            return true;
-        }
+        const std::uint32_t actor = actors + slot * kActorSize;
+        if (statusOf(base, actors, slot) == 0 || tox2Read32(base, actor + kActorMotion) != kSecondTaunt) continue;
+        const std::optional<std::size_t> guest = guestOfRow(tox2Read32(base, actor + kActorFighterRow));
+        if (guest && guestFighter(*guest).isYuri()) return true;
     }
     return false;
 }

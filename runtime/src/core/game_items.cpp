@@ -29,9 +29,39 @@ constexpr std::size_t kWeaponRecord = 0x6c;
 constexpr std::size_t kVisualRecord = 0x5c;
 constexpr std::size_t kWeaponPictureWord = 10;  // the offset of its name, like the other texts
 constexpr std::size_t kVisualKindWord = 5;      // in the top byte
+constexpr std::size_t kVisualAboutWord = 7;     // the offset of the key of the text that describes it
 constexpr std::size_t kVisualUsersWord = 16;    // one bit per character id
 constexpr std::uint32_t kCostumeKind = 0x20;
 constexpr std::uint32_t kHairKind = 0x21;
+
+// The endings of the string tables in a DLC pack, one per language: Japanese, English, German, French, Italian,
+// Spanish, Dutch and Portuguese.
+constexpr std::array<std::string_view, 8> kLanguages{"SDBJPN", "SDBENG", "SDBDUE", "SDBFRA",
+                                                     "SDBITA", "SDBSPA", "SDBNLD", "SDBPOR"};
+
+// Parts of the words for swimwear, swimming and the beach in those languages, in small letters. One hit in any language
+// is enough. Several are cut short because the ending differs.
+constexpr std::string_view kSwimwearWords[] = {
+        // English, also the keys of the items
+        "swim", "bikini", "bathing", "beach", "trunks", "mizugi",
+        // Japanese
+        "水着", "みずぎ", "ビキニ", "スイム", "水泳", "競泳", "海パン", "ビーチ",
+        // German; "strand" is Dutch as well
+        "badeanz", "badehos", "bademod", "badekl", "badebekl", "badekost", "badeoutfit", "schwimm", "strand",
+        // French
+        "de bain", "natation", "nageu", "plage",
+        // Italian
+        "da bagno", "da mare", "spiaggia", "nuoto", "nuotat",
+        // Spanish
+        "bañ", "nataci", "nadador", "de playa", "la playa",
+        // Dutch
+        "zwem", "badpak", "badkled",
+        // Portuguese
+        "banho", "maiô", "biquíni", "nataç", "praia", "sunga"};
+// The game's sports set has a gymnastics costume for one of its children. What is in doubt for somebody underage stays
+// out until RaeveinFG has decided about it.
+constexpr std::string_view kGymnasticsWords[] = {"gymnast", "leotard", "体操",   "レオタード", "turnanzug",
+                                                 "turnen",  "ginnast", "gimnas", "ginást",     "ginasta"};
 
 class ItemList {
 public:
@@ -59,7 +89,13 @@ std::string nameFor(const Strings& strings, const std::string& key) {
     return found != strings.end() && !found->second.empty() ? found->second : key;
 }
 
-std::vector<GameCostume> costumesOf(const ItemList& items, const Strings& strings, std::uint32_t dlc) {
+// `every_language`: under each key, what all languages have there. The names of the costumes come from `strings`.
+std::vector<GameCostume> costumesOf(const ItemList& items, const Strings& strings, const Strings& every_language,
+                                    std::uint32_t dlc) {
+    const auto leaves_out = [&every_language](const std::string& key) {
+        const auto found = every_language.find(key);
+        return isLeftOutOfVersus(key) || (found != every_language.end() && isLeftOutOfVersus(found->second));
+    };
     struct Hair {
         std::uint32_t item;
         std::uint32_t users;
@@ -79,7 +115,9 @@ std::vector<GameCostume> costumesOf(const ItemList& items, const Strings& string
         GameCostume costume{.item = items.word(i, 0),
                             .character = static_cast<std::uint32_t>(std::countr_zero(users)),
                             .dlc = dlc,
-                            .name = shortCostumeName(nameFor(strings, items.text(i, 2)))};
+                            .name = shortCostumeName(nameFor(strings, items.text(i, 2))),
+                            .left_out = leaves_out(key) || leaves_out(items.text(i, 2)) ||
+                                        leaves_out(items.text(i, kVisualAboutWord))};
         // A pack brings its own hair along; the base game's hair is worn with any outfit.
         if (dlc != 0) {
             const auto own = std::ranges::find(hair, users, &Hair::users);
@@ -133,7 +171,17 @@ std::vector<GameWeapon> readWeaponItems(std::span<const std::uint8_t> items, std
 
 std::vector<GameCostume> readCostumeItems(std::span<const std::uint8_t> items, std::span<const std::uint8_t> strings,
                                           std::uint32_t dlc) {
-    return costumesOf(ItemList(items, kVisualRecord), readStringTable(strings), dlc);
+    const Strings names = readStringTable(strings);
+    return costumesOf(ItemList(items, kVisualRecord), names, names, dlc);
+}
+
+bool isLeftOutOfVersus(std::string_view text) {
+    std::string small(text);
+    // Letters with an accent stay as they are: none of the words above begins with one.
+    std::ranges::transform(small, small.begin(),
+                           [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; });
+    const auto says = [&small](std::string_view word) { return small.contains(word); };
+    return std::ranges::any_of(kSwimwearWords, says) || std::ranges::any_of(kGymnasticsWords, says);
 }
 
 std::string shortCostumeName(const std::string& name) {
@@ -181,11 +229,16 @@ std::vector<GameCostume> loadGameCostumes(const std::filesystem::path& usrdir, c
         if (!pack.open(folder / "FILEHEADER.EDAT", folder / "TLFILE.EDAT")) continue;
         // The texts of the language the game runs in, then the English ones for what is missing there.
         Strings names;
-        for (const std::string_view language : {"SDBJPN", "SDBENG"}) {
-            for (const auto& table : pack.readAll(language)) names.merge(readStringTable(table));
+        Strings every_language;
+        for (const std::string_view language : kLanguages) {
+            for (const auto& table : pack.readAll(language)) {
+                Strings texts = readStringTable(table);
+                for (const auto& [key, text] : texts) every_language[key] += text + '\n';
+                if (language == "SDBJPN" || language == "SDBENG") names.merge(texts);
+            }
         }
         for (const auto& list : pack.readAll("ITMDB")) {
-            costumes.append_range(costumesOf(ItemList(list, kVisualRecord), names, number));
+            costumes.append_range(costumesOf(ItemList(list, kVisualRecord), names, every_language, number));
         }
     }
     return costumes;

@@ -325,6 +325,24 @@ void testIntroLine() {
     CHECK(!game.steps(30).intro_line);
 }
 
+void testKoLine() {
+    Game game;
+    game.until(MatchPhase::Open);
+    CHECK(!game.flow.view().ko_line);
+    game.knockOut(0);
+    CHECK(game.step().ko_line == 0u);
+    CHECK(game.steps(239).ko_line == 0u);
+    CHECK(!game.step().ko_line);
+    game.until(MatchPhase::Open);
+    // The last round too, but nobody who gives up is knocked out.
+    game.knockOut(1);
+    CHECK(game.step().ko_line == 1u);
+    game.until(MatchPhase::Open);
+    game.input.forfeit = true;
+    game.knockOut(1);
+    CHECK(!game.step().ko_line);
+}
+
 void testTraining() {
     Game game(true);
     CHECK(!game.flow.view().holds_pads);
@@ -510,6 +528,7 @@ int main() {
     testCutShort();
     testStandUpLimit();
     testIntroLine();
+    testKoLine();
     testTraining();
     testNothingHurtsBetweenRounds();
     testStandstill();

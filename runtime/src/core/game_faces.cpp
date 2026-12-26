@@ -19,7 +19,7 @@
 namespace tox2 {
 
 bool replaceFace(FaceAtlas& atlas, int face, const RgbaImage& picture) {
-    if (face < 0 || face >= kFaceCount || picture.width != kFaceWidth || picture.height != kFaceHeight) return false;
+    if (face < 0 || face >= kFacePlaces || picture.width != kFaceWidth || picture.height != kFaceHeight) return false;
     for (std::uint32_t y = 0; y < kFaceHeight; ++y) {
         const std::size_t to = std::size_t{y} * atlas.width + kFaceWidth * static_cast<std::uint32_t>(face);
         std::memcpy(atlas.rgba.data() + to * 4, picture.pixels.data() + std::size_t{y} * kFaceWidth * 4,
@@ -33,7 +33,7 @@ std::optional<FaceAtlas> loadFaceAtlas(const std::filesystem::path& usrdir) {
     GameArchive archive;
     if (!archive.openInstall(usrdir)) return std::nullopt;
     FaceAtlas atlas;
-    atlas.width = kFaceWidth * kFaceCount;
+    atlas.width = kFaceAtlasWidth;
     atlas.height = kFaceHeight;
     atlas.rgba.assign(std::size_t{atlas.width} * atlas.height * 4, 0);
     for (int face = 0; face < kFaceCount; ++face) {

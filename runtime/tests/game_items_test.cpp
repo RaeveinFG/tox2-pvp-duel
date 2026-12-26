@@ -66,6 +66,7 @@ struct Item {
     std::uint32_t kind = 0;
     std::uint32_t users = 0;
     std::string picture = {};
+    std::string about_key = {};
 };
 
 Bytes itemList(const std::vector<Item>& items, std::size_t record) {
@@ -80,6 +81,7 @@ Bytes itemList(const std::vector<Item>& items, std::size_t record) {
         put32(bytes, at + 5 * 4, items[i].kind << 24);
         put32(bytes, at + 16 * 4, items[i].users);
         if (!items[i].picture.empty()) putText(bytes, at + 10 * 4, items[i].picture);
+        if (!items[i].about_key.empty()) putText(bytes, at + 7 * 4, items[i].about_key);
     }
     return bytes;
 }
@@ -230,6 +232,67 @@ void installAndPacksAreRead() {
     std::filesystem::remove_all(folder);
 }
 
+// One word in one language is enough, in the name of an outfit, in what the game says about it or in a key.
+void swimwearIsLeftOutOfVersus() {
+    for (const char* text : {"\"Swimsuit\" Costume",
+                             "SWIMWEAR",
+                             "Beach Outfit",
+                             "Swim Trunks",
+                             "「水着」衣装",
+                             "競泳",
+                             "Badeanzug",
+                             "Rote Badehose",
+                             "Strandkleidung",
+                             "Maillot de bain",
+                             "Tenue de plage",
+                             "Costume da bagno",
+                             "Costume da mare",
+                             "Traje de baño",
+                             "Bañador",
+                             "Zwempak",
+                             "Fato de banho",
+                             "Biquíni",
+                             "\"Gymnastics\" Costume",
+                             "体操",
+                             "ITEM_NO_DLC_COSTUME_SWIM"}) {
+        CHECK(tox2::isLeftOutOfVersus(text));
+    }
+    // Names of the game's own costumes, and words that only look alike.
+    for (const char* text :
+         {"", "Jude \"Yuri\" Costume", "Milla \"Tennis\" Costume", "Gaius \"Judo\" Costume", "Pajamas (Ludger)",
+          "Business Outfit", "ルドガー「通常」衣装", "海賊", "Bathrobe", "Bademantel", "Costume urbain",
+          "Maillot de football", "Playable", "ITEM_NO_VISUAL_COSTUME_RUT_DIR"}) {
+        CHECK(!tox2::isLeftOutOfVersus(text));
+    }
+
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "tox2_game_items_left_out_test";
+    std::filesystem::remove_all(folder);
+    const std::filesystem::path usrdir = folder / "game";
+    const std::filesystem::path pack = folder / "dlc" / "114";
+    writeArchive(
+            usrdir / "FILEHEADER.TOFHDB", usrdir / "TLFILE.TLDAT",
+            {{0x78dfb206, "ITMDB",
+              itemList({{0x400004c, "COSTUME_JUR_DEF", "C", 0x20, 2}, {0x400004d, "COSTUME_GAI", "S", 0x20, 1u << 7}},
+                       kVisualRecord)},
+             {0x8d88248b, "SDBJPN", stringTable({{"C", "Usual"}, {"S", "水着"}})}});
+    writeArchive(pack / "FILEHEADER.EDAT", pack / "TLFILE.EDAT",
+                 {{1, "SDBJPN", stringTable({{"N", "First"}, {"M", "Second"}, {"O", "Third"}})},
+                  {2, "SDBDUE", stringTable({{"N", "Badeanzug"}, {"O", "Anzug"}})},
+                  {3, "SDBENG", stringTable({{"T", "For a day at the beach."}, {"U", "For a day at the office."}})},
+                  {4, "ITMDB",
+                   itemList({{0x40001be, "COSTUME_GAI", "N", 0x20, 1u << 7},
+                             {0x40001bf, "COSTUME_ALV", "M", 0x20, 1u << 3, "", "T"},
+                             {0x40001c0, "COSTUME_ALV", "O", 0x20, 1u << 3, "", "U"}},
+                            kVisualRecord)}});
+    CHECK(tox2::loadGameCostumes(usrdir, folder / "dlc") ==
+          (std::vector<tox2::GameCostume>{{0x400004c, 0, 1, 0, "Usual"},
+                                          {0x400004d, 0, 7, 0, "水着", true},
+                                          {0x40001be, 0, 7, 114, "First", true},
+                                          {0x40001bf, 0, 3, 114, "Second", true},
+                                          {0x40001c0, 0, 3, 114, "Third"}}));
+    std::filesystem::remove_all(folder);
+}
+
 void levelsAddUp() {
     constexpr std::size_t kRow = 0x2c;
     Bytes table(8 + 3 * kRow);
@@ -263,6 +326,7 @@ int main() {
     costumeNamesAreShort();
     brokenListsAreEmpty();
     installAndPacksAreRead();
+    swimwearIsLeftOutOfVersus();
     std::printf("game items tests: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

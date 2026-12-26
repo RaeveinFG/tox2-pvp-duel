@@ -10,6 +10,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <optional>
 
 #include "input/select_input.h"
 
@@ -62,6 +63,7 @@ struct MatchView {
     bool holds_tp = false;    // the taunt gives TP, which the round's start must not
     bool holds_hp = false;    // a round is decided and the next is not open: what is still in the air takes no HP
     bool intro_line = false;  // Yuri's line is up
+    std::optional<std::uint32_t> ko_line;  // the player who was knocked out, while their words are up
     bool forfeited = false;
     std::array<RoundPose, 2> poses{};
     std::array<int, 2> choice{};   // rematch prompt: 0 Yes, 1 No
@@ -97,6 +99,8 @@ private:
         bool forfeit = false;
         bool line_shown = false;
         TimePoint line_at{};
+        bool knocked_out = false;   // the last round ended by a K.O. ...
+        TimePoint ko_at{};          // ... at this time
         bool stand_up_due = false;  // Training
         TimePoint stand_up_at{};
         std::array<int, 2> choice{};

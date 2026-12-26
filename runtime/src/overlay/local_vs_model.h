@@ -9,11 +9,13 @@
 #include <cstdint>
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "core/guest_fighter.h"
 #include "core/level_stats.h"
 #include "core/versus_choices.h"
 #include "input/select_input.h"
@@ -71,26 +73,39 @@ inline constexpr std::uint32_t kLudgerGunsList = kLastCharacter + 2;
 using WeaponCatalog = std::array<WeaponChoices, kLudgerGunsList + 1>;
 
 // One costume a character can wear: looks only. `item` is the full item id; `hair` is the hair that comes with it, 0
-// when the character keeps their own; `dlc` is the DLC pack that holds the models, 0 for the base game.
+// when the character keeps their own; `dlc` is the DLC pack that holds the models, 0 for the base game. With
+// `empty_hair` the hair slot is emptied: the outfit has its hair already, and the game would put another one on top.
 struct CostumeOption {
     std::uint32_t item = 0;
     std::uint32_t hair = 0;
     std::uint32_t dlc = 0;
     std::string name;
+    bool empty_hair = false;
 };
-// The costumes per character id; the first one is what the character starts on.
-using CostumeCatalog = std::array<std::vector<CostumeOption>, kLastCharacter + 1>;
+// The costumes per character id; the first one is what the character starts on. The guests' costumes are at ids that no
+// character has, see guestCostumeList(): nothing there when a guest has the one look only.
+using CostumeCatalog = std::array<std::vector<CostumeOption>, kLastCharacter + kMostGuests>;
+inline constexpr std::uint32_t kYuriCostumeList = 0;
+static_assert(kYuriCostumeList < kFirstCharacter);
+constexpr std::uint32_t guestCostumeList(std::size_t guest) {
+    return guest == 0 ? kYuriCostumeList : kLastCharacter + static_cast<std::uint32_t>(guest);
+}
 
 struct PlayerPick {
     std::uint32_t character = kFirstCharacter;
-    // Yuri fights in Ludger's place: `character` is kLudger, with Yuri's model and animations (core/guest_fighter.h).
+    // Yuri or another guest of this run, who fight in Ludger's place: `character` is kLudger, with the guest's model
+    // and animations (core/guest_fighter.h).
     bool yuri = false;
+    std::size_t guest = 0;  // which one of loadedGuests(); 0 without `yuri`
+    // A guest who is not in this run of the program, 1 + an index into setOtherGuests(), else 0. `character` is kLudger
+    // then too. Nobody can fight as one: Ready asks for a restart instead.
+    std::size_t other_guest = 0;
     std::size_t level_index = 0;  // into kLocalVsLevels
     CharacterVersion version = CharacterVersion::Balanced;
-    // 0: the weapon's own look, else 1 + an index into the character's WeaponChoices::options. Yuri: which of his
+    // 0: the weapon's own look, else 1 + an index into the character's WeaponChoices::options. A guest: which of their
     // swords.
     std::size_t skin_index = 0;
-    std::size_t costume_index = 0;  // into the character's costumes
+    std::size_t costume_index = 0;  // into the fighter's costumes (costumeList())
     // Semi-Auto is what a new game starts on. Picked here, the mode is part of the match's start, the same for both
     // sides of an online match; the Select double tap can still change it during the duel.
     ControlMode control = ControlMode::SemiAuto;
@@ -104,10 +119,26 @@ struct PlayerPick {
 // A fighter's artes: a set per weapon for Ludger, the plain and the L1 artes for everyone else. Each set holds the arte
 // button's four directions (neutral, up, side, down), then the right stick's four shortcuts; 0 is an empty place.
 inline constexpr std::size_t kArteSlots = 8;
+inline constexpr std::size_t kStickPlace = 4;  // in a set, the first of the right stick
 using ArteSets = std::array<std::array<std::uint16_t, kArteSlots>, 3>;
 
-// The name of the picked fighter.
+// For a fighter whose artes come out with their own motion and button only (see core/arte_commands.h): the player picks
+// the shortcuts of the right stick, and `artes` that are on none of them go onto the places of the arte button, in
+// their order, so that their motions have something to start. The place of the launch stays empty. Gives back those
+// that are left over then, which lie on the extra places.
+std::vector<std::uint16_t> fillHiddenPlaces(std::span<const std::uint16_t> artes, ArteSets& sets);
+
+// The list of the catalog that the picked fighter's costumes are on.
+std::uint32_t costumeList(const PlayerPick& pick);
+
+// The name of the picked fighter; Yuri's for a guest, as online picks can have no other.
 const char* pickName(const PlayerPick& pick);
+
+// A guest the program could have had instead of its own (GuestFighter in core/guest_fighter.h).
+struct OtherGuest {
+    std::string id;
+    std::string name;
+};
 
 // How long both players stay ready before the picks go through; either can still back out meanwhile.
 inline constexpr std::chrono::milliseconds kLocalVsStartDelay{3000};
@@ -116,7 +147,7 @@ class LocalVsModel {
 public:
     using Clock = std::chrono::steady_clock;
 
-    // P1 starts on Ludger and P2 on Jude, so the two never start on the same character.
+    // P1 starts on Ludger and P2 on Jude.
     LocalVsModel();
 
     // Sets the weapons whose looks there are to choose from.
@@ -133,14 +164,28 @@ public:
 
     // Sets the costumes to choose from and puts both players on their character's first one.
     void setCostumes(CostumeCatalog catalog);
+    // The DLC packs that costumes are from, each once.
+    std::vector<std::uint32_t> costumePacks() const;
     // The costume `player` has picked, or nothing (no costume known for the character).
     const CostumeOption* costume(int player) const;
 
-    // Whether Yuri is on the character row, after Ludger.
+    // Whether the guests of this run are on the character row, after Ludger: Yuri, unless setGuestNames() says others.
     void setYuriAvailable(bool available);
-    // The swords on Yuri's skin row; he starts with the first one. `number` is the one of its model
+    // Their names, in the order of loadedGuests(). Leave out who cannot be picked, from the end of the list.
+    void setGuestNames(std::vector<std::string> names);
+    // The swords on a guest's skin row; they start with the first one. `number` is the one of its model
     // (yuriSwordModel()), not of an item.
-    void setYuriSwords(std::vector<WeaponOption> swords);
+    void setYuriSwords(std::vector<WeaponOption> swords, std::size_t guest = 0);
+
+    // The guests after them on the character row, each at the price of a restart. Leave them out online.
+    void setOtherGuests(std::vector<OtherGuest> guests);
+    // The one `player` has on the character row, else nothing.
+    const OtherGuest* otherGuest(int player) const;
+    // The one a player pressed Ready on; nothing until then, and again after forgetRestart().
+    const OtherGuest* restartFor() const { return restart_for_; }
+    void forgetRestart() { restart_for_ = nullptr; }
+    // The name of the fighter `player` picks.
+    std::string name(int player) const;
 
     // Applies one action of `player` (0 or 1). Ignored once the select has started or is cancelled.
     void apply(int player, SelectAction action);
@@ -150,10 +195,6 @@ public:
     bool setPick(int player, const PlayerPick& pick);
     // Takes over both picks exactly as they are.
     bool setPicks(const std::array<PlayerPick, 2>& picks);
-    // Online, each side hears of the other one's change a moment later, so both can land on the same character. The
-    // party holds each character once: one of them has to move on to the next free one, and is no longer ready.
-    bool sameCharacter() const { return picks_[0].character == picks_[1].character; }
-    void moveOn(int player);
 
     const PlayerPick& pick(int player) const { return picks_[player == 0 ? 0 : 1]; }
     // Whether `player`'s half has that row.
@@ -179,11 +220,17 @@ private:
     bool rowShown(const PlayerPick& pick, SelectRow row) const;
     void moveRow(PlayerPick& pick, int step);
     void change(int player, int step);
+    // How many guests of this run are on the character row.
+    std::size_t guestsOnRow() const { return yuri_available_ ? guest_names_.size() : 0; }
+    void dropMissingGuests();
 
     std::array<PlayerPick, 2> picks_{};
     WeaponCatalog weapons_{};
     bool yuri_available_ = false;
-    std::vector<WeaponOption> yuri_swords_;
+    std::array<std::vector<WeaponOption>, kMostGuests> yuri_swords_;
+    std::vector<std::string> guest_names_{"Yuri"};
+    std::vector<OtherGuest> other_guests_;
+    const OtherGuest* restart_for_ = nullptr;
     CostumeCatalog costumes_{};
     bool cancelled_ = false;
     bool started_ = false;

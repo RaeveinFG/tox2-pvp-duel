@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "core/guest_fighter.h"
 #include "core/training_options.h"
 #include "overlay/game_look.h"
 #include "overlay/overlay_panels.h"
@@ -129,12 +130,12 @@ float noteHeight() { return 2.0f * kNoteSize * kNoteLine + 12.0f; }
 // A half's height in layout pixels: every fighter has the Version row and its two explanation lines.
 float cardHeight(const LocalVsModel& model, int player) {
     const PlayerPick& pick = model.pick(player);
-    // Character, Level, Version, Control, Ready, plus the skin of the weapon and the costume. Yuri has a picture of his
-    // sword instead of a costume.
+    // Character, Level, Version, Control, Ready, plus the skin of the weapon and the costume. Yuri also has a picture
+    // of his sword.
     float height = kCardPadTop + kTagSize * 1.2f + kTagGap + rowHeight() * 5.0f + noteHeight() + kCardPadBottom;
     if (model.shows(player, SelectRow::Skin)) height += rowHeight();
-    if (!pick.yuri && model.costume(player) != nullptr) height += rowHeight();
-    if (pick.yuri && yuriSwordLoaded(pick.skin_index)) height += kSwordHeight;
+    if (model.costume(player) != nullptr) height += rowHeight();
+    if (pick.yuri && yuriSwordLoaded({pick.guest, pick.skin_index})) height += kSwordHeight;
     return height;
 }
 
@@ -158,16 +159,20 @@ void drawCard(const Painter& p, const LocalVsModel& model, int player, const std
         std::string value;
     };
     std::vector<Row> rows;
-    rows.push_back({SelectRow::Character, "Character", pickName(pick)});
-    rows.push_back({SelectRow::Level, "Level", std::format("{}", pick.level())});
+    rows.push_back({SelectRow::Character, "Character", model.name(player)});
+    if (model.shows(player, SelectRow::Level)) {
+        rows.push_back({SelectRow::Level, "Level", std::format("{}", pick.level())});
+    }
     if (model.shows(player, SelectRow::Skin)) {
         rows.push_back({SelectRow::Skin, "Skin", skin != nullptr ? skin->name : "Default"});
     }
-    if (costume != nullptr && !pick.yuri) rows.push_back({SelectRow::Costume, "Costume", costume->name});
-    rows.push_back({SelectRow::Variant, "Version",
-                    pick.yuri ? characterVersionName(kFirstCharacter, pick.version)
-                              : characterVersionName(pick.character, pick.version)});
-    rows.push_back({SelectRow::Control, "Control", controlModeName(pick.control)});
+    if (costume != nullptr) rows.push_back({SelectRow::Costume, "Costume", costume->name});
+    if (model.otherGuest(player) == nullptr) {
+        rows.push_back({SelectRow::Variant, "Version",
+                        pick.yuri ? characterVersionName(kFirstCharacter, pick.version)
+                                  : characterVersionName(pick.character, pick.version)});
+        rows.push_back({SelectRow::Control, "Control", controlModeName(pick.control)});
+    }
     rows.push_back({SelectRow::Ready, pick.ready ? "READY" : "Ready", pick.ready ? cancel_hint : ""});
 
     const float left = from.x + p.px(kCardPadSide);
@@ -184,7 +189,7 @@ void drawCard(const Painter& p, const LocalVsModel& model, int player, const std
     // mirrored so the two face each other.
     {
         const ImVec2 centre(right - p.px(kFaceRadius), from.y + p.px(kCardPadTop * 0.5f));
-        const std::uint32_t face = pick.yuri ? kYuriFace : pick.character;
+        const std::uint32_t face = selectFace(model, player);
         if (versusFaceLoaded(face)) {
             draw->AddCircleFilled(centre, p.px(kFaceRadius + 6.0f), kFaceBg);
             drawFaceDisc(draw, centre, p.px(kFaceRadius), face, player == 1);
@@ -216,19 +221,18 @@ void drawCard(const Painter& p, const LocalVsModel& model, int player, const std
                    value_color, shown.c_str(), true);
         }
         y += p.px(rowHeight());
-        // Yuri's sword goes where the others have their costume, also when he has only the one.
+        // Yuri's sword goes under its row, or under the level when he has only the one.
         const bool last_look = row.row == (model.shows(player, SelectRow::Skin) ? SelectRow::Skin : SelectRow::Level);
         if (last_look && pick.yuri &&
-            drawYuriSword(draw, ImVec2(left, y), ImVec2(right, y + p.px(kSwordHeight)), pick.skin_index)) {
+            drawYuriSword(draw, ImVec2(left, y), ImVec2(right, y + p.px(kSwordHeight)),
+                          {pick.guest, pick.skin_index})) {
             y += p.px(kSwordHeight);
         }
-        if (row.row == SelectRow::Variant) {
+        if (row.row == (model.otherGuest(player) != nullptr ? SelectRow::Character : SelectRow::Variant)) {
             // The chosen version, explained, so players know what they pick.
             float note_y = y + p.px(6.0f);
-            const std::array<const char*, 2> note =
-                    pick.yuri ? kYuriVersionNote : characterVersionDescription(pick.character, pick.version);
-            for (const char* line : note) {
-                p.text(kNoteSize, ImVec2(left, note_y), kNote, line);
+            for (const std::string& line : selectNote(model, player)) {
+                p.text(kNoteSize, ImVec2(left, note_y), kNote, line.c_str());
                 note_y += p.px(kNoteSize * kNoteLine);
             }
             y += p.px(noteHeight());
@@ -237,6 +241,22 @@ void drawCard(const Painter& p, const LocalVsModel& model, int player, const std
 }
 
 }  // namespace
+
+std::uint32_t selectFace(const LocalVsModel& model, int player) {
+    if (model.otherGuest(player) != nullptr) return 0;
+    const PlayerPick& pick = model.pick(player);
+    return pick.yuri ? guestFace(pick.guest) : pick.character;
+}
+
+std::array<std::string, 2> selectNote(const LocalVsModel& model, int player) {
+    if (const OtherGuest* other = model.otherGuest(player))
+        return {"Ready closes the game and starts it again",
+                std::format("with {}. Save your story first.", other->name)};
+    const PlayerPick& pick = model.pick(player);
+    if (pick.yuri) return guestFighter(pick.guest).note;
+    const std::array<const char*, 2> note = characterVersionDescription(pick.character, pick.version);
+    return {note[0], note[1]};
+}
 
 void drawLocalVsScreen(const LocalVsModel& model, std::uint32_t rounds_to_win, const std::string& status,
                        std::string_view enter, std::string_view back, const LocalVsFonts& fonts,
@@ -515,8 +535,28 @@ void drawLocalVsRules(const LocalVsRules& rules, std::string_view enter, std::st
                  LocalVsRules::note(rules.row()), enter, back, fonts);
 }
 
+namespace {
+
+// "236n" in words: players read arrows and buttons, never number notation (RaeveinFG, 2026-12-25).
+std::string commandWords(std::string_view command) {
+    constexpr std::array<const char*, 9> kWords{"Down-Back", "Down",    "Down-Forward", "Back",      "Neutral",
+                                                "Forward",   "Up-Back", "Up",           "Up-Forward"};
+    if (command.empty()) return {};
+    std::string out;
+    for (const char digit : command.substr(0, command.size() - 1))
+        out += std::format("{}{}", out.empty() ? "" : ", ", kWords[static_cast<std::size_t>(digit - '1')]);
+    const char button = command.back();
+    return out + (button == 'a' ? " + Cross" : button == 'g' ? " + Square" : " + Circle");
+}
+
+}  // namespace
+
 void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_view enter, std::string_view back,
                     const LocalVsFonts& fonts) {
+    if (gameLookLoaded()) {
+        drawArteSelectInGameLook(halves, enter, back, fonts);
+        return;
+    }
     constexpr float kWidth = 1600.0f;
     constexpr float kGap = 8.0f;
     constexpr float kHalfGap = 40.0f;
@@ -558,7 +598,8 @@ void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_vie
         const float x0 = left + static_cast<float>(player) * (half_width + p.px(kHalfGap));
         const float x1 = x0 + half_width;
         float row_y = y;
-        const std::string header = std::format("P{}  \xc2\xb7  {}", player + 1, half.fighter);
+        std::string header = std::format("P{}  \xc2\xb7  {}", player + 1, half.fighter);
+        if (half.loadout != 0) header += std::format("  \xc2\xb7  Loadout {}", half.loadout);
         p.text(kRowSize, ImVec2(x0, row_y),
                player == 0 ? IM_COL32(0x38, 0xbd, 0xf8, 0xff) : IM_COL32(0xff, 0x4f, 0x9a, 0xff), header.c_str(), true);
         row_y += p.px(kRowSize * 1.6f);
@@ -588,7 +629,19 @@ void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_vie
             }
         }
         row_y += p.px(rowHeight() + kGap);
-        for (int slot = 0; slot < static_cast<int>(kDirections.size()); ++slot) {
+        // The list of what starts each arte takes the place of the rows.
+        if (!half.list.empty()) {
+            constexpr float kLineSize = 22.0f;
+            const float step = 8.0f * p.px(rowHeight() + kGap) / static_cast<float>(half.list.size());
+            for (const ArteSelectHalf::Command& entry : half.list) {
+                p.text(kLineSize, ImVec2(x0 + p.px(kRowPadX), row_y), IM_COL32_WHITE, entry.arte.c_str(), true);
+                const std::string input = commandWords(entry.command);
+                p.text(kLineSize, ImVec2(x1 - p.px(kRowPadX) - p.width(kLineSize, input.c_str()), row_y), kKey,
+                       input.c_str());
+                row_y += step;
+            }
+        }
+        for (int slot = 0; slot < static_cast<int>(kDirections.size()) && half.list.empty(); ++slot) {
             const bool lit = !half.ready && half.row == first_slot_row + slot;
             const ImVec2 a(x0, row_y);
             const ImVec2 b(x1, row_y + p.px(rowHeight()));
@@ -597,11 +650,15 @@ void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_vie
             }
             const float text_y = row_y + p.px(kRowPadY);
             const float inset = p.px(kRowPadX);
-            p.text(kRowSize, ImVec2(x0 + inset, text_y), lit ? IM_COL32_WHITE : kKey,
-                   kDirections[static_cast<std::size_t>(slot)], lit);
+            const std::string label = half.stick_only ? std::format("{}{}", slot < 4 ? "" : "L1 + ",
+                                                                    kDirections[static_cast<std::size_t>(slot % 4 + 4)])
+                                                      : kDirections[static_cast<std::size_t>(slot)];
+            p.text(kRowSize, ImVec2(x0 + inset, text_y), lit ? IM_COL32_WHITE : kKey, label.c_str(), lit);
             const std::string& name = half.slots[static_cast<std::size_t>(slot)];
             std::string value = name.empty() ? std::string("(empty)") : name;
             if (!name.empty()) value += std::format("   {} TP", half.tp[static_cast<std::size_t>(slot)]);
+            if (const std::string& command = half.commands[static_cast<std::size_t>(slot)]; !command.empty())
+                value += std::format("   [{}]", commandWords(command));
             if (lit) value = "<  " + value + "  >";
             const std::string& altered = half.altered[static_cast<std::size_t>(slot)];
             // An arte with an altered version takes two lines, both in the height of the row.
@@ -611,17 +668,16 @@ void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_vie
                           altered.empty() ? text_y : row_y + p.px(kAlteredTopY)),
                    IM_COL32_WHITE, value.c_str(), true);
             if (!altered.empty()) {
-                p.text(kAlteredSize,
-                       ImVec2(x1 - inset - p.width(kAlteredSize, altered.c_str()), row_y + p.px(kAlteredY)), kReady,
-                       altered.c_str());
+                const std::string line = "R2: " + altered;
+                p.text(kAlteredSize, ImVec2(x1 - inset - p.width(kAlteredSize, line.c_str()), row_y + p.px(kAlteredY)),
+                       kReady, line.c_str());
             }
             row_y += p.px(rowHeight() + kGap);
         }
         p.centred(kRowSize, x0, x1, row_y + p.px(kRowPadY), half.ready ? kReady : kKey,
                   half.ready ? "READY" : "Press to ready", true);
-        if (!half.note.empty()) {
-            p.centred(kNoteSize, x0, x1, row_y + p.px(rowHeight() + 2.0f), kReady, half.note.c_str());
-        }
+        const std::string note = half.note[1].empty() ? half.note[0] : half.note[0] + "  \xc2\xb7  " + half.note[1];
+        if (!note.empty()) p.centred(kNoteSize, x0, x1, row_y + p.px(rowHeight() + 2.0f), kReady, note.c_str());
     }
     y += p.px(kRowSize * 1.6f + kRows * (rowHeight() + kGap) + kFootGap);
     y = p.centred(

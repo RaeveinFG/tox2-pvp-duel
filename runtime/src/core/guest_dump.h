@@ -57,6 +57,19 @@ inline constexpr std::uint32_t kCharacterRecordsOffset = 0x140u;
 inline constexpr std::uint32_t kCharacterRecordStride = 0x6fe0u;
 inline constexpr std::uint32_t kCharacterRecordBytes = 0x6fe0u;
 std::uint32_t characterRecord(std::uint32_t character);
+
+// Two players with the same character: the game has one record per character, so player 2's is kept here, and the game
+// copies it into a record of its own each time it builds player 2's fighter (tox2/second_record.h). It goes by this
+// number in readCharacterWords() and writeCharacterFields(). A write also reaches the fighter while there is one.
+inline constexpr std::uint32_t kSecondRecord = 0x100;
+// Fills it from `character`'s record as it is now, and has the game use it until endSecondRecord(). False when that
+// record is not there.
+bool startSecondRecord(std::uint32_t character);
+void endSecondRecord();
+bool secondRecordOn();
+// Which record `player` (0 or 1) fights with: `character`'s, or for player 2 the second one while there is one.
+std::uint32_t recordOfPlayer(std::size_t player, std::uint32_t character);
+
 // Writes the nine records to `path`; false when a record is missing or does not carry its id at +0x08.
 bool saveCharacterRecords(const std::string& path);
 // Writes the records from `path` into the loaded save's memory (not to disk); false when the file or the
@@ -136,6 +149,9 @@ std::string readCharacterName(std::uint32_t character);
 bool setWeaponLook(std::uint32_t item, std::uint32_t look);
 // The same with a model by its name, for one that no item of the game has. The name must be as long as the item's own.
 bool setWeaponModel(std::uint32_t item, std::string_view model);
+// Makes weapon item `item` the same as `from`, so that two fighters with the same weapon can have a look each. False
+// when one of them is not there or their model names differ in length. resetWeaponLooks() undoes it.
+bool copyWeapon(std::uint32_t from, std::uint32_t item);
 void resetWeaponLooks();
 // Raises the EXP of every character on the party list below `level` to that level's start, so the game's own level-up
 // gives them the real stats after the next battle. Characters at or above it are left alone. Returns how many were

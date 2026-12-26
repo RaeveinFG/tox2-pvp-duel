@@ -1973,9 +1973,10 @@ void tox2HitRollHook(Tox2PpuContext* ctx, uint8_t* base) {
     constexpr std::array<std::uint32_t, 1> kNoStunArtes = {
             0x4d1u,  // Ludger (dual swords): Time Disintegration
     };
-    // Yuri uses Ludger's attack numbers; his own list says which of his artes knock back.
-    const bool no_stun_arte = tox2YuriHits(base, hit) ? !tox2::yuriArteStuns(attack)
-                                                      : std::ranges::find(kNoStunArtes, attack) != kNoStunArtes.end();
+    // Yuri's own list says which of his artes knock back.
+    const bool no_stun_arte = tox2GuestOfHit(base, hit) != 0u
+                                      ? !tox2::yuriArteStuns(attack)
+                                      : std::ranges::find(kNoStunArtes, attack) != kNoStunArtes.end();
     const bool game_decides = kind == kStrongAttack && tox2::strongAttackCanStun(attack);
     const bool never =
             barred || no_stun_arte || kind == kNormalAttack || (kind == kStrongAttack && !game_decides);
@@ -2929,14 +2930,13 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
             }
             if (tox2::takePvpPlaceP2()) {
                 // Both players start the match at full HP: the battle's opening can cost HP before any actor is
-                // seen. Full HP is the character record's +0x6ef4 (the game recomputes it each frame, gear included).
+                // seen. Full HP is the fighter's record +0x6ef4 (the game recomputes it each frame, gear included).
                 for (const std::uint32_t k : {tox2::pvpPlayer1Slot(), tox2::pvpPlayer2Slot()}) {
                     const std::uint32_t status = tox2Read32(base, slotBase + k * kSlotStride + 0x4cu);
                     if (!rangeOk(status, 0x18u)) continue;
                     const std::uint32_t character = tox2Read32(base, status + 0x08u);
                     if (character < 1u || character > 9u) continue;
-                    const std::uint32_t record = tox2::characterRecord(character);
-                    const std::uint32_t full = tox2Read32(base, record + 0x6ef4u);
+                    const std::uint32_t full = tox2Read32(base, status + 0x6ef4u);
                     if (full == 0u || full > 99999u) continue;
                     if (tox2Read32(base, status + 0x10u) < full) {
                         tox2Write32(base, status + 0x10u, full);
@@ -3050,7 +3050,7 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     // The cap for this fighter: the percent of their own full HP, else the F3 trainer's cap.
                     std::uint32_t limit = shared_limit;
                     if (hp_percent >= 1u && hp_percent < 100u && character >= 1u && character <= 9u) {
-                        const std::uint32_t own_full = tox2Read32(base, tox2::characterRecord(character) + 0x6ef4u);
+                        const std::uint32_t own_full = tox2Read32(base, status + 0x6ef4u);
                         if (own_full != 0u && own_full <= 99999u) limit = std::max(1u, own_full * hp_percent / 100u);
                     }
                     // Research for even stats: the status object's first words, once per character and battle.
@@ -3085,7 +3085,7 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         const std::uint32_t full =
                                 limit != 0u ? limit
                                 : character >= 1u && character <= 9u
-                                        ? tox2Read32(base, tox2::characterRecord(character) + 0x6ef4u)
+                                        ? tox2Read32(base, status + 0x6ef4u)
                                         : 0u;
                         const std::uint32_t gain = hp - lastHp[k];
                         const bool settling = now - healSince[k] < kHealGrace || tox2::detail::g_pvp_round_reset.load();
@@ -3315,7 +3315,7 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                     recoverLastHp[k] = hp;
                     if (tox2::pvpTraining() && recovers && hp != 0u && character >= 1u && character <= 9u) {
                         const std::uint32_t full =
-                                limit != 0u ? limit : tox2Read32(base, tox2::characterRecord(character) + 0x6ef4u);
+                                limit != 0u ? limit : tox2Read32(base, status + 0x6ef4u);
                         const std::uint32_t action = tox2Read32(base, slotBase + k * kSlotStride + 0x14u);
                         const bool neutral = tox2::pvpTrainingTogether() ? !tox2::isReacting(action)
                                                                          : k != tox2::pvpPlayer2Slot() ||
@@ -3346,7 +3346,7 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         if (tox2::pvpTraining() && tox2::trainingMaxTp() != tox2::kTrainingTpByLevel) {
                             want_tp = caster ? tox2::trainingMaxTp() * 6u / 5u : tox2::trainingMaxTp();
                         } else if (tox2::pvpBalancedRules()) {
-                            const std::uint32_t level = tox2Read32(base, tox2::characterRecord(character) + 0x0cu);
+                            const std::uint32_t level = tox2Read32(base, status + 0x0cu);
                             const std::uint32_t tier = level >= 100u ? 400u : level >= 50u ? 250u : 150u;
                             want_tp = caster ? tier * 6u / 5u : tier;
                         }
@@ -3406,7 +3406,7 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         partyTpFull[k] = tox2::fullTpOf(base, status);
                     } else if (const std::uint32_t character = tox2Read32(base, status + 0x08u);
                                character >= 1u && character <= 9u) {
-                        partyTpFull[k] = tox2Read32(base, tox2::characterRecord(character) + 0x6ef8u);
+                        partyTpFull[k] = tox2Read32(base, status + 0x6ef8u);
                     }
                     // Rounds: a player knocked out by the other gives the other a point. Below the points that win the
                     // set the loser is revived after 3 s and both are refilled; after that the set is over until Reset.
@@ -4043,11 +4043,13 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                 }
                 for (std::uint32_t j = 0; j < 2u; j++) {
                     if (acOwner[j] == 0u) continue;
+                    // A fighter with a gauge in the place of AC never runs out of it (core/tc_counter.h).
+                    const bool fills = infinite_ac || tox2::versusHasGauge(base, duelActors[j]);
                     const std::uint32_t bonuses = tox2Read32(base, acOwner[j] + 0x6f68u);
                     const std::uint32_t allowed = maxAc[j] + std::min(bonuses, 16u) + dodgeHeld[j];
                     std::uint32_t target = allowed;
                     const bool instant_ac = tox2::pvpTraining() && tox2::trainingInstantAc();
-                    if (tox2::pvpLocalVsDuel() && !infinite_ac && !instant_ac) {
+                    if (tox2::pvpLocalVsDuel() && !fills && !instant_ac) {
                         if (refillOwner[j] != acOwner[j]) {
                             refillOwner[j] = acOwner[j];
                             refillShort[j] = 0u;
@@ -4109,7 +4111,7 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                         tox2Write32(base, acOwner[j] + 0x6efcu, target);
                     if (tox2Read32(base, acOwner[j] + 0x18u) > target) tox2Write32(base, acOwner[j] + 0x18u, target);
                     // Infinite AC (Training): AC is kept at the most it can be.
-                    if (infinite_ac && tox2Read32(base, acOwner[j] + 0x18u) < allowed)
+                    if (fills && tox2Read32(base, acOwner[j] + 0x18u) < allowed)
                         tox2Write32(base, acOwner[j] + 0x18u, allowed);
                 }
                 for (std::uint32_t j = 0; j < 2u; j++) {
@@ -4296,9 +4298,11 @@ void tox2ActorWatchHook(Tox2PpuContext* ctx, uint8_t* base, uint32_t addr) {
                                            .sidelined = k < tox2::kPvpPartySlots && sidelined[k],
                                            .hp = k < tox2::kPvpPartySlots ? partyHp[k] : 0u,
                                            .character = k < tox2::kPvpPartySlots ? partyCharacter[k] : 0u,
+                                           .guest = tox2::guestOfRow(tox2Read32(base, slot + 0x44u)),
                                            .tp = k < tox2::kPvpPartySlots ? partyTp[k] : 0u,
                                            .tp_full = k < tox2::kPvpPartySlots ? partyTpFull[k] : 0u,
                                            .ac = k < tox2::kPvpPartySlots ? partyAc[k] : 0u,
+                                           .gauge = tox2::versusGauge(base, slot),
                                            .control_mode = controlModeOf(base, tox2Read32(base, slot + 0x30u))});
             }
             const std::lock_guard<std::mutex> status_lock(g_pvp_status_mutex);

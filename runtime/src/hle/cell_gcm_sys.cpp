@@ -14,6 +14,7 @@
 #include <optional>
 
 #include "core/census.h"
+#include "core/chase_look.h"
 #include "core/fatal.h"
 #include "core/guest_memory.h"
 #include "core/host_functions.h"
@@ -332,6 +333,7 @@ void writeFlipCommand(std::uint8_t* base, std::uint32_t context, std::uint32_t i
         return;
     }
     writeCommand(base, context, kMethodGcmFlipCommand, {id});
+    chaseViewIsShown();
 }
 
 // _cellGcmSetFlipCommand(context*, id): void

@@ -68,6 +68,7 @@ function(tox2_overlay_add)
   tox2_overlay_add_imgui()
 
   add_library(tox2_overlay STATIC
+    runtime/src/overlay/chase_mark.cpp
     runtime/src/overlay/debug_overlay.cpp
     runtime/src/overlay/game_look.cpp
     runtime/src/overlay/local_vs_model.cpp
@@ -82,6 +83,7 @@ function(tox2_overlay_add)
     runtime/src/overlay/overlay_sources.cpp
     runtime/src/overlay/save_dialog_overlay.cpp
     runtime/src/overlay/start_screen.cpp
+    runtime/src/overlay/tc_counter.cpp
     runtime/src/overlay/training_page.cpp
     runtime/src/overlay/training_panels.cpp
     runtime/src/overlay/training_screens.cpp
@@ -108,7 +110,8 @@ function(tox2_overlay_add)
     PASS_REGULAR_EXPRESSION "overlay tests: [0-9]+ passed, 0 failed")
 
   # The Local VS select's logic only: no ImGui, no GPU, no game.
-  add_executable(tox2_local_vs_tests runtime/tests/local_vs_test.cpp runtime/src/overlay/local_vs_model.cpp)
+  add_executable(tox2_local_vs_tests runtime/tests/local_vs_test.cpp runtime/src/overlay/local_vs_model.cpp
+    runtime/src/core/chase_look.cpp)
   target_compile_options(tox2_local_vs_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
   target_include_directories(tox2_local_vs_tests PRIVATE ${CMAKE_SOURCE_DIR}/runtime/src)
   add_test(NAME local_vs COMMAND tox2_local_vs_tests)
@@ -140,6 +143,13 @@ function(tox2_overlay_add)
   target_include_directories(tox2_training_tests PRIVATE ${CMAKE_SOURCE_DIR}/runtime/src)
   add_test(NAME training COMMAND tox2_training_tests)
   set_tests_properties(training PROPERTIES PASS_REGULAR_EXPRESSION "training tests: [0-9]+ passed, 0 failed")
+
+  # The TC gauge of a guest fighter and its display, without the game and a GPU.
+  add_executable(tox2_tc_counter_tests runtime/tests/tc_counter_test.cpp)
+  target_compile_options(tox2_tc_counter_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
+  target_link_libraries(tox2_tc_counter_tests PRIVATE tox2_overlay)
+  add_test(NAME tc_counter COMMAND tox2_tc_counter_tests)
+  set_tests_properties(tc_counter PROPERTIES PASS_REGULAR_EXPRESSION "tc counter tests: [0-9]+ passed, 0 failed")
 
   # The Versus pages in the game's look, with made-up pieces: no GPU, none of the game's files.
   add_executable(tox2_game_look_tests runtime/tests/game_look_test.cpp)

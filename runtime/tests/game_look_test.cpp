@@ -157,13 +157,36 @@ void testPages() {
                 model.apply(0, step < 7 ? SelectAction::Down : SelectAction::Accept);
                 model.apply(1, step % 2 == 0 ? SelectAction::Right : SelectAction::Down);
             }
+            std::array<ArteSelectHalf, 2> artes;
+            artes[0] = {.fighter = "One", .face = 1, .loadout = 2, .weapon = 7, .tabs = {"Artes", "L1 Artes"}};
+            artes[0].slots = {"First", "An arte with a very long name that has to shrink", "", "Fourth", "", "", "",
+                              "Last"};
+            artes[0].altered[1] = "Another   16 TP";
+            artes[0].note = {"A note", "Another"};
+            for (int row = 0; row <= 8; ++row) {
+                artes[0].row = artes[1].row = row;
+                artes[0].ready = row == 8;
+                artes[1].away = row % 2 == 0;
+                artes[1].ready = row % 4 == 0;
+                CHECK(corners([&] { drawArteSelect(artes, "cross", "circle", fonts); }, sound) > 0);
+            }
+            // A fighter whose artes have a motion and a button of their own: shortcuts, and the list of them all.
+            artes[0].stick_only = true;
+            artes[0].commands = {"236n", "", "632146a", "22g", "", "", "", ""};
+            artes[0].ready = false;
+            artes[0].tabs = {"Right stick", "Commands 1", "Commands 2"};
+            for (const std::size_t entries : {0u, 1u, 10u, 12u, 31u}) {
+                artes[0].tab = entries == 0u ? 0 : 2;
+                artes[0].list.assign(entries, {.arte = "An arte", .command = "2363214a", .tp = 23, .in_air = true});
+                CHECK(corners([&] { drawArteSelect(artes, "cross", "circle", fonts); }, sound) > 0);
+            }
             CHECK(sound);
         }
     }
 
     // A weapon's picture is one more piece; a weapon without one leaves the place empty.
     io.DisplaySize = ImVec2(1280, 720);
-    const auto window = [&](std::optional<std::uint32_t> weapon, std::optional<std::size_t> yuri_sword = {}) {
+    const auto window = [&](std::optional<std::uint32_t> weapon, std::optional<YuriSwordPicture> yuri_sword = {}) {
         bool sound = true;
         const int count = corners(
                 [&] {
@@ -177,7 +200,8 @@ void testPages() {
     };
     CHECK(window(7) == window(std::nullopt) + 4);
     CHECK(window(8) == window(std::nullopt));
-    CHECK(window(std::nullopt, 0) == window(std::nullopt));  // Yuri's folder is not there
+    CHECK(window(std::nullopt, YuriSwordPicture{}) == window(std::nullopt));            // Yuri's folder is not there
+    CHECK(window(std::nullopt, YuriSwordPicture{.guest = 1}) == window(std::nullopt));  // nor a second guest
 
     // A line is as wide as its letters, a space is narrower, and a letter the font lacks still takes room.
     ImGui::NewFrame();

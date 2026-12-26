@@ -22,6 +22,8 @@ constexpr milliseconds kOutOfBreath{2000};
 constexpr milliseconds kStandUpAtMost{6000};
 constexpr milliseconds kTrainingStandUp{1500};
 constexpr milliseconds kIntroLine{3000};
+// The words of the one who was knocked out: over the banner and on until they are about to stand.
+constexpr milliseconds kKoLine{4000};
 
 }  // namespace
 
@@ -68,6 +70,8 @@ MatchOrders MatchFlow::advance(const MatchInput& input) {
     if (state_.phase != MatchPhase::Prompt && state_.phase != MatchPhase::Leaving && score != state_.score) {
         const bool round_won = score > state_.score;
         if (round_won) state_.winner = input.score[1] > state_.won[1] ? 1 : 0;
+        state_.knocked_out = round_won && !state_.forfeit;
+        state_.ko_at = input.now;
         state_.score = score;
         state_.won = input.score;
         state_.decided = input.score[0] >= input.rounds_to_win || input.score[1] >= input.rounds_to_win;
@@ -200,6 +204,9 @@ MatchView MatchFlow::view() const {
     // Training has no rounds and holds nothing.
     if (state_.training) view.holds_pads = view.holds_hp = false;
     view.intro_line = state_.line_shown && state_.now - state_.line_at < kIntroLine;
+    const bool after_round = state_.phase == MatchPhase::Ko || state_.phase == MatchPhase::StandUp ||
+                             state_.phase == MatchPhase::Victory;
+    if (after_round && state_.knocked_out && state_.now - state_.ko_at < kKoLine) view.ko_line = 1 - state_.winner;
     return view;
 }
 

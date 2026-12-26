@@ -47,6 +47,7 @@
 #include "core/param_sfo.h"
 #include "core/perf_log.h"
 #include "core/reservation.h"
+#include "core/restart.h"
 #include "core/thread_cpu.h"
 #include "core/threads.h"
 #include "core/timer_resolution.h"
@@ -781,6 +782,7 @@ void logShaderCacheStats() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    tox2::waitForEarlierRun();
     tox2::installProcessSettings();
     tox2::installCensus();
 

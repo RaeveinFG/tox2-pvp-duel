@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/arte_commands.h"
 #include "core/fight_state.h"
 #include "core/game_mode.h"
 #include "core/log.h"
@@ -44,6 +45,7 @@
 #include "core/training_options.h"
 #include "rsx/rsx_thread.h"
 #include "tox2/ppu_context.h"
+#include "tox2/versus_combo.h"
 #include "hle/hle.h"
 #include "hle/save_dialog_model.h"
 #include "input/pad_buttons.h"
@@ -207,7 +209,13 @@ std::uint32_t heldBits(const PadPortState& state) {
 // What this PC's player adds to the online fight: nothing while one of the program's own menus has the pad.
 net::NetPad ownFightPad() {
     if (g_overlay_holds_pad.load() || g_pad.intercepted) return {};
-    return netPadFromState(pollPlayersPad());
+    const net::NetPad held = netPadFromState(pollPlayersPad());
+    // Commands and other controls are worked out here, before the pad goes to the other PC.
+    const std::optional<std::size_t> player = onlinePlayer();
+    if (!player || !pvpLocalVsDuel() || !fightersRunning()) return held;
+    const std::optional<ConnectionView> connection = connectionView();
+    return fightControlsPad(*player, held, versusMoment(static_cast<std::uint32_t>(*player)),
+                            connection ? static_cast<int>(connection->delay) : 0);
 }
 
 // Polls the provider and brings the status the game sees in line with it (a plug or unplug sets
@@ -499,6 +507,12 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
         }
     }
     recordOrReplay(port, state);
+    if (port < 2 && !shared && pvpLocalVsDuel() && fightersRunning() && !g_overlay_holds_pad.load()) {
+        const net::NetPad held = netPadFromState(state);
+        // Only a pad that changed is written again: a real one also reports how hard its buttons are pressed.
+        const net::NetPad played = fightControlsPad(port, held, versusMoment(port));
+        if (played != held) state = padStateFromNet(played);
+    }
     // Between the rounds of a Versus match both fighters stand still, and they taunt (L3) when a round is announced.
     if (port < 2) {
         if (const MatchView match = matchView(); match.holds_pads) {
@@ -586,12 +600,24 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
         if (training_duel && sticks && !sticks_down[port]) tox2::requestPvpTrainingReset();
         sticks_down[port] = sticks;
     }
-    // Local VS balance (RaeveinFG, 2026-12-20): a fighter with 0 AC cannot free-run away (L2 held); steps stay.
-    // The PvP back-off presses L2 for the round's winner on its own port and is left alone.
+    // Local VS balance (RaeveinFG, 2026-12-20): a fighter with 0 AC cannot free-run away (L2 held); steps stay. For a
+    // fighter with the D-pad controls the run along the line is the only way to go back, so that stays. The PvP
+    // back-off presses L2 for the round's winner on its own port and is left alone.
     if (port < 2 && tox2::pvpLocalVsDuel() && tox2::outOfAc(port) &&
         static_cast<std::int32_t>(port) != tox2::detail::g_pvp_forced_port.load()) {
-        state.button[kPadButtonDigital2] &= ~0x01u;      // L2
-        state.button[kPadButtonPressureFirst + 10] = 0;  // L2 pressure
+        const net::NetPad left = tox2::withoutFreeRun(port, netPadFromState(state));
+        state.button[kPadButtonAnalogLeftX] = left.left_x;
+        state.button[kPadButtonAnalogLeftY] = left.left_y;
+        if ((left.buttons & tox2::padButtonBit(tox2::PadButton::L2)) == 0) {
+            state.button[kPadButtonDigital2] &= ~0x01u;      // L2
+            state.button[kPadButtonPressureFirst + 10] = 0;  // L2 pressure
+        }
+    }
+    if (port < 2) {
+        const net::NetPad held = netPadFromState(state);
+        const net::NetPad given = tox2::versusFightPad(port, held);
+        if (given != held) state = padStateFromNet(given);
+        tox2::notePlayedPad(port, given);
     }
     if (shared || (g_pad_transform_block.load() & (1u << port)) != 0u) {
         // L3 and R3 in digital1: 0x02 and 0x04.
