@@ -15,10 +15,11 @@ is refused. Nothing from the game is included or downloaded.
 ## What it does
 
 - **Versus mode** — 1v1 duels with the full playable cast, on one PC (best of 3 or best of 5) or online, with the same
-  fighters for everybody.
+  fighters for everybody, a camera made for duels and a different battle song in every match.
 - **[Training](#training)** — a dummy that guards, dodges and plays back your recordings, a frame meter, attack data and
   input history.
-- **Vanilla / Versus start screen** — one launcher, both games, same saves either way.
+- **Vanilla / Versus start screen** — one launcher, both games, same saves either way. Play the story in Vanilla: in
+  Versus there are no enemies on the field.
 - **English text built in** — point the launcher at your decrypted copies of the Japanese
   (BLJS10188) and American (BLUS31397) discs and it merges the English text in locally: 1,013 text tables, 84.1% of strings in English
   (the rest have no American counterpart and stay Japanese). Japanese voices; English voices are in research for a later release.
@@ -42,13 +43,19 @@ checks the file before building.
 ## Download
 
 Grab the latest launcher from the [Releases page](https://github.com/RaeveinFG/tox2-pvp-duel/releases)
-(launcher-v1.5.1: `tox2-pvp-launcher.exe`, with `SHA256SUMS.txt` to verify your download).
+(launcher-v1.5.2: `tox2-pvp-launcher.exe`, with `SHA256SUMS.txt` to verify your download). If you have v1.5.1, start Versus from its
+desktop shortcut and say **Yes** to the update.
 
 **Optional: Yuri Lowell as a guest fighter.** You make him on your own PC from your own copy of *Tales of Vesperia:
 Definitive Edition* on Steam. The tool and the steps are on the
-[v1.5.1 page](https://github.com/RaeveinFG/tox2-pvp-duel/releases/tag/launcher-v1.5.1).
+[v1.5.2 page](https://github.com/RaeveinFG/tox2-pvp-duel/releases/tag/launcher-v1.5.2).
 
 ![Yuri's wolf hits Jude in Training](images/yuri-wolf.png)
+
+**Optional: Ines Lorenzen from *Tales of Hearts R*.** v1.5.2 is ready for her. The Fighter Maker that builds her from your own
+copy of the game is still being finished and will appear on the [v1.5.2 page](https://github.com/RaeveinFG/tox2-pvp-duel/releases/tag/launcher-v1.5.2). No game files will be in it.
+
+![Ines starts her water tornado next to Yuri in Training](images/ines-tornado.png)
 
 ## Credits
 
@@ -86,10 +93,10 @@ You can also open this menu while you walk around in the story: hold **Select** 
 
 | Row | What it does |
 | --- | --- |
-| **Character** | Jude, Milla, Alvin, Elize, Rowen, Leia, Gaius, Muzet or Ludger. The two players can't pick the same one. |
+| **Character** | Jude, Milla, Alvin, Elize, Rowen, Leia, Gaius, Muzet or Ludger. Both players can pick the same one. |
 | **Level** | 50 or 100. Skills, artes, stats and gear follow from the fighter and the level, the same for everybody. |
 | **Skin** | Any of the fighter's weapons. Looks only. |
-| **Costume** | The fighter's costumes, with those of your own DLC. |
+| **Costume** | The fighter's costumes, with those of your own DLC. Versus leaves out swimsuits; the story keeps them all. |
 | **Version** | **Balanced** uses the Versus rules. **Chaos** keeps the game's own ailment rules. |
 | **Control** | Auto, Semi-Auto or Manual. |
 
@@ -172,8 +179,9 @@ There are three slots. They are kept until you close the game.
 
 ### Practise an answer
 
-- **After your string is blocked:** set Guard to **Always** and record the dummy's answer, then set Recorded Moves to
-  **After guard**. The frame meter shows who can move first.
+- **After your string is blocked:** you can't step or guard out of it, so it matters who can move first. Set Guard to
+  **Always** and record the dummy's answer, then set Recorded Moves to **After guard**. The frame meter shows who is
+  faster.
 - **Getting up:** record an attack and set Recorded Moves to **On getting up**.
 - **Not knowing what comes:** record two or three slots and set Slot to **Random**, or set Guard to **Random**.
 - **For online play:** set **Online Delay** to the delay the game shows at the bottom of the screen in your online
@@ -186,6 +194,11 @@ Online Delay and no artes page, and each player picks their own displays.
 
 ## Rules of a match
 
+- **Every move is a commitment.** After a hit everything can follow. After a block your next attack or arte still
+  comes, but no step, jump or guard. A move that touches nobody runs to its end; only out of a missed normal attack
+  you can step.
+- **Steps** go straight into the next one in the same direction. To turn around you recover for 12 frames, and only an
+  attack or an arte gets you out of that sooner.
 - **Rounds:** after a K.O. the winner plays a victory pose, the loser gets up, and both start the next round from their
   places with full HP and TP.
 - **AC** starts at 6 and grows by 2 for each round you have lost. It comes back one point at a time, faster while you
@@ -200,7 +213,7 @@ fighter.
 
 ## Vanilla
 
-The normal story game. **F2** opens a small trainer: all items, all gear, and any character in your party.
+The normal story game, with every enemy and every costume in its place. **F2** opens a small trainer: all items, all gear, and any character in your party.
 
 ## Saves
 
