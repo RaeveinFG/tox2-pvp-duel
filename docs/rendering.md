@@ -398,6 +398,23 @@ freeze the dialog. An idle present is not a flip: it does not call `onFlip`, `fl
 present, does not count in the flip statistics, makes no readback and no dump, and leaves `readDisplay` reading the
 last real flip.
 
+### Look of the picture
+
+`RsxRenderer::setPictureLook` takes a function that says in every frame how the finished 3D picture is to look
+(`PictureLook` in `render/picture_look.h`): up to two blurred, colored copies laid over it, of which the brighter of
+copy and picture stays per color, and a share of the last picture, a little larger, which leaves trails. The numbers
+come from the fight (`pictureLookNow()`); nothing of it goes back there, and the renderer does nothing while they ask
+for nothing.
+
+The look has to lie under the texts that the game itself draws, such as the hit counter. The game puts the finished
+picture together in the display buffer out of other color targets (the scene, the effects, its own glow), then draws its
+texts there. So the first draw into the display buffer that reads no other color target, after one that did, marks the
+place (`followPicture`). In a frame without such a draw the look goes on at the flip.
+
+`PictureLookPass` works at the size of the target; the copies are blurred at 320x180 with 16-bit colors. On an RTX 3060
+it takes about 0.3 ms per frame at resolution scale 2 and 1.3 ms at 4. It is part of the game's picture, so frame dumps
+have it. `testPictureLook` in `render_test.cpp` checks the colors, the place under the texts and the trails.
+
 ### Vertex programs
 
 `vp_translator.cpp` translates one vertex program to one GLSL `main()` that ends with the viewport

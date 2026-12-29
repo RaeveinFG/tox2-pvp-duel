@@ -176,8 +176,22 @@ bool applyVersusBuild(std::span<const std::uint8_t> file, std::string_view from)
 std::size_t versusBuildSize();
 // True while memory holds characters or items the loaded save does not have, so the game must not save.
 bool savingBlocked();
-// Called when the game loads a save: memory holds that save's own characters and items again.
+
+// The nine characters, the bag and the party of the loaded save. A match overwrites all three. Kept before the first
+// change after a load and put back when Versus is left, so that the story goes on with its own and can be saved.
+// Renderer's thread, outside a battle.
+// False when they are not in memory yet. Does nothing when they are kept already.
+bool keepStory();
+// True when all of it is the save's again, or nothing was kept. Otherwise saving stays blocked.
+bool putStoryBack();
+// Only what the characters wear. Right after a match, because the game loads the field then, and whoever walks there
+// has the outfit that Ludger's record holds at that moment. A guest is one of his outfits.
+void putStoryLooksBack();
+// Called when the game has read a save. Its characters and items come into memory a moment later; until then the
+// records hold those of a new game.
 void saveLoaded();
+// Called when the party arrives on a map: a save that was read before is in memory now.
+void mapReached();
 // How many saves the game has loaded in this run.
 std::uint32_t saveLoadCount();
 

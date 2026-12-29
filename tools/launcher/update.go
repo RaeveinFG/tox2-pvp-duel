@@ -44,12 +44,12 @@ type updater struct {
 	ask       func(title, text string) bool
 	tell      func(title, text string)
 	startGame func(exe string) error
-	handOver  func(launcher string) error // starts the new launcher in a window of its own
+	handOver  func(launcher, region string) error // starts the new launcher in a window of its own
 	now       func() time.Time
 }
 
 func newUpdater(releasesURL string, p ui.Progress) (*updater, error) {
-	hddDir, err := output.HddDir()
+	hddDir, err := output.HddDir(baseFolder)
 	if err != nil {
 		return nil, err
 	}
@@ -181,9 +181,9 @@ func (u *updater) rememberNo(v string) {
 	}
 }
 
-// play is what the desktop shortcut runs: it starts the game in gameBin, after asking about a newer version if there
+// play is what the desktop shortcut runs: it starts the game of region in gameBin, after asking about a newer version if there
 // is one. Whatever goes wrong with the update, the game starts.
-func (u *updater) play(ctx context.Context, gameBin string) int {
+func (u *updater) play(ctx context.Context, gameBin, region string) int {
 	exe := filepath.Join(gameBin, "tox2_game.exe")
 	if _, err := os.Stat(exe); err != nil {
 		u.tell(windowTitle, "The game is not in its folder any more:\n"+exe+"\n\nRun the launcher again to put it back.")
@@ -196,7 +196,7 @@ func (u *updater) play(ctx context.Context, gameBin string) int {
 			v, u.version)
 		if !u.ask(windowTitle, text) {
 			u.rememberNo(v)
-		} else if err := u.update(ctx, v); err == nil {
+		} else if err := u.update(ctx, v, region); err == nil {
 			return exitOK
 		} else {
 			u.tell(windowTitle, fmt.Sprintf("The update did not work: %v\n\nThe game now starts as it is.", err))
@@ -209,12 +209,12 @@ func (u *updater) play(ctx context.Context, gameBin string) int {
 	return exitOK
 }
 
-func (u *updater) update(ctx context.Context, v string) error {
+func (u *updater) update(ctx context.Context, v, region string) error {
 	launcher, err := u.download(ctx, v)
 	if err != nil {
 		return err
 	}
-	return u.handOver(launcher)
+	return u.handOver(launcher, region)
 }
 
 // offerNewer asks a player who started an old launcher by hand whether to go on with the newest one, and runs that one
@@ -249,7 +249,8 @@ func (f *flow) offerNewer(ctx context.Context, args []string) (code int, handled
 		f.warn("The new launcher could not be started (%v). Continuing with this one.", err)
 		return 0, false
 	}
-	return exitOK, true
+	// The other launcher has shown everything in this console, up to its last window.
+	return exitPlaying, true
 }
 
 // removeOldDownloads deletes the launchers that earlier updates left behind. The one of an update that is just
@@ -261,14 +262,14 @@ func (u *updater) removeOldDownloads() {
 	}
 }
 
-// keepLauncher puts a copy of this launcher into gameDir/tox2-pvp, for the shortcut and the next update, and returns
-// its path.
-func keepLauncher(gameDir string) (string, error) {
+// keepLauncher puts a copy of this launcher into dir, the game's folder, for the shortcut and the next update, and
+// returns its path.
+func keepLauncher(dir string) (string, error) {
 	own, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	kept := filepath.Join(gameDir, "tox2-pvp", launcherName)
+	kept := filepath.Join(dir, launcherName)
 	return kept, replaceFile(own, kept)
 }
 

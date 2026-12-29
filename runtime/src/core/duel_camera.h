@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <numbers>
 
 namespace tox2 {
 
@@ -49,8 +50,10 @@ public:
     // The two have been put at their starts: the first fighter is on the left again, where his HP are.
     void start() { *this = DuelCamera{}; }
 
-    // Something else is shown, such as a mystic arte. After it the camera is back on the side where it was.
-    void leave();
+    // Something else is shown, such as the end of a round. After it the camera is back on the side where it was. The
+    // scene of a mystic arte puts the two to places of its own; with `keeps_order` whoever was on the left of the
+    // picture is there again, from whichever side that is.
+    void leave(bool keeps_order = false);
 
 private:
     // Forgets the movement under way.
@@ -63,6 +66,8 @@ private:
     float in_line_ = 0.0f;    // how long one has stood behind the other in free run, in pictures
     float zoom_ = 0.0f;       // the part of the way that the distance goes in a picture
     float yaw_ = 0.0f;        // of the last picture
+    bool first_left_ = true;  // in it the first fighter was on the left
+    bool keeps_order_ = false;
     std::uint32_t turn_ = 0;  // the row of the turning speeds; it rises on the way, and falls on arrival
 };
 
@@ -71,5 +76,17 @@ void startDuelCamera();
 
 // The same angle within half a turn of 0.
 float wrapTurn(float angle);
+
+// For any angle within half a turn of 0, good to 0.00001. A math library may give two PCs different ones, and a view
+// goes into the game's memory.
+constexpr float sineOf(float angle) {
+    constexpr float kHalf = std::numbers::pi_v<float>;
+    const float x = angle > kHalf / 2.0f ? kHalf - angle : angle < -kHalf / 2.0f ? -kHalf - angle : angle;
+    const float s = x * x;
+    return x * (0.99999660f + s * (-0.16664824f + s * (0.00830629f - s * 0.00018363f)));
+}
+constexpr float cosineOf(float angle) {
+    return sineOf(std::numbers::pi_v<float> / 2.0f - (angle < 0.0f ? -angle : angle));
+}
 
 }  // namespace tox2

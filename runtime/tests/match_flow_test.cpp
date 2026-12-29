@@ -126,13 +126,13 @@ void testRound() {
         const MatchView view = game.step();
         ++frames;
         taunt_frames += view.taunting ? 1 : 0;
-        if (view.phase == MatchPhase::Round) CHECK(view.holds_pads && view.holds_tp && view.holds_hp);
+        if (view.phase == MatchPhase::Round) CHECK(view.holds_pads && view.holds_hp);
     }
     CHECK(frames == 90);  // 1.5 s
     CHECK(taunt_frames == 18);
     CHECK(game.flow.view().phase == MatchPhase::Fight);
     CHECK(game.until(MatchPhase::Open) == 48);  // 0.8 s
-    CHECK(!game.flow.view().holds_pads && !game.flow.view().holds_tp && !game.flow.view().holds_hp);
+    CHECK(!game.flow.view().holds_pads && !game.flow.view().holds_hp);
     game.steps(3600);
     CHECK(game.flow.view().phase == MatchPhase::Open);
     CHECK(game.starts == 1 && game.placed == 0 && game.revived == 0);

@@ -74,6 +74,7 @@
 #include "core/guest_memory.h"
 #include "core/log.h"
 #include "core/param_sfo.h"
+#include "core/region.h"
 #include "core/threads.h"
 #include "tox2/ppu_context.h"
 #include "hle/hle.h"
@@ -288,6 +289,7 @@ bool g_busy = false;
 std::mutex g_pick_mutex;
 std::string g_next_load_pick;
 std::string g_last_list_load_pick;
+std::atomic<bool> g_load_list_left{false};
 
 std::string takeNextLoadPick() {
     const std::lock_guard lock(g_pick_mutex);
@@ -511,8 +513,8 @@ std::int32_t runCallback(OpState& s, std::uint32_t func, std::uint32_t get, std:
     return read32s(s, s.result + kResultResult);
 }
 
-// RPCS3 `display_callback_result_error_message`. The log text is English; the dialog shows the Japanese text
-// of saveErrorText(), or the game's own message for ERR_INVALID.
+// RPCS3 `display_callback_result_error_message`. The log text is English; the dialog shows the text of
+// saveErrorText() in the region's language, or the game's own message for ERR_INVALID.
 std::uint32_t reportCallbackError(const OpState& s, std::int32_t result, std::uint32_t err_dialog) {
     std::string msg;
     std::string invalid_msg;  // empty when the game's pointer is null
@@ -922,6 +924,7 @@ ListResult runListStep(OpState& s, Op op, std::uint32_t err_dialog, std::uint32_
         const std::optional<std::int32_t> row = driver.showList({std::move(list), initial_row});
         if (!row) {
             logInfo("tox2: savedata: {}: save list cancelled", opName(op));
+            if (op == Op::ListLoad) g_load_list_left.store(true);
             return fail(kCancel);
         }
         if (*row < 0 || *row >= static_cast<std::int32_t>(rows.size())) {
@@ -1462,10 +1465,12 @@ std::string lastListLoadPick() {
     return g_last_list_load_pick;
 }
 
+bool takeLoadListLeft() { return g_load_list_left.exchange(false); }
+
 bool gameSaveExists() {
     const VfsResolution root = resolveVfs(kSaveRoot);
     return root.status == VfsStatus::Ok && std::ranges::any_of(listSaveDirs(root.host), [](const std::string& name) {
-               return name.starts_with("BLJS10188_SAVE");
+               return name.starts_with(kRegion.save_prefix);
            });
 }
 

@@ -47,7 +47,7 @@ struct GameOptions {
             pad_script, audio_dump, dump_frames, shader_cache, ui_font;
     std::optional<LogLevel> log_level;  // applied by applyGameOptions
     std::string dialog_answer;          // validated; applied by applyGameOptions
-    std::string mode;                   // validated: vanilla|versus; empty asks at start (game_main)
+    std::string mode;                   // validated: vanilla|versus; empty: vanilla with a hint (game_main)
     std::string pad;                    // settled: none|neutral|keyboard|gamepad|keyboard+gamepad
     std::string audio;                  // settled: none|kHostAudioOutput
     // --save-dialog as given; unset when absent, because the default depends on the window and the pad, which

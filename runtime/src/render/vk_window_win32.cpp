@@ -176,7 +176,7 @@ private:
         }
         Impl* self = reinterpret_cast<Impl*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         if (self == nullptr) return DefWindowProcW(hwnd, message, wparam, lparam);
-        // The mode can be chosen on the start screen after the window exists; the title follows on the next message.
+        // The title screen changes the mode while the window exists; the window's title follows on the next message.
         if (const bool versus = versusMode(); versus != self->versus_title_) {
             self->versus_title_ = versus;
             SetWindowTextW(hwnd, versus ? kVersusWindowTitle : kWindowTitle);

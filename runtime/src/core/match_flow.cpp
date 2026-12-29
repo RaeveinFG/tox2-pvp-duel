@@ -184,7 +184,7 @@ MatchView MatchFlow::view() const {
             // The set's intro. Before every round it would be too much (RaeveinFG, 2026-12-23).
             view.taunting = state_.score == 0 && in_phase >= kTauntFrom && in_phase < kTauntUntil;
             [[fallthrough]];
-        case MatchPhase::Fight: view.holds_tp = true; [[fallthrough]];
+        case MatchPhase::Fight:
         case MatchPhase::Settle:
         case MatchPhase::StandUp:
         case MatchPhase::Victory:

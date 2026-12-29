@@ -16,6 +16,7 @@ import (
 
 	"tox2-recomp/tools/launcher/internal/build"
 	"tox2-recomp/tools/launcher/internal/fetch"
+	"tox2-recomp/tools/launcher/internal/locate"
 	"tox2-recomp/tools/launcher/internal/pins"
 	"tox2-recomp/tools/launcher/internal/sysdeps"
 	"tox2-recomp/tools/launcher/internal/toolchain"
@@ -37,7 +38,17 @@ type harness struct {
 	work    string
 	gameDir string
 
+	// The player: whether there is one, and what they do.
+	asks       bool
+	copies     []locate.Copy // what lies in the usual places
+	picks      []string      // what is picked in the dialog for the copy, in order
+	pickedFile string
+	answers    []string // the buttons that are pressed, in order; none closes the window
+	windows    []ui.Window
+
 	// Behaviour of the fakes.
+	fetchPupErr      error
+	checked          string // the sources and the title ID that checkTarget got
 	problems         []validate.Problem
 	consent          bool
 	noVS             bool
@@ -48,6 +59,7 @@ type harness struct {
 	provisionErr     error
 	buildErr         error
 	onBuild          func(s *workdir.State) error
+	placed           []string // the sources, the game's folder and the saves that place got
 	detectedAfterRun bool
 }
 
@@ -82,10 +94,52 @@ func newHarness(t *testing.T) *harness {
 
 	rec := func(name string) { h.calls = append(h.calls, name) }
 	s := &steps{
-		resolvePaths: ui.ResolvePaths,
-		interactive:  func() bool { return false },
-		hddDir:       func() (string, error) { return filepath.Join(tmp, "hdd"), nil },
-		check: func(validate.Disc, string, string, pins.Target, ui.Progress) []validate.Problem {
+		interactive: func() bool { return h.asks },
+		findCopies: func(context.Context) []locate.Copy {
+			rec("search")
+			return h.copies
+		},
+		downloads: func() string { return filepath.Join(tmp, "Downloads") },
+		pickCopy: func(_ string, isDisc func(string) bool) (string, error) {
+			rec("pick")
+			if len(h.picks) == 0 {
+				return "", ui.ErrCancelled
+			}
+			picked := h.picks[0]
+			h.picks = h.picks[1:]
+			return picked, nil
+		},
+		pickFile: func(string, [][2]string) (string, error) {
+			rec("pickFile")
+			if h.pickedFile == "" {
+				return "", ui.ErrCancelled
+			}
+			return h.pickedFile, nil
+		},
+		window: func(w ui.Window) (int, error) {
+			rec("window")
+			h.windows = append(h.windows, w)
+			if len(h.answers) == 0 {
+				return ui.Closed, nil
+			}
+			label := h.answers[0]
+			h.answers = h.answers[1:]
+			i := slices.Index(w.Buttons, label)
+			if i < 0 {
+				t.Errorf("no button %q in the window %q with %q", label, w.Heading, w.Buttons)
+			}
+			return i, nil
+		},
+		fetchPup: func(_ context.Context, dest string, _ pins.Target, _ ui.Progress) error {
+			rec("fetchPup")
+			if h.fetchPupErr != nil {
+				return h.fetchPupErr
+			}
+			write(dest, pup)
+			return nil
+		},
+		hddDir: func(folder string) (string, error) { return filepath.Join(tmp, folder, "hdd"), nil },
+		check: func(validate.Disc, string, string, pins.Region, ui.Progress) []validate.Problem {
 			rec("check")
 			return h.problems
 		},
@@ -120,7 +174,17 @@ func newHarness(t *testing.T) *harness {
 		},
 		xwinLicenseURL: "https://example.invalid/xwin-licence",
 		checkout:       func(context.Context, string, string, string, string, []string) error { rec("checkout"); return nil },
-		checkTarget:    func(string, pins.Target) error { rec("checkTarget"); return nil },
+		overlay: func(src, folder string) error {
+			if folder != "" {
+				rec("overlay " + folder)
+			}
+			return nil
+		},
+		checkTarget: func(src string, t pins.Target) error {
+			rec("checkTarget")
+			h.checked = src + " " + t.TitleID
+			return nil
+		},
 		fetchRepoDeps: func(context.Context, string, workdir.Dir, ui.Progress) (string, error) {
 			rec("fetchRepoDeps")
 			return "GameInputRedist.msi", nil
@@ -151,30 +215,46 @@ func newHarness(t *testing.T) *harness {
 			}
 			return h.buildErr
 		},
-		place: func(string, string, string, string, []string, ui.Progress) ([]string, error) {
+		place: func(src, _, folder, _, hddDir string, _ []string, _ ui.Progress) ([]string, error) {
 			rec("place")
+			h.placed = []string{src, folder, hddDir}
 			return nil, nil
 		},
-		keep: func(gameDir string) (string, error) {
+		keep: func(dir string) (string, error) {
 			rec("keep")
-			return filepath.Join(gameDir, "tox2-pvp", launcherName), nil
+			return filepath.Join(dir, launcherName), nil
 		},
 	}
 
+	regions, err := pins.Regions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range regions {
+		regions[i].EbootBin = pins.FilePin{Size: int64(len(eboot)), SHA256: sum(eboot)}
+		regions[i].Pup = pins.FilePin{Size: int64(len(pup)), SHA256: sum(pup)}
+	}
 	h.f = &flow{
-		o:      options{gameDir: h.gameDir, pup: pupPath, noDialogs: true},
-		repo:   "example-repo",
-		ref:    testRef,
-		target: pins.Target{TitleID: "BLJS10188", EbootBin: pins.FilePin{Size: int64(len(eboot)), SHA256: sum(eboot)}, Pup: pins.FilePin{Size: int64(len(pup)), SHA256: sum(pup)}},
-		tools:  tools,
-		s:      s,
-		out:    &h.out,
-		errOut: &h.errOut,
-		p:      ui.NewConsoleProgress(&h.out),
+		regions: regions,
+		region:  regions[0],
+		o:       options{gameDir: h.gameDir, pup: pupPath, noDialogs: true},
+		repo:    "example-repo",
+		ref:     testRef,
+		tools:   tools,
+		s:       s,
+		out:     &h.out,
+		errOut:  &h.errOut,
+		p:       ui.NewConsoleProgress(&h.out),
 
 		launcherCommit: "fedcba9876543210fedcba9876543210fedcba98",
 	}
 	return h
+}
+
+// player turns the run into one that was started by a double-click.
+func (h *harness) player() {
+	h.asks = true
+	h.f.o = options{}
 }
 
 func (h *harness) run() int { return h.runCtx(context.Background()) }
@@ -192,7 +272,7 @@ func (h *harness) again() {
 	nf := *h.f
 	nf.work, nf.logPath, nf.warnings, nf.reboot = nil, "", nil, false
 	h.f = &nf
-	h.calls = nil
+	h.calls, h.windows = nil, nil
 	h.out.Reset()
 	h.errOut.Reset()
 	h.detectedAfterRun = false
@@ -565,7 +645,7 @@ func TestWorkDirDeletedOnlyOnSuccess(t *testing.T) {
 	})
 	t.Run("placement failure keeps it", func(t *testing.T) {
 		h := newHarness(t)
-		h.f.s.place = func(string, string, string, string, []string, ui.Progress) ([]string, error) {
+		h.f.s.place = func(string, string, string, string, string, []string, ui.Progress) ([]string, error) {
 			return nil, errors.New("tox2_game.exe cannot be replaced")
 		}
 		if code := h.run(); code != exitFailure {
@@ -577,25 +657,24 @@ func TestWorkDirDeletedOnlyOnSuccess(t *testing.T) {
 	})
 }
 
-func TestUsageErrorFromPaths(t *testing.T) {
+func TestNoGameWithoutDialogsIsUsageError(t *testing.T) {
 	h := newHarness(t)
-	h.f.s.resolvePaths = func(string, string, bool, bool) (string, string, error) {
-		return "", "", &ui.UsageError{Msg: "--game-dir is required when dialogs are not available"}
-	}
+	h.f.o.gameDir = ""
 	if code := h.run(); code != exitUsage {
 		t.Fatalf("exit code %d, want 2", code)
+	}
+	if len(h.calls) != 0 {
+		t.Errorf("steps ran without a game: %v", h.calls)
 	}
 }
 
 func TestCancelledDialogIsFailure(t *testing.T) {
 	h := newHarness(t)
-	h.f.s.resolvePaths = func(string, string, bool, bool) (string, string, error) {
-		return "", "", ui.ErrCancelled
-	}
+	h.player()
 	if code := h.run(); code != exitFailure {
 		t.Fatalf("exit code %d, want 1", code)
 	}
-	if len(h.calls) != 0 {
+	if !slices.Equal(h.calls, []string{"search", "pick"}) {
 		t.Errorf("steps ran after a cancelled dialog: %v", h.calls)
 	}
 }

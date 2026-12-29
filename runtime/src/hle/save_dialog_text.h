@@ -1,4 +1,4 @@
-// Japanese UI strings of the save data dialogs and the formatting of the texts built from save data. Source files
+// UI strings of the save data dialogs, in Japanese or in English by the region, and the formatting of the texts built from save data. Source files
 // are UTF-8, and the strings are plain data, so they live in this one header.
 
 #pragma once
@@ -9,29 +9,35 @@
 #include <string>
 #include <string_view>
 
+#include "core/region.h"
+
 namespace tox2 {
 
-inline constexpr std::string_view kHeadingSave = "セーブ";
-inline constexpr std::string_view kHeadingLoad = "ロード";
-inline constexpr std::string_view kHeadingDelete = "削除";  // reserved for Delete2
-inline constexpr std::string_view kLegendEnter = "決定";
-inline constexpr std::string_view kLegendBack = "戻る";
-inline constexpr std::string_view kNewDataTitle = "新しいデータ";
-inline constexpr std::string_view kNewDataLine = "新しいデータを作成します";
-inline constexpr std::string_view kEmptyList = "セーブデータがありません";
-inline constexpr std::string_view kConfirmSaveNew = "新しいデータにセーブしますか？";
+constexpr std::string_view byRegion(std::string_view japanese, std::string_view english) {
+    return kRegion.english ? english : japanese;
+}
+
+inline constexpr std::string_view kHeadingSave = byRegion("セーブ", "Save");
+inline constexpr std::string_view kHeadingLoad = byRegion("ロード", "Load");
+inline constexpr std::string_view kHeadingDelete = byRegion("削除", "Delete");  // reserved for Delete2
+inline constexpr std::string_view kLegendEnter = byRegion("決定", "Confirm");
+inline constexpr std::string_view kLegendBack = byRegion("戻る", "Back");
+inline constexpr std::string_view kNewDataTitle = byRegion("新しいデータ", "New Data");
+inline constexpr std::string_view kNewDataLine = byRegion("新しいデータを作成します", "Create new save data");
+inline constexpr std::string_view kEmptyList = byRegion("セーブデータがありません", "There is no save data.");
+inline constexpr std::string_view kConfirmSaveNew = byRegion("新しいデータにセーブしますか？", "Save as new data?");
 // Deliberately not RPCS3's "save this data?" text, which it also shows for a load list's new-data row.
-inline constexpr std::string_view kConfirmLoadNew = "新しいデータを作成しますか？";
-inline constexpr std::string_view kConfirmOverwrite = "このデータに上書きしますか？";
-inline constexpr std::string_view kConfirmLoad = "このデータをロードしますか？";
-inline constexpr std::string_view kConfirmDelete = "このデータを削除しますか？";  // reserved for Delete2
-inline constexpr std::string_view kErrorNoSpace = "空き容量が足りません。";
-inline constexpr std::string_view kErrorNeedSpaceLabel = "必要な空き容量：";  // followed by "N KB"
-inline constexpr std::string_view kErrorFailure = "セーブまたはロードに失敗しました。";
-inline constexpr std::string_view kErrorBroken = "セーブデータが壊れています。";
-inline constexpr std::string_view kErrorNoData = "セーブデータが見つかりません。";
-inline constexpr std::string_view kButtonYes = "はい";
-inline constexpr std::string_view kButtonNo = "いいえ";
+inline constexpr std::string_view kConfirmLoadNew = byRegion("新しいデータを作成しますか？", "Create new data?");
+inline constexpr std::string_view kConfirmOverwrite = byRegion("このデータに上書きしますか？", "Overwrite this data?");
+inline constexpr std::string_view kConfirmLoad = byRegion("このデータをロードしますか？", "Load this data?");
+inline constexpr std::string_view kConfirmDelete = byRegion("このデータを削除しますか？", "Delete this data?");  // reserved for Delete2
+inline constexpr std::string_view kErrorNoSpace = byRegion("空き容量が足りません。", "There is not enough free space.");
+inline constexpr std::string_view kErrorNeedSpaceLabel = byRegion("必要な空き容量：", "Space needed: ");  // followed by "N KB"
+inline constexpr std::string_view kErrorFailure = byRegion("セーブまたはロードに失敗しました。", "Saving or loading failed.");
+inline constexpr std::string_view kErrorBroken = byRegion("セーブデータが壊れています。", "The save data is damaged.");
+inline constexpr std::string_view kErrorNoData = byRegion("セーブデータが見つかりません。", "No save data was found.");
+inline constexpr std::string_view kButtonYes = byRegion("はい", "Yes");
+inline constexpr std::string_view kButtonNo = byRegion("いいえ", "No");
 inline constexpr std::string_view kButtonOk = "OK";
 
 // Decimal units as RPCS3: ceil(bytes / 1000) "N KB"; above 1000 KB, ceil(KB / 1000) "N MB".

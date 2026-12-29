@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"tox2-recomp/tools/launcher/internal/fetch"
 	"tox2-recomp/tools/launcher/internal/pins"
 	"tox2-recomp/tools/launcher/internal/ui"
 )
@@ -409,7 +410,7 @@ func copyVerified(open func() (io.ReadCloser, int64, error), dest, name string, 
 	if n != pin.Size || hex.EncodeToString(h.Sum(nil)) != pin.SHA256 {
 		return fmt.Errorf("%s changed after it was checked: its SHA-256 differs from the expected value", name)
 	}
-	if err := os.Rename(part, dest); err != nil {
+	if err := fetch.Rename(part, dest); err != nil {
 		return fmt.Errorf("copy %s: %w", name, err)
 	}
 	return nil

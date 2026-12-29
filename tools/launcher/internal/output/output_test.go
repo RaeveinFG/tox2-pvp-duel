@@ -118,7 +118,7 @@ func snapshot(t *testing.T, dir string) map[string][32]byte {
 
 func place(t *testing.T, tr tree, gameDir, hddDir string) []string {
 	t.Helper()
-	warnings, err := Place(tr.src, gameDir, "", hddDir, tr.crtDLLs, nopProgress{})
+	warnings, err := Place(tr.src, gameDir, "tox2-pvp", "", hddDir, tr.crtDLLs, nopProgress{})
 	if err != nil {
 		t.Fatalf("Place: %v", err)
 	}
@@ -160,6 +160,9 @@ func TestFreshPlacement(t *testing.T) {
 	bin := filepath.Join(gameDir, "tox2-pvp", "bin")
 	if got := listTree(t, filepath.Join(gameDir, "tox2-pvp")); !equal(got, prefixed("bin/", placedFiles)) {
 		t.Errorf("tree = %v\nwant   %v", got, prefixed("bin/", placedFiles))
+	}
+	if info, err := os.Stat(filepath.Join(gameDir, "tox2-pvp", modsName)); err != nil || !info.IsDir() {
+		t.Errorf("no folder for fighter files: %v", err)
 	}
 	want := "{\n" +
 		"  \"game_dir\": \"../..\",\n" +
@@ -220,7 +223,7 @@ func TestConfigHddDirUTF8(t *testing.T) {
 func TestHddDirFromLocalAppData(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("LOCALAPPDATA", base)
-	got, err := HddDir()
+	got, err := HddDir("tox2-pvp")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,11 +232,11 @@ func TestHddDirFromLocalAppData(t *testing.T) {
 	}
 
 	t.Setenv("LOCALAPPDATA", "")
-	if _, err := HddDir(); err == nil {
+	if _, err := HddDir("tox2-pvp"); err == nil {
 		t.Error("an unset LOCALAPPDATA gave no error")
 	}
 	t.Setenv("LOCALAPPDATA", filepath.Join("relative", "dir"))
-	if _, err := HddDir(); err == nil {
+	if _, err := HddDir("tox2-pvp"); err == nil {
 		t.Error("a relative LOCALAPPDATA gave no error")
 	}
 }
@@ -242,7 +245,7 @@ func TestPlaceRejectsRelativeHddDir(t *testing.T) {
 	stubImports(t)
 	tr := newTree(t, "avcodec-63.dll", "v1")
 	gameDir := t.TempDir()
-	if _, err := Place(tr.src, gameDir, "", "hdd", tr.crtDLLs, nopProgress{}); err == nil {
+	if _, err := Place(tr.src, gameDir, "tox2-pvp", "", "hdd", tr.crtDLLs, nopProgress{}); err == nil {
 		t.Fatal("a relative hddDir was accepted")
 	}
 	if _, err := os.Stat(filepath.Join(gameDir, "tox2-pvp")); !os.IsNotExist(err) {
@@ -259,6 +262,8 @@ func TestRerunKeepsConfigAndSaves(t *testing.T) {
 	writeFile(t, filepath.Join(gameDir, "tox2-pvp", "shader_cache", "pipelines.bin"), "cache")
 
 	place(t, tr, gameDir, hddDir)
+	fighter := filepath.Join(gameDir, "tox2-pvp", modsName, "somebody.fighter")
+	writeFile(t, fighter, "a fighter")
 	// The player's file has an extra key and different formatting. The game
 	// rewrites config.json for settings, so extra keys are normal.
 	configPath := filepath.Join(gameDir, "tox2-pvp", "bin", "config.json")
@@ -271,6 +276,9 @@ func TestRerunKeepsConfigAndSaves(t *testing.T) {
 	newer := newTree(t, "avcodec-63.dll", "v2")
 	if w := place(t, newer, gameDir, hddDir); len(w) != 0 {
 		t.Errorf("an extra key in config.json produced warnings: %v", w)
+	}
+	if got := readFile(t, fighter); got != "a fighter" {
+		t.Errorf("the update changed the player's fighter file: %q", got)
 	}
 
 	if got := readFile(t, configPath); got != custom {
@@ -394,7 +402,7 @@ func TestExeInUseFails(t *testing.T) {
 
 	unlock := lockForRun(t, filepath.Join(bin, "tox2_game.exe"))
 	defer unlock()
-	_, err := Place(newTree(t, "avcodec-63.dll", "v2").src, gameDir, "", hddDir, newTree(t, "avcodec-63.dll", "v2").crtDLLs, nopProgress{})
+	_, err := Place(newTree(t, "avcodec-63.dll", "v2").src, gameDir, "tox2-pvp", "", hddDir, newTree(t, "avcodec-63.dll", "v2").crtDLLs, nopProgress{})
 	if err == nil {
 		t.Fatal("placing over a running exe succeeded")
 	}
@@ -418,7 +426,7 @@ func TestIncompleteBuildLeavesOldVersion(t *testing.T) {
 	if err := os.Remove(filepath.Join(broken.src, "generated", "inputs", "EBOOT.elf")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Place(broken.src, gameDir, "", hddDir, broken.crtDLLs, nopProgress{}); err == nil {
+	if _, err := Place(broken.src, gameDir, "tox2-pvp", "", hddDir, broken.crtDLLs, nopProgress{}); err == nil {
 		t.Fatal("an incomplete build output was placed")
 	}
 	if !sameSnapshot(before, snapshot(t, bin)) {

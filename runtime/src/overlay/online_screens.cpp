@@ -131,6 +131,10 @@ LocalVsRuleValues onlineRules() {
     if (const char* text = std::getenv("TOX2_ONLINE_HP")) {  // NOLINT(concurrency-mt-unsafe): only read, never set
         rules.hp_percent = static_cast<std::uint32_t>(std::clamp(std::atoi(text), 1, 100));
     }
+    // TOX2_ONLINE_TP=infinite on the host, for tests: made-up players rarely save up enough for a mystic arte.
+    if (const char* text = std::getenv("TOX2_ONLINE_TP")) {  // NOLINT(concurrency-mt-unsafe): only read, never set
+        rules.infinite_tp = std::string_view(text) == "infinite";
+    }
     return rules;
 }
 
@@ -310,6 +314,29 @@ bool DebugOverlay::updateOnline() {
         return true;
     }
 
+    if (lobby.compared() && lobby.differentFile().empty() && !fighters_compared_) {
+        // The connection and the other player's choices go on behind this page; no fight starts before both are ready.
+        if (lobby.fighterDifferences().empty()) {
+            fighters_compared_ = true;
+        } else {
+            const DialogButtons buttons = dialogButtons();
+            for (const SelectAction action :
+                 local_vs_inputs_[0].update(sampleSelectPads()[0], SelectInput::Clock::now())) {
+                if (action == SelectAction::Back) {
+                    leaveOnlineLobby(std::nullopt);
+                    return true;
+                }
+                if (action != SelectAction::Accept) continue;
+                fighters_compared_ = true;
+                local_vs_inputs_ = {};  // this press is not one for the fighters behind the page
+            }
+            drawFighterDifferences(lobby.fighterDifferences(), {lobby.roster(), lobby.otherRoster()},
+                                   online_maker_->partner().card.name, padButtonName(buttons.enter),
+                                   padButtonName(buttons.back), local_vs_fonts_);
+            return true;
+        }
+    }
+
     std::string wait;
     std::string_view note;
     if (!lobby.differentFile().empty()) {
@@ -426,6 +453,7 @@ bool DebugOverlay::updateOnlineMaker() {
     online_training_rules_ = togetherTrainingRules();
     online_lobby_.emplace(match->status().role == Role::Host, online_identity_.content);
     online_lobby_since_ = std::chrono::steady_clock::now();
+    fighters_compared_ = false;
     enterOnlineLobby();
     return true;
 }
@@ -568,6 +596,7 @@ void DebugOverlay::startOnlineDuel(const OnlineFightSetup& setup) {
         artes[player].character = setup.picks[player].character;
         artes[player].yuri = setup.picks[player].yuri;
         artes[player].guest = setup.picks[player].guest;
+        artes[player].inputs = setup.picks[player].inputs;
         artes[player].slots = setup.artes[player];
     }
     std::optional<std::string> error;

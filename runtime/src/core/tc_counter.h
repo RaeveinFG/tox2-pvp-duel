@@ -13,8 +13,9 @@ namespace tox2 {
 // file of the game's archive.
 inline constexpr const char* kTcCounterPictures = "tc-counter.png";
 
-// Whether the clock of a TcGauge runs while a fighter is in this action: standing, running, stopping, landing and
-// guarding, and also while the opponent's attacks hold them. It stands still while they attack, cast, step or jump.
+// Whether a fighter rests in this action, which ends their string once no attack holds the opponent: standing, running,
+// stopping, landing and guarding, and also while the opponent's attacks hold them. Not in an attack, a cast, a step or
+// a jump.
 constexpr bool tcRests(std::uint32_t action) {
     constexpr std::uint32_t kJumpStart = 7u, kInAir = 8u;
     return (isFree(action) && action != kJumpStart && action != kInAir) || isReacting(action);
@@ -72,16 +73,15 @@ struct VersusGauge {
 };
 
 // The gauge that a guest fighter can have in the place of AC (RaeveinFG, 2026-12-25; times measured in the game it
-// comes from). An arte takes one TC. The basic attacks are free, but only so many go into one string, with a count of
-// their own on the ground and in the air. The two strong attacks are free as well, each once in a string (RaeveinFG,
-// 2026-12-26: with the launch at its start the other one never came out of an arte). Nothing in here touches the game.
+// comes from). An arte takes one TC, and so does a step out of a basic attack. The basic attacks are free, but only so
+// many go into one string, with a count of their own on the ground and in the air. The two strong attacks are free as
+// well, each once in a string (RaeveinFG, 2026-12-26: with the launch at its start the other one never came out of an
+// arte). TC come back one at a time, just as AC do. Nothing in here touches the game.
 // Time is counted in battle frames (60 a second). The gauge is part of the state that two PCs in one match have to
 // agree on: it can be saved, compared and put back byte by byte.
 class TcGauge {
 public:
     static constexpr std::uint32_t kFull = 5;
-    static constexpr std::uint32_t kRestFrames = 30;   // of rest after an arte, before any TC comes back
-    static constexpr std::uint32_t kFramesForOne = 4;  // then one after every so many
     static constexpr std::uint32_t kGroundBasics = 4;
     static constexpr std::uint32_t kAirBasics = 3;
     static constexpr std::uint32_t kSpentForBasic = 2;  // so many TC give one basic attack back
@@ -92,20 +92,19 @@ public:
 
     // Once per battle frame, before what the fighter does in it. `rests`: tcRests() of their action. `opponent_free`:
     // no attack holds the opponent (isReacting()). When both are true, the string is over and the next one is full.
-    void frame(bool rests, bool opponent_free) {
+    // `earns`: they do what brings AC back to the others, at the speed that `feet` has there (acFrameCredit()). In the
+    // game the gauge comes from all of it was back in under a second, and going forward made that too quick (RaeveinFG,
+    // 2026-12-27).
+    void frame(bool rests, bool opponent_free, bool earns, Footwork feet) {
         if (ring_ != TcShown::Ring::None && ++ring_age_ >= kRingFrames) show(TcShown::Ring::None);
-        if (!rests) return;
-        if (opponent_free) {
+        if (rests && opponent_free) {
             fillString();
             spent_ = 0;
         }
-        if (tc_ >= kFull) return;
-        if (wait_ > 0u) {
-            --wait_;
-            return;
-        }
-        if (++tick_ < kFramesForOne) return;
-        tick_ = 0;
+        if (tc_ >= kFull || !earns) return;
+        credit_ += acFrameCredit(tc_ == 0u, feet);
+        if (credit_ < kAcPointCredit) return;
+        credit_ = 0;
         if (++tc_ == kFull) show(TcShown::Ring::AllBack);
     }
 
@@ -122,8 +121,7 @@ public:
     void arteStarts(bool in_air) {
         if (tc_ == 0u) return;
         --tc_;
-        wait_ = kRestFrames;
-        tick_ = 0;
+        credit_ = 0;
         if (++spent_ < kSpentForBasic) return;
         spent_ = 0;
         const bool to_air = in_air ? air_ < kAirBasics : ground_ >= kGroundBasics;
@@ -137,6 +135,12 @@ public:
         std::uint32_t& left = in_air ? air_ : ground_;
         if (left != 0u) --left;
     }
+    // A step cancels a basic attack. It gives no basic attack back, as an arte does.
+    void stepCancels() {
+        if (tc_ == 0u) return;
+        --tc_;
+        credit_ = 0;
+    }
     void knockStarts() { knocks_ = 0; }
     void launchStarts() { launches_ = 0; }
     // In a chase there is only one of the two between two warps, and the one that started it was that.
@@ -149,7 +153,7 @@ public:
     void refill() {
         if (tc_ < kFull) show(TcShown::Ring::AllBack);
         tc_ = kFull;
-        wait_ = tick_ = spent_ = 0;
+        credit_ = spent_ = 0;
     }
 
     [[nodiscard]] std::uint32_t tc() const { return tc_; }
@@ -174,9 +178,8 @@ private:
 
     // All of one size, so that there are no bytes between them.
     std::uint32_t tc_ = kFull;
-    std::uint32_t wait_ = 0;   // frames of rest until the clock starts
-    std::uint32_t tick_ = 0;   // frames since the clock started or the last TC came back
-    std::uint32_t spent_ = 0;  // TC spent since the last basic attack came back
+    std::uint32_t credit_ = 0;  // earned for the next TC, of kAcPointCredit
+    std::uint32_t spent_ = 0;   // TC spent on artes since the last basic attack came back
     std::uint32_t ground_ = kGroundBasics;
     std::uint32_t air_ = kAirBasics;
     std::uint32_t knocks_ = 1;

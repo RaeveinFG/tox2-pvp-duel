@@ -55,7 +55,23 @@ var errRedirectRefused = errors.New("redirect refused")
 // maxRedirects matches the limit of the default client.
 const maxRedirects = 10
 
+// plainHost reports whether host may be read over plain HTTP. Sony's firmware
+// update servers have no HTTPS. What comes from them is still safe to use: a
+// download is only accepted when it matches the pinned SHA-256.
+var plainHost = func(host string) bool {
+	return strings.HasSuffix(strings.ToLower(host), ".ps3.update.playstation.net")
+}
+
+// allowedURL reports whether the launcher may request u at all.
+func allowedURL(u *url.URL) bool {
+	return u.Scheme == "https" || u.Scheme == "http" && plainHost(u.Hostname())
+}
+
 func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) > 0 && via[0].URL.Scheme != "https" {
+		// Nothing vouches for where a plain answer points to.
+		return fmt.Errorf("%w: %s redirects to %s", errRedirectRefused, via[0].URL.Redacted(), req.URL.Redacted())
+	}
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("%w: too many redirects", errRedirectRefused)
 	}
@@ -79,7 +95,7 @@ func Download(ctx context.Context, rawURL, dest string, pin Pin, p ui.Progress) 
 	if err != nil {
 		return fmt.Errorf("download: %w", err)
 	}
-	if u.Scheme != "https" {
+	if !allowedURL(u) {
 		return fmt.Errorf("download %s: only HTTPS is allowed", u.Redacted())
 	}
 	pin.SHA256 = strings.ToLower(pin.SHA256)
@@ -106,7 +122,7 @@ func Download(ctx context.Context, rawURL, dest string, pin Pin, p ui.Progress) 
 				return fmt.Errorf("check %s: %w", part, err)
 			}
 			if ok {
-				if err := os.Rename(part, dest); err != nil {
+				if err := Rename(part, dest); err != nil {
 					return fmt.Errorf("finish download: %w", err)
 				}
 				return nil

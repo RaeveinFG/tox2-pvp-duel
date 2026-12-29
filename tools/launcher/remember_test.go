@@ -28,12 +28,18 @@ func TestLastInputsRoundTrip(t *testing.T) {
 	if !ok || got.GameDir != game || got.Pup != pup {
 		t.Fatalf("got %+v, %v", got, ok)
 	}
-	// A path that is gone makes the whole entry count as nothing remembered.
+	// The disc is still good when another file is gone; without the disc nothing is.
 	if err := os.Remove(pup); err != nil {
 		t.Fatal(err)
 	}
+	if got, ok := loadLastInputs(hdd); !ok || got.GameDir != game || got.Pup != "" {
+		t.Errorf("without the PUP: got %+v, %v", got, ok)
+	}
+	if err := os.Remove(game); err != nil {
+		t.Fatal(err)
+	}
 	if _, ok := loadLastInputs(hdd); ok {
-		t.Error("inputs offered although the PUP is gone")
+		t.Error("inputs remembered although the disc is gone")
 	}
 }
 
@@ -47,7 +53,7 @@ func TestSecondRunUsesRememberedInputs(t *testing.T) {
 	if code := h.run(); code != exitOK {
 		t.Fatalf("second run without inputs: exit %d", code)
 	}
-	if !strings.Contains(h.out.String(), "Files from the last run:") {
+	if !strings.Contains(h.out.String(), "Using the files from the last run.") {
 		t.Errorf("the remembered files were not shown:\n%s", h.out.String())
 	}
 }
@@ -61,7 +67,7 @@ func TestArgumentsWinOverRememberedInputs(t *testing.T) {
 	if code := h.run(); code != exitOK {
 		t.Fatalf("second run: exit %d", code)
 	}
-	if strings.Contains(h.out.String(), "Files from the last run:") {
+	if strings.Contains(h.out.String(), "Using the files from the last run.") {
 		t.Error("the remembered files were offered although --game-dir and --pup were given")
 	}
 }

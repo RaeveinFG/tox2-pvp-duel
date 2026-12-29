@@ -33,11 +33,19 @@ struct TextColours {
 // A page over the whole window, in the game's points. Between ImGui::Begin and ImGui::End.
 class GamePage {
 public:
+    static constexpr float kWidth = 1280.0f, kHeight = 720.0f;  // points
+
     GamePage(ImDrawList* draw, const ImGuiViewport& viewport, const LocalVsFonts& fonts, double seconds);
 
     // The dark page with its gears, and the line at the top: the icon, the title and what the page is for.
     void backdrop() const;
     void header(const char* title, std::string_view explanation) const;
+    // The same as a band from `x` on, `width` wide, with soft edges: what goes on behind the page stays in sight on
+    // both sides of it.
+    void bandBackdrop(float x, float width) const;
+    void bandHeader(float x, float width, const char* title, std::string_view explanation) const;
+    // A dark plate with soft edges, for a few lines over a running fight.
+    void softPlate(float x, float y, float width, float height) const;
 
     // How wide a line is. Letters the game's font does not have come from the overlay's fonts.
     float width(float size, std::string_view text) const;
@@ -80,6 +88,9 @@ public:
     // An arrow around (x, y) in the direction of a number pad's digit: 6 to the right, 3 down and to the right.
     void direction(char digit, float x, float y, float size, ImU32 colour) const;
 
+    // Three small bars that grow to the right, `lit` of them in `colour`; their right end and their foot are given.
+    void bars(float right, float foot, int lit, ImU32 colour) const;
+
     // An icon of the main menu around (x, y); a chosen one glows.
     void icon(MenuArt icon, float x, float y, float side, bool chosen) const;
     // The line at the bottom: symbols and what they do, in the middle of the page.
@@ -87,7 +98,8 @@ public:
         std::string_view button;  // "updown", "leftright" or the name of a pad button
         std::string text;
     };
-    void helpLine(const std::vector<Help>& entries) const;
+    static constexpr float kHelpTop = 635;
+    void helpLine(const std::vector<Help>& entries, float top = kHelpTop) const;
 
     ImVec2 at(float x, float y) const { return {origin_.x + x * scale_, origin_.y + y * scale_}; }
     float scale() const { return scale_; }
@@ -133,8 +145,16 @@ private:
     double seconds_ = 0.0;
 };
 
-// The pages. Their arguments are those of drawVersusEntryMenu(), drawLocalVsScreen() and drawArteSelect(), which call
-// them when the pieces are there.
+// One row of a page: a label and its value, or something to press when `value` is empty.
+struct MenuRow {
+    std::string label;
+    std::string value;
+    bool lit = false;
+    bool changes = true;  // left and right change the value
+};
+
+// The pages. Their arguments are those of the functions in overlay/local_vs_screen.h that call them when the pieces are
+// there.
 void drawVersusEntryInGameLook(const VersusEntryMenu& menu, std::string_view enter, std::string_view back,
                                const LocalVsFonts& fonts, bool in_field);
 void drawLocalVsInGameLook(const LocalVsModel& model, std::uint32_t rounds_to_win, const std::string& status,
@@ -142,5 +162,21 @@ void drawLocalVsInGameLook(const LocalVsModel& model, std::uint32_t rounds_to_wi
                            const OnlineSelectInfo* online);
 void drawArteSelectInGameLook(const std::array<ArteSelectHalf, 2>& halves, std::string_view enter,
                               std::string_view back, const LocalVsFonts& fonts);
+// A page with a few rows: `question` stands large above them, `note` under them. With `players` their names stand in
+// windows at the top, as the fighters do on their page.
+void drawRowsInGameLook(const char* id, const char* title, std::string_view line, std::string_view question,
+                        const std::vector<MenuRow>& rows, std::string_view note,
+                        const std::vector<GamePage::Help>& help, const LocalVsFonts& fonts,
+                        const std::array<std::string, 2>& players = {});
+void drawPlayersInGameLook(const OnlineMenu& menu, const std::string& empty_hint, std::string_view note,
+                           const std::vector<GamePage::Help>& help, const LocalVsFonts& fonts);
+void drawNameInGameLook(const NameEntry& entry, std::string_view note, const std::vector<GamePage::Help>& help,
+                        const LocalVsFonts& fonts);
+// The question after a match, over the fight: what each player points at, 0 for yes, and who has decided.
+void drawRematchInGameLook(const std::array<GamePage::Fighter, 2>& fighters, const std::array<int, 2>& choice,
+                           const std::array<bool, 2>& locked, std::string_view enter, std::string_view back,
+                           const LocalVsFonts& fonts);
+void drawTrainingInGameLook(const TrainingPage& training, std::string_view line, const std::vector<MenuRow>& rows,
+                            std::string_view note, const std::vector<GamePage::Help>& help, const LocalVsFonts& fonts);
 
 }  // namespace tox2

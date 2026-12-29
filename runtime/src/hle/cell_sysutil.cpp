@@ -99,6 +99,25 @@ void checkCallback(Tox2PpuContext* ctx, std::uint8_t* base) {
     ctx->gpr[3] = kCellOk;
 }
 
+// cellSysutilGetSystemParamInt(s32 id, s32* value). Only the North American release asks, for two settings. The
+// button that confirms is circle for the game, as on a Japanese console: where cross confirms, the two are exchanged on
+// their way to the game (setEnterButtonAssign() in input/pad_buttons.h), and it would exchange them back.
+void getSystemParamInt(Tox2PpuContext* ctx, std::uint8_t* base) {
+    constexpr std::uint32_t kLanguage = 0x0111;     // CELL_SYSUTIL_SYSTEMPARAM_ID_LANG
+    constexpr std::uint32_t kEnterButton = 0x0112;  // CELL_SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN
+    constexpr std::uint32_t kEnglish = 1;
+    constexpr std::uint32_t kCircle = 0;
+    const std::uint32_t id = argU32(ctx, 0);
+    const std::uint32_t value = argU32(ctx, 1);
+    if (value == 0 || (id != kLanguage && id != kEnterButton)) {
+        logWarn("tox2: sysutil: cellSysutilGetSystemParamInt: setting {:#x} is not known", id);
+        ctx->gpr[3] = kSysutilErrorValue;
+        return;
+    }
+    tox2Write32(base, value, id == kLanguage ? kEnglish : kCircle);
+    ctx->gpr[3] = kCellOk;
+}
+
 // cellSysutilEnableBgmPlayback()
 void enableBgmPlayback(Tox2PpuContext* ctx, std::uint8_t*) {
     setBgmEnableState(kBgmEnable);
@@ -495,6 +514,7 @@ constexpr HleEntry kHandlers[] = {
         {kModule, 0x0bae8772, "cellVideoOutConfigure", videoOutConfigure},
         {kModule, 0x189a74da, "cellSysutilCheckCallback", checkCallback},
         {kModule, 0x220894e3, "cellSysutilEnableBgmPlayback", enableBgmPlayback},
+        {kModule, 0x40e895d3, "cellSysutilGetSystemParamInt", getSystemParamInt},
         {kModule, 0x4692ab35, "cellAudioOutConfigure", audioOutConfigure},
         {kModule, 0x887572d5, "cellVideoOutGetState", videoOutGetState},
         {kModule, 0x9d98afa0, "cellSysutilRegisterCallback", registerCallback},

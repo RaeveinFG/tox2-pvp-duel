@@ -1,5 +1,6 @@
 #include "input/pad_buttons.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <utility>
@@ -91,6 +92,27 @@ void swapCrossAndCircle(PadPortState& state) {
     if ((held & kCircle) != 0u) digital |= kCross;
     if ((held & kCross) != 0u) digital |= kCircle;
     std::swap(state.button[kPadButtonPressureFirst + 5], state.button[kPadButtonPressureFirst + 6]);
+}
+
+BattleButtons::BattleButtons(const Table& table) {
+    if (std::ranges::is_permutation(table, kDefault)) table_ = table;
+}
+
+PadPortState BattleButtons::asDefault(const PadPortState& state) const {
+    // Bits of the second digital word and pressure words, in the order of the jobs.
+    constexpr std::array<std::pair<std::uint16_t, std::size_t>, kJobs> kButtons{
+            {{0x20, 5}, {0x40, 6}, {0x80, 7}, {0x10, 4}, {0x04, 8}, {0x01, 10}, {0x08, 9}, {0x02, 11}}};
+    PadPortState out = state;
+    for (std::size_t job = 0; job < kJobs; ++job) {
+        const auto held = static_cast<std::size_t>(std::ranges::find(kDefault, table_[job]) - kDefault.begin());
+        const auto [bit, pressure] = kButtons[job];
+        const auto [held_bit, held_pressure] = kButtons[held];
+        std::uint16_t& digital = out.button[kPadButtonDigital2];
+        digital = static_cast<std::uint16_t>(digital & ~bit);
+        if ((state.button[kPadButtonDigital2] & held_bit) != 0) digital |= bit;
+        out.button[kPadButtonPressureFirst + pressure] = state.button[kPadButtonPressureFirst + held_pressure];
+    }
+    return out;
 }
 
 DialogButtons dialogButtons() {

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -26,7 +27,13 @@
 
 #include <zlib.h>
 
+#include "core/burst_camera.h"
+#include "core/fighter_packages.h"
+#include "core/game_archive.h"
+#include "core/host_file.h"
+#include "core/load_list.h"
 #include "core/log.h"
+#include "core/region.h"
 #include "core/tc_counter.h"
 #include "core/versus_rules.h"
 #include "tox2/ppu.h"
@@ -42,14 +49,17 @@ constexpr std::uint64_t kAlign = 128;
 // as text, the extension.
 constexpr std::size_t kSlotArray = 40;
 constexpr std::size_t kSlotBytes = 8;
-constexpr std::size_t kFileArray = 1754608;
 constexpr std::size_t kFileRecord = 40;
 constexpr std::size_t kPlaceBytes = 24;  // length, stored length, offset
 constexpr std::size_t kHashAt = 24;
 constexpr std::size_t kExtensionAt = 28;
 constexpr std::size_t kExtensionBytes = 10;
-// The game's Portuguese and Dutch texts, about a thousand files each that the Japanese release never reads.
-constexpr std::array<std::string_view, 2> kUnusedExtensions{"SDBPOR", "SDBNLD"};
+// The endings of the texts in the languages that this release never reads.
+constexpr auto kUnusedExtensions = [] {
+    std::array<std::string_view, kRegion.unread_texts.size()> extensions;
+    std::ranges::transform(kRegion.unread_texts, extensions.begin(), &Region::UnreadTexts::extension);
+    return extensions;
+}();
 // How the names of Yuri's sword models start, see yuriSwordModel().
 constexpr std::string_view kSwordModels = "WPN_SWO_9";
 constexpr std::uint32_t kFirstSword = 900;
@@ -68,11 +78,12 @@ constexpr std::string_view kLudgerHair = "ATT_RUT_500_HAIR.";
 // The shape of the hair of that outfit, in the folder of a guest whose hair is a model of its own.
 constexpr const char* kHairShape = "CHR_RUT_600_HAIR.TOSHPS";
 // The files the game reads once, at its start.
-constexpr std::array<std::string_view, 3> kReadAtStart{"BTLDB", "SDBJPN", "TSDSE3"};
+constexpr std::array<std::string_view, 3> kReadAtStart{"BTLDB", kRegion.texts, "TSDSE3"};
 // The pictures and the lists in a folder, which are for the runtime itself and no files of the archive.
-constexpr std::array<std::string_view, 8> kNotForTheGame{kYuriPortrait,      kYuriArtes,         kYuriAirHits,
-                                                         kYuriSwords,        kYuriSwordPictures, kGuestAbout,
-                                                         kChaseMarkPictures, kTcCounterPictures};
+constexpr std::array<std::string_view, 14> kNotForTheGame{
+        kYuriPortrait, kYuriArtes,         kYuriAirHits,       kYuriSwords,   kYuriSwordPictures,
+        kGuestAbout,   kChaseMarkPictures, kTcCounterPictures, kCutInPicture, kCutInList,
+        kGuestLines,   kSceneLook,         kGuestScene,        kGuestCamera};
 
 using Place = std::array<std::uint8_t, kPlaceBytes>;
 
@@ -106,6 +117,8 @@ std::mutex g_mutex;
 bool g_loaded = false;
 std::vector<Replacement> g_files;
 std::vector<Picture> g_pictures;
+// The kLoadList of each guest who has one, and the guest.
+std::vector<std::pair<std::size_t, std::vector<std::uint8_t>>> g_load_lists;
 // One list per copy of the index the game has read (it reads the disc's and the installed one).
 std::vector<std::vector<Entry>> g_indexes;
 std::atomic<bool> g_active{false};
@@ -120,20 +133,22 @@ struct Rows {
 std::array<Rows, kMostGuests> g_rows;
 std::array<std::atomic<std::uint8_t>, 2> g_positions{};  // as YuriPositions
 std::atomic<std::uint8_t> g_named{0};                    // whose name Ludger's is, as in YuriPositions
-// The artes in those rows, by the guests' own numbers, for the rules that ask about them, and the rule for the altered
-// ones. Empty for a guest who does not fight.
+// The artes in those rows, by the guests' own numbers, for the rules that ask about them. Empty for a guest who does not
+// fight.
 struct InTheFight {
     std::vector<YuriArte> artes;
     std::map<std::uint32_t, AirHit> air_hits;
-    LimitBreak limit_break = LimitBreak::BothTriggers;
+    std::vector<VoiceLine> lines;
+    SceneLookList look;
+    std::shared_ptr<const GuestScene> scene;
+    std::shared_ptr<const GuestCamera> camera;
 };
 std::array<InTheFight, kMostGuests> g_fight;
 // The game's text tables that hold his names and descriptions next to Ludger's: artes, fighters, characters. The game
 // stops at a key that has no text, so without them everything keeps Ludger's texts.
-constexpr std::array<const char*, 3> kTextTables{"$009A5B1D.SDBJPN", "$F09228E2.SDBJPN", "$FAB9B332.SDBJPN"};
+constexpr const std::array<const char*, 3>& kTextTables = kRegion.guest_texts;
 // Ludger's name: with the fighters of a battle, and with the characters of the menus.
 constexpr std::array<std::string_view, 2> kLudgerNames{"STR_BTL_UNIT_PC_RUT_NAME", "STR_CHARACTER_RUT"};
-constexpr std::string_view kLimitsKey = "limits ";  // starts the line of kYuriArtes that picks the rule
 
 std::uint32_t be32(const std::uint8_t* p) {
     return (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16) | (std::uint32_t{p[2]} << 8) | p[3];
@@ -180,28 +195,71 @@ bool readAtStart(std::string_view extension) {
     return std::ranges::find(kReadAtStart, extension) != kReadAtStart.end();
 }
 
+// What a file of a guest's folder is called in the archive.
+struct ArchiveName {
+    std::string name;
+    std::string extension;
+    bool own_name = false;  // the guest's own in the place of Ludger's
+    bool added = false;     // the archive does not have it
+};
+// Nothing for a file that is not for the game.
+std::optional<ArchiveName> archiveName(std::string name, const GuestFighter& guest) {
+    if (name.starts_with(kLudgerHair) || name.starts_with(kBodyWithHair)) return std::nullopt;
+    if (name.starts_with(kBodyWithoutHair)) name.replace(0, kBodyWithoutHair.size(), kBodyWithHair);
+    if (!name.contains('.') || std::ranges::contains(kNotForTheGame, name)) return std::nullopt;
+    const bool own_name = startsWithOneOf(name, kOwnNames);
+    if (own_name) name = withTag(std::move(name), guest);
+    const bool added = own_name || name.starts_with(kSwordModels) || name.contains("_" + guest.tag + "_");
+    std::string extension = name.substr(name.rfind('.') + 1);
+    return ArchiveName{
+            .name = std::move(name), .extension = std::move(extension), .own_name = own_name, .added = added};
+}
+
+// A picture the game holds in video memory: it changes there and keeps its place in the archive.
+bool isPicture(const ArchiveName& file) { return file.name.starts_with("GUI_") && file.extension == "TOTEXP"; }
+
+// The names of the files in a guest's folder, in the same order on every system.
+std::vector<std::string> fileNames(const GuestFighter& guest) {
+    std::vector<std::string> names;
+    if (const auto entries = host::listDirectory(guest.folder())) {
+        for (const host::DirectoryEntry& entry : *entries) {
+            if (!entry.is_dir) names.push_back(entry.name);
+        }
+    }
+    std::ranges::sort(names);
+    return names;
+}
+
+// The files that a guest's folder adds to the game's list. `tables`: with those the game reads at its start.
+std::vector<std::string> addedNames(const GuestFighter& guest, bool tables) {
+    std::vector<std::string> names;
+    for (const std::string& name : fileNames(guest)) {
+        std::optional<ArchiveName> file = archiveName(name, guest);
+        if (!file || !file->added || isPicture(*file) || (!tables && readAtStart(file->extension))) continue;
+        names.push_back(std::move(file->name));
+    }
+    return names;
+}
+
 // The files of one guest's folder, from `offset` on. Caller holds g_mutex.
 void loadFolder(std::size_t place, std::uint64_t& offset) {
     const GuestFighter& guest = guestFighter(place);
     // Of two guests together, the second one's tables hold the first one's as well.
     const bool tables = place + 1 == loadedGuests().size();
     const std::size_t first_file = g_files.size();
-    std::error_code ec;
     std::unordered_set<std::string> motions;
-    for (const auto& item : std::filesystem::directory_iterator(guest.folder(), ec)) {
-        if (!item.is_regular_file(ec)) continue;
-        std::ifstream in(item.path(), std::ios::binary);
-        Replacement file{.guest = place};
-        file.bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
-        std::string name = item.path().filename().string();
-        if (name.starts_with(kLudgerHair) || name.starts_with(kBodyWithHair)) continue;
-        if (name.starts_with(kBodyWithoutHair)) name.replace(0, kBodyWithoutHair.size(), kBodyWithHair);
+    for (const std::string& file_name : fileNames(guest)) {
+        const std::optional<ArchiveName> named = archiveName(file_name, guest);
+        if (!named) continue;
+        const std::string& name = named->name;
+        if (name == kLoadList) {
+            g_load_lists.emplace_back(place, readGuestFile(guest, file_name));
+            continue;
+        }
         const std::size_t dot = name.rfind('.');
-        if (dot == std::string::npos || std::ranges::find(kNotForTheGame, name) != kNotForTheGame.end()) continue;
-        const bool own_name = startsWithOneOf(name, kOwnNames);
-        if (own_name) name = withTag(std::move(name), guest);
-        if (own_name && name.starts_with("MTN_")) motions.insert(name.substr(0, dot));
-        file.added = own_name || name.starts_with(kSwordModels) || name.contains("_" + guest.tag + "_");
+        Replacement file{.guest = place, .added = named->added};
+        file.bytes = readGuestFile(guest, file_name);
+        if (named->own_name && name.starts_with("MTN_")) motions.insert(name.substr(0, dot));
         // A model has all its kinds of files, also the ones with nothing in them.
         if (file.bytes.empty() && !file.added) continue;
         file.hash = archiveNameHash(name);
@@ -211,8 +269,8 @@ void loadFolder(std::size_t place, std::uint64_t& offset) {
             const char* end = name.data() + dot;
             if (std::from_chars(name.data() + 1, end, file.hash, 16).ptr != end) continue;
         }
-        file.extension = name.substr(dot + 1);
-        if (name.starts_with("GUI_") && file.extension == "TOTEXP") {
+        file.extension = named->extension;
+        if (isPicture(*named)) {
             g_pictures.push_back({.guest = place, .hash = file.hash, .name = name, .yuri = std::move(file.bytes)});
             continue;
         }
@@ -229,7 +287,29 @@ void loadFolder(std::size_t place, std::uint64_t& offset) {
         if (g_files[i].extension == kMotionListExtension) nameOwnMotions(g_files[i].bytes, guest, motions);
     }
     if (g_files.size() > first_file)
-        logInfo("VERSUS: {}: {} files in {}", guest.name, g_files.size() - first_file, guest.folder());
+        logInfo("VERSUS: {}: {} files in {}", guest.name, g_files.size() - first_file,
+                guest.packaged.empty() ? guest.folder().string() : "their fighter file");
+}
+
+// One list for all guests who are there: it stands in for the game's own while one of them is picked, also for a guest
+// who stands in for nobody otherwise. A costume pack with such a list still goes first. Caller holds g_mutex.
+void addLoadList(std::uint64_t offset) {
+    if (g_load_lists.empty()) return;
+    auto& [guest, list] = g_load_lists.front();
+    for (const auto& [other, more] : std::span(g_load_lists).subspan(1)) {
+        if (std::optional<std::vector<std::uint8_t>> joined = joinLoadLists(list, more))
+            list = std::move(*joined);
+        else
+            logWarn("VERSUS: {}: their {} cannot be read, so some effects are missing the first time",
+                    guestFighter(other).name, kLoadList);
+    }
+    g_files.push_back({.guest = guest,
+                       .hash = archiveNameHash(kLoadList),
+                       .extension = std::string(kLoadList.substr(kLoadList.rfind('.') + 1)),
+                       .name = std::string(kLoadList),
+                       .offset = offset,
+                       .bytes = std::move(list)});
+    g_load_lists.clear();
 }
 
 // Caller holds g_mutex.
@@ -238,6 +318,7 @@ void loadFiles() {
     g_loaded = true;
     std::uint64_t offset = kVirtualBase;
     for (std::size_t guest = 0; guest < loadedGuests().size(); ++guest) loadFolder(guest, offset);
+    addLoadList(offset);
 }
 
 bool holds(const Entry& entry, const Place& place) {
@@ -253,9 +334,9 @@ std::optional<std::size_t> findPicture(std::span<const std::uint8_t> video, std:
 }
 
 // What the guest's folder says about them; nothing without a name.
-std::optional<GuestFighter> readGuestAbout(const std::string& id) {
-    GuestFighter guest{.id = id, .name = {}, .note = {}, .run = std::nullopt};
-    std::ifstream file(std::filesystem::path(guest.folder()) / kGuestAbout);
+std::optional<GuestFighter> readGuestAbout(const std::string& id, std::filesystem::path packaged) {
+    GuestFighter guest{.id = id, .name = {}, .note = {}, .run = std::nullopt, .packaged = std::move(packaged)};
+    std::istringstream file = openGuestText(guest, kGuestAbout);
     std::string line;
     std::size_t notes = 0;
     while (std::getline(file, line)) {
@@ -309,19 +390,40 @@ std::optional<GuestFighter> readGuestAbout(const std::string& id) {
 
 }  // namespace
 
+std::vector<std::uint8_t> readGuestFile(const GuestFighter& guest, std::string_view name) {
+    return host::readFile(guest.folder() / name).value_or(std::vector<std::uint8_t>{});
+}
+
+std::istringstream openGuestText(const GuestFighter& guest, std::string_view name) {
+    const auto bytes = host::readFile(guest.folder() / name);
+    std::istringstream text;
+    if (!bytes) {
+        text.setstate(std::ios::failbit);
+        return text;
+    }
+    std::string lines(bytes->begin(), bytes->end());
+    std::erase(lines, '\r');  // some editors end a line with it
+    text.str(std::move(lines));
+    return text;
+}
+
 std::vector<GuestFighter> guestFighters() {
-    std::vector<GuestFighter> guests;
+    // Their ids, and the place in the fighter file; empty for a folder.
+    std::map<std::string, std::filesystem::path> found;
+    for (const FighterPackage& package : fighterPackages().ready) found.emplace(package.id, package.files());
     std::error_code ec;
-    if (std::filesystem::is_directory(kYuriFolder, ec)) guests.emplace_back();
-    std::vector<std::string> others;
     for (const auto& item : std::filesystem::directory_iterator(".", ec)) {
         const std::string name = item.path().filename().string();
-        if (!name.starts_with(kGuestFolders) || name == kYuriFolder || !item.is_directory(ec)) continue;
-        others.push_back(name.substr(kGuestFolders.size()));
+        if (name.starts_with(kGuestFolders) && item.is_directory(ec))
+            found.emplace(name.substr(kGuestFolders.size()), std::filesystem::path());
     }
-    std::ranges::sort(others);
-    for (const std::string& id : others) {
-        if (std::optional<GuestFighter> guest = readGuestAbout(id)) guests.push_back(std::move(*guest));
+    std::vector<GuestFighter> guests;
+    if (const auto yuri = found.find(std::string(kYuriId)); yuri != found.end()) {
+        guests.push_back({.packaged = yuri->second});
+        found.erase(yuri);
+    }
+    for (const auto& [id, packaged] : found) {
+        if (std::optional<GuestFighter> guest = readGuestAbout(id, packaged)) guests.push_back(std::move(*guest));
     }
     return guests;
 }
@@ -333,29 +435,32 @@ std::optional<GuestFighter> chooseGuest(std::span<const GuestFighter> guests, st
 }
 
 bool hasHairModel(const GuestFighter& guest) {
-    std::error_code ec;
-    return std::filesystem::exists(std::filesystem::path(guest.folder()) / kHairShape, ec);
+    return host::pathKind(guest.folder() / kHairShape) != host::PathKind::Missing;
 }
 
 std::uint32_t startTablesNumber(const GuestFighter& guest) {
-    std::error_code ec;
-    std::vector<std::filesystem::path> files;
-    for (const auto& item : std::filesystem::directory_iterator(guest.folder(), ec)) {
-        const std::string extension = item.path().extension().string();
-        if (!extension.empty() && readAtStart(std::string_view(extension).substr(1))) files.push_back(item.path());
-    }
-    // Every system lists a folder in its own order.
-    std::ranges::sort(files, {}, [](const std::filesystem::path& file) { return file.filename().string(); });
     uLong number = crc32(0, nullptr, 0);
-    for (const std::filesystem::path& file : files) {
-        std::ifstream in(file, std::ios::binary);
-        const std::vector<char> bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-        number = crc32(number, reinterpret_cast<const Bytef*>(bytes.data()), static_cast<uInt>(bytes.size()));
+    for (const std::string& name : fileNames(guest)) {
+        if (!readAtStart(std::string_view(name).substr(name.rfind('.') + 1))) continue;
+        const std::vector<std::uint8_t> bytes = readGuestFile(guest, name);
+        number = crc32(number, bytes.data(), static_cast<uInt>(bytes.size()));
     }
     return static_cast<std::uint32_t>(number);
 }
 
-std::vector<GuestFighter> guestsOfRun(std::span<const GuestFighter> guests, const GuestFighter& chosen) {
+// Why the files of two guests cannot all be in the game's list, which takes `places` of them; empty when they can.
+static std::string whyNotTogether(const GuestFighter& first, const GuestFighter& second, std::size_t places) {
+    std::vector<std::string> names = addedNames(first, false);
+    std::ranges::move(addedNames(second, true), std::back_inserter(names));
+    if (names.size() > places)
+        return std::format("they add {} files to the game's list, which has room for {}", names.size(), places);
+    std::ranges::sort(names, {}, archiveNameHash);
+    const auto twice = std::ranges::adjacent_find(names, {}, archiveNameHash);
+    return twice == names.end() ? std::string() : std::format("both of them add a file {}", *twice);
+}
+
+std::vector<GuestFighter> guestsOfRun(std::span<const GuestFighter> guests, const GuestFighter& chosen,
+                                      std::size_t places) {
     for (const GuestFighter& second : guests) {
         const auto first = std::ranges::find(guests, second.with, &GuestFighter::id);
         if (second.with.empty() || first == guests.end() || first->id == second.id) continue;
@@ -363,6 +468,11 @@ std::vector<GuestFighter> guestsOfRun(std::span<const GuestFighter> guests, cons
         if (startTablesNumber(*first) != second.with_tables) {
             logWarn("VERSUS: the tables of {} were made from other ones than {} has now, so only {} is in this run",
                     second.name, first->name, chosen.name);
+            continue;
+        }
+        if (const std::string why = whyNotTogether(*first, second, places); !why.empty()) {
+            logWarn("VERSUS: {} and {} do not fit together: {}. Only {} is in this run", first->name, second.name, why,
+                    chosen.name);
             continue;
         }
         return {*first, second};
@@ -406,6 +516,7 @@ void forgetGuestFiles() {
     g_active = false;
     g_files.clear();
     g_pictures.clear();
+    g_load_lists.clear();
     g_indexes.clear();
 }
 
@@ -426,35 +537,43 @@ std::uint32_t archiveNameHash(std::string_view name) {
 }
 
 // Gives the files the archive does not have an entry each. The index has no room for more, so they take the entries of
-// texts the game never reads. False when that cannot be done; the index is as it was then.
-static bool addFiles(std::span<std::uint8_t> index, std::uint32_t count) {
+// texts the game never reads. Returns how many such entries there are, or why it cannot be done; the index is as it
+// was then.
+static std::expected<std::size_t, std::string> addFiles(std::span<std::uint8_t> index, std::uint32_t count,
+                                                       std::size_t records) {
     std::vector<const Replacement*> added;
-    std::unordered_set<std::uint32_t> new_hashes;
+    std::unordered_map<std::uint32_t, const Replacement*> new_hashes;
     for (const Replacement& file : g_files) {
         if (!file.added) continue;
-        if (file.extension.size() > kExtensionBytes) return false;
+        if (file.extension.size() > kExtensionBytes)
+            return std::unexpected(std::format("the ending of {} is too long", file.name));
+        if (!new_hashes.emplace(file.hash, &file).second)
+            return std::unexpected(std::format("there are two files {}", file.name));
         added.push_back(&file);
-        new_hashes.insert(file.hash);
     }
-    if (added.empty()) return true;
     struct Slot {
         std::uint32_t hash = 0;
         std::uint32_t record = 0;
     };
     std::vector<Slot> slots(count);
     std::vector<std::size_t> unused;
-    const auto recordOf = [&](const Slot& slot) { return kFileArray + std::size_t{slot.record} * kFileRecord; };
+    const auto recordOf = [&](const Slot& slot) { return records + std::size_t{slot.record} * kFileRecord; };
     for (std::size_t i = 0; i < slots.size(); ++i) {
         const std::uint8_t* at = index.data() + kSlotArray + i * kSlotBytes;
         slots[i] = {.hash = be32(at), .record = be32(at + 4)};
-        if (new_hashes.contains(slots[i].hash)) return false;
+        if (const auto same = new_hashes.find(slots[i].hash); same != new_hashes.end())
+            return std::unexpected(std::format("the game has a file {} already", same->second->name));
         const std::size_t record = recordOf(slots[i]);
-        if (unused.size() >= added.size() || record + kFileRecord > index.size()) continue;
+        if (record + kFileRecord > index.size()) continue;
         const std::string_view extension(reinterpret_cast<const char*>(index.data()) + record + kExtensionAt,
                                          kExtensionBytes);
         if (startsWithOneOf(extension, kUnusedExtensions)) unused.push_back(i);
     }
-    if (unused.size() < added.size() || new_hashes.size() < added.size()) return false;
+    if (unused.size() < added.size()) {
+        return std::unexpected(
+                std::format("{} files to add, and the game's list has room for {}", added.size(), unused.size()));
+    }
+    if (added.empty()) return unused.size();
     for (std::size_t i = 0; i < added.size(); ++i) {
         const Replacement& file = *added[i];
         Slot& slot = slots[unused[i]];
@@ -473,7 +592,7 @@ static bool addFiles(std::span<std::uint8_t> index, std::uint32_t count) {
         putBe32(at, slots[i].hash);
         putBe32(at + 4, slots[i].record);
     }
-    return true;
+    return unused.size();
 }
 
 static std::string namesOfGuests() {
@@ -482,14 +601,16 @@ static std::string namesOfGuests() {
 }
 
 void guestFighterOnHeaderRead(std::uint64_t offset, std::uint8_t* data, std::uint64_t size) {
-    if (offset != 0 || size < kFileArray) return;
+    const std::size_t records = archiveRecordsAt({data, static_cast<std::size_t>(size)});
+    if (offset != 0 || records == 0 || size < records) return;
     const std::uint32_t count = be32(data + 12);
     if (kSlotArray + std::uint64_t{count} * kSlotBytes > size) return;
     const std::lock_guard lock(g_mutex);
     loadFiles();
     if (g_files.empty()) return;
-    if (!addFiles({data, static_cast<std::size_t>(size)}, count)) {
-        logWarn("VERSUS: {}: no room in the index for the added files, not to be picked", namesOfGuests());
+    const std::expected<std::size_t, std::string> places = addFiles({data, static_cast<std::size_t>(size)}, count, records);
+    if (!places) {
+        logWarn("VERSUS: {}: not to be picked: {}", namesOfGuests(), places.error());
         return;
     }
     std::unordered_map<std::uint32_t, const Replacement*> by_hash;
@@ -502,7 +623,7 @@ void guestFighterOnHeaderRead(std::uint64_t offset, std::uint8_t* data, std::uin
         const auto match = by_hash.find(be32(slot));
         if (match == by_hash.end()) continue;
         const Replacement& file = *match->second;
-        const std::uint64_t at = kFileArray + std::uint64_t{be32(slot + 4)} * kFileRecord;
+        const std::uint64_t at = records + std::uint64_t{be32(slot + 4)} * kFileRecord;
         if (at + kFileRecord > size) continue;
         std::uint8_t* record = data + at;
         if (file.extension.size() > kExtensionBytes ||
@@ -522,6 +643,10 @@ void guestFighterOnHeaderRead(std::uint64_t offset, std::uint8_t* data, std::uin
         logWarn("VERSUS: {}: {} of {} files have an index entry, not to be picked", namesOfGuests(), found.size(),
                 by_hash.size());
         return;
+    }
+    if (g_indexes.empty()) {
+        logInfo("VERSUS: {}: {} files added to the game's list, which has room for {}", namesOfGuests(),
+                std::ranges::count(g_files, true, &Replacement::added), *places);
     }
     for (const Entry& entry : found) std::memcpy(entry.record, entry.own.data(), kPlaceBytes);
     // The game may read an index again into the same place.
@@ -655,7 +780,7 @@ void setYuriPictures(std::span<std::uint8_t> video, bool on, const GameFileReade
 
 static std::map<std::uint32_t, AirHit> readYuriAirHits(std::size_t guest) {
     std::map<std::uint32_t, AirHit> hits;
-    std::ifstream file(std::filesystem::path(guestFighter(guest).folder()) / kYuriAirHits);
+    std::istringstream file = openGuestText(guestFighter(guest), kYuriAirHits);
     std::string text;
     while (std::getline(file, text)) {
         std::istringstream line(text);
@@ -664,8 +789,17 @@ static std::map<std::uint32_t, AirHit> readYuriAirHits(std::size_t guest) {
         if (!(line >> std::hex >> record >> std::dec >> hit.push >> hit.lift)) continue;
         for (std::string word; line >> word;) {
             std::istringstream number(word);
-            if (word == "air")
+            constexpr std::string_view kLevel = "level=";
+            if (word.starts_with(kLevel)) {
+                AirHit::Level level;
+                char between = 0;
+                std::istringstream numbers(word.substr(kLevel.size()));
+                if (numbers >> level.height >> between >> level.frames && between == ':' && level.frames != 0)
+                    hit.level = level;
+            } else if (word == "air")
                 hit.only_in_air = true;
+            else if (word == "standing")
+                hit.not_lying = true;
             else if (float height = 0.0f; number >> height)
                 hit.draws_to = height;
         }
@@ -674,24 +808,11 @@ static std::map<std::uint32_t, AirHit> readYuriAirHits(std::size_t guest) {
     return hits;
 }
 
-LimitBreak readYuriLimitBreak(std::size_t guest) {
-    std::ifstream file(std::filesystem::path(guestFighter(guest).folder()) / kYuriArtes);
-    std::string text;
-    while (std::getline(file, text)) {
-        if (!text.starts_with(kLimitsKey)) continue;
-        std::istringstream line(text.substr(kLimitsKey.size()));
-        std::string word;
-        return line >> word && word == "opener" ? LimitBreak::Opener : LimitBreak::BothTriggers;
-    }
-    return LimitBreak::BothTriggers;
-}
-
 std::vector<YuriArte> readYuriArtes(std::size_t guest) {
     std::vector<YuriArte> artes;
-    std::ifstream file(std::filesystem::path(guestFighter(guest).folder()) / kYuriArtes);
+    std::istringstream file = openGuestText(guestFighter(guest), kYuriArtes);
     std::string text;
     while (std::getline(file, text)) {
-        if (text.starts_with(kLimitsKey)) continue;  // yuriLimitBreak()
         std::istringstream line(text);
         std::uint32_t attack = 0;
         std::uint32_t slot = 0;
@@ -718,6 +839,8 @@ std::vector<YuriArte> readYuriArtes(std::size_t guest) {
             if (key == "range") arte.range = value;
             if (key == "stun") arte.stuns = value != 0;
             if (key == "chase" && value <= 3u) arte.chase = static_cast<ChaseMove>(value);
+            if (key == "burst" && value >= 1u && value <= kBurstElements) arte.burst = static_cast<BurstElement>(value);
+            if (key == "mystic") arte.mystic = value != 0;
             if (key == "of" && value != 0) arte.altered_from.push_back(static_cast<std::uint16_t>(value));
         }
         if (!arte.name.empty()) artes.push_back(std::move(arte));
@@ -733,7 +856,7 @@ const YuriArte* alteredVersionOf(std::span<const YuriArte> artes, std::uint32_t 
 
 std::vector<YuriSword> readYuriSwords(std::size_t guest) {
     std::vector<YuriSword> swords;
-    std::ifstream file(std::filesystem::path(guestFighter(guest).folder()) / kYuriSwords);
+    std::istringstream file = openGuestText(guestFighter(guest), kYuriSwords);
     std::string text;
     while (std::getline(file, text)) {
         std::istringstream line(text);
@@ -1078,10 +1201,8 @@ bool setYuriTables(std::uint8_t* base, const YuriPositions& positions, bool ludg
     g_fight = {};
     g_named = 0;
     for (std::atomic<std::uint8_t>& position : g_positions) position = 0;
-    for (std::size_t guest = 0; guest < guests.size(); ++guest) g_fight[guest].limit_break = readYuriLimitBreak(guest);
     const bool texts = std::ranges::all_of(kTextTables, [&guests](const char* name) {
-        std::error_code ec;
-        return std::filesystem::exists(std::filesystem::path(guests.back().folder()) / name, ec);
+        return host::pathKind(guests.back().folder() / name) != host::PathKind::Missing;
     });
     for (std::size_t guest = 0; guest < guests.size(); ++guest) {
         if (!std::ranges::contains(positions, guest + 1u)) continue;
@@ -1099,6 +1220,15 @@ bool setYuriTables(std::uint8_t* base, const YuriPositions& positions, bool ludg
         }
         g_fight[guest].artes = std::move(artes);
         g_fight[guest].air_hits = readYuriAirHits(guest);
+        std::istringstream lines = openGuestText(guests[guest], kGuestLines);
+        g_fight[guest].lines = readVoiceLines(lines);
+        std::istringstream look = openGuestText(guests[guest], kSceneLook);
+        g_fight[guest].look = readSceneLook(look);
+        std::istringstream scene_file = openGuestText(guests[guest], kGuestScene);
+        GuestScene scene = readGuestScene(scene_file);
+        g_fight[guest].scene = scene.there() ? std::make_shared<const GuestScene>(std::move(scene)) : nullptr;
+        std::istringstream camera = openGuestText(guests[guest], kGuestCamera);
+        g_fight[guest].camera = camera ? std::make_shared<const GuestCamera>(readGuestCamera(camera)) : nullptr;
     }
     for (std::size_t i = 0; i < positions.size(); ++i) g_positions[i] = positions[i];
     if (texts && !ludger_too) g_named = positions[0] != 0u ? positions[0] : positions[1];
@@ -1145,17 +1275,29 @@ bool yuriArteAltered(std::uint32_t attack) {
     return arte != nullptr && !arte->altered_from.empty();
 }
 
-LimitBreak yuriLimitBreak(std::size_t guest) {
-    const std::lock_guard lock(g_mutex);
-    return g_fight[guest < g_fight.size() ? guest : 0].limit_break;
-}
-
 std::optional<AirHit> yuriAirHit(std::uint32_t record) {
     const std::lock_guard lock(g_mutex);
     for (const InTheFight& guest : g_fight) {
         if (const auto hit = guest.air_hits.find(record); hit != guest.air_hits.end()) return hit->second;
     }
     return std::nullopt;
+}
+
+bool guestHasLines(std::size_t guest) {
+    const std::lock_guard lock(g_mutex);
+    return guest < g_fight.size() && !g_fight[guest].lines.empty();
+}
+
+std::optional<VoiceLine> guestLineNow(std::size_t guest, Speech& speech, std::uint32_t attack, std::uint32_t motion,
+                                      float time, std::uint32_t draw) {
+    const std::lock_guard lock(g_mutex);
+    if (guest >= g_fight.size()) return std::nullopt;
+    return speech.frame(g_fight[guest].lines, attack, motion, time, draw);
+}
+
+PictureLook guestLookNow(std::size_t guest, SceneLook& look, std::uint32_t motion, float time) {
+    const std::lock_guard lock(g_mutex);
+    return guest < g_fight.size() ? look.frame(g_fight[guest].look, motion, time) : PictureLook{};
 }
 
 std::uint32_t guestChaseMove(ChaseMove move, std::size_t guest) {
@@ -1168,6 +1310,48 @@ std::uint32_t guestChaseMove(ChaseMove move, std::size_t guest) {
     const std::uint32_t warp = numberOf(ChaseMove::Warp), finisher = numberOf(ChaseMove::Finisher);
     if (warp == 0u || finisher == 0u) return 0u;
     return move == ChaseMove::None ? 0u : numberOf(move);
+}
+
+std::uint32_t yuriBurst(BurstElement element) {
+    const std::lock_guard lock(g_mutex);
+    std::uint32_t plain = 0;
+    for (const InTheFight& guest : g_fight) {
+        for (const YuriArte& arte : guest.artes) {
+            if (arte.burst == element) return arte.attack;
+            if (arte.burst == BurstElement::Plain) plain = arte.attack;
+        }
+    }
+    return plain;
+}
+
+bool isYuriBurst(std::uint32_t attack) {
+    const std::lock_guard lock(g_mutex);
+    const YuriArte* const arte = fightingArte(attack);
+    return arte != nullptr && arte->burst.has_value();
+}
+
+std::uint32_t guestMystic(std::size_t guest) {
+    const std::lock_guard lock(g_mutex);
+    if (guest >= g_fight.size()) return 0u;
+    const std::vector<YuriArte>& artes = g_fight[guest].artes;
+    const auto arte = std::ranges::find(artes, true, &YuriArte::mystic);
+    return arte == artes.end() ? 0u : arte->attack;
+}
+
+std::shared_ptr<const GuestScene> guestScene(std::size_t guest) {
+    const std::lock_guard lock(g_mutex);
+    return guest < g_fight.size() ? g_fight[guest].scene : nullptr;
+}
+
+std::shared_ptr<const GuestCamera> guestCamera(std::size_t guest) {
+    const std::lock_guard lock(g_mutex);
+    return guest < g_fight.size() ? g_fight[guest].camera : nullptr;
+}
+
+bool isGuestMystic(std::uint32_t attack) {
+    const std::lock_guard lock(g_mutex);
+    const YuriArte* const arte = fightingArte(attack);
+    return arte != nullptr && arte->mystic;
 }
 
 bool yuriArteStuns(std::uint32_t attack) {

@@ -24,6 +24,7 @@
 
 #include "core/directory_swap.h"
 #include "core/fatal.h"
+#include "core/fighter_packages.h"
 #include "core/host_file.h"
 #include "core/log.h"
 #include "core/param_sfo.h"
@@ -192,6 +193,15 @@ void gameDataCheck(Tox2PpuContext* ctx, std::uint8_t* base) {
         }
     }
 
+    // Without any DLC there is no such folder and the game does not look for packs. A fighter can bring one all the
+    // same (core/fighter_packages.h); then the folder counts as there.
+    if (file_missing && type == kTypeGameData && fighterPacksBelongTo(name)) {
+        sfo.strings["CATEGORY"] = "GD";
+        sfo.strings["TITLE_ID"] = name;
+        file_missing = false;
+        logInfo("tox2: game: '{}' has no PARAM.SFO; it counts as there for the costume packs of the fighters", dir);
+    }
+
     // RPCS3 only fails the check when the file could be opened; a missing file yields RET_NONE.
     if (!file_missing) {
         const auto category = sfo.strings.find("CATEGORY");
@@ -329,6 +339,22 @@ void gameCreateGameData(Tox2PpuContext* ctx, std::uint8_t* base) {
     ctx->gpr[3] = kCellOk;
 }
 
+// cellGameSetParamString(s32 id, const char* text). The North American release gives its install folder a French and a
+// Spanish title with it. The ids from 2 on are the titles by the console's number of the language.
+void gameSetParamString(Tox2PpuContext* ctx, std::uint8_t* base) {
+    constexpr std::uint32_t kFirstLanguage = 2;
+    constexpr std::uint32_t kLanguages = 20;
+    const std::uint32_t language = argU32(ctx, 0) - kFirstLanguage;
+    const std::uint32_t text = argU32(ctx, 1);
+    if (text == 0 || language >= kLanguages) {
+        ctx->gpr[3] = kErrorParam;
+        return;
+    }
+    if (g_permission.active)
+        g_permission.sfo.strings[std::format("TITLE_{:02}", language)] = readGuestString(base, text, kInitTitleSize);
+    ctx->gpr[3] = kCellOk;
+}
+
 // cellGameContentErrorDialog(s32 type, s32 errNeedSizeKB, const char* dirName)
 void gameContentErrorDialog(Tox2PpuContext* ctx, std::uint8_t* base) {
     const auto type = static_cast<std::int32_t>(argU32(ctx, 0));
@@ -377,6 +403,7 @@ constexpr HleEntry kHandlers[] = {
         {kModule, 0x42a2e133, "cellGameCreateGameData", gameCreateGameData},
         {kModule, 0x70acec67, "cellGameContentPermit", gameContentPermit},
         {kModule, 0xb0a1f8c6, "cellGameContentErrorDialog", gameContentErrorDialog},
+        {kModule, 0xdaa5cd20, "cellGameSetParamString", gameSetParamString},
         {kModule, 0xdb9819f3, "cellGameDataCheck", gameDataCheck},
         {kModule, 0xf52639ea, "cellGameBootCheck", gameBootCheck},
 };

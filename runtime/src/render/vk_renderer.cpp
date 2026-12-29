@@ -2425,6 +2425,53 @@ bool RsxRenderer::prepareTextures(const RsxDraw& draw, const DrawShaders& shader
 //    control word travels in the draw uniforms and every plane is gated at run time by its control nibble and
 //    output-mask bit (RPCS3 `Core/RSXDrawCommands.cpp`, `VK/VKVertexProgram.cpp`). Without shaderClipDistance
 //    the draw is not clipped, which RPCS3 does not handle either (`VK/vkutils/device.cpp`).
+// The game puts the finished 3D picture together in the display buffer: from the scene, the effects and its own glow,
+// each a colour target of its own. The first draw there that reads none of them is the first of its texts, or the last
+// step of the frame, which reads the display buffer itself.
+void RsxRenderer::followPicture(const RsxDraw& draw, const std::shared_ptr<RenderTarget>& color) {
+    const RsxSurface& surface = draw.surfaces.color;
+    if (!last_display_ || layoutWidth(surface) != last_display_->layout_width ||
+        layoutHeight(surface) != last_display_->layout_height || color->format != last_display_->format ||
+        surface.samples_x > 1 || surface.samples_y > 1)
+        return;
+    const bool composes = std::ranges::any_of(draw.textures, [&](const RsxTextureDesc& texture) {
+        return texture.rt_alias >= 0 && !texture.rt_depth &&
+               (texture.location != surface.location || texture.offset != surface.offset);
+    });
+    if (composes) {
+        composed_ = color;
+    } else if (composed_ == color) {
+        recordPictureLook(*color);
+        composed_.reset();
+    }
+}
+
+void RsxRenderer::recordPictureLook(RenderTarget& picture) {
+    const PictureLook look = picture_look_();
+    draws_below_ground_ = look.below_ground;
+    if (!look.shows()) {
+        if (picture_look_pass_) picture_look_pass_->forgetLast();
+        return;
+    }
+    if (!picture_look_pass_) picture_look_pass_ = std::make_unique<PictureLookPass>(context_);
+    std::shared_ptr<void> retired;
+    std::string error;
+    const VkCommandBuffer cmd = outsideCmd();
+    const bool drawn = picture_look_pass_->record(cmd,
+                                                  {.image = picture.image,
+                                                   .view = picture.view,
+                                                   .format = picture.format,
+                                                   .width = picture.image_width,
+                                                   .height = picture.image_height,
+                                                   .to = [&](VkImageLayout layout) { transition(picture, layout); }},
+                                                  look, retired, error);
+    if (retired) slots_[current_slot_]->keep_alive.push_back(std::move(retired));
+    if (!drawn)
+        logOnce(LogLevel::Warn, "render-picture-look-failed", "tox2: render: the look of the picture is left out ({})",
+                error);
+    invalidateDrawState();
+}
+
 void RsxRenderer::recordDraw(const RsxDraw& draw) {
     const auto skip = [&](std::string_view category, std::string_view key) {
         if (!category.empty()) rsxNoteUnimplemented(category, key);
@@ -2447,6 +2494,7 @@ void RsxRenderer::recordDraw(const RsxDraw& draw) {
     if (depth_used || sidecar_samples == VK_SAMPLE_COUNT_1_BIT) depth = acquireDepth(draw.surfaces, false);
     if (!valid()) return;
     if (!color) return skip("state", "draw without color target");
+    if (picture_look_) followPicture(draw, color);
     // One viewport and scissor serve both attachments, so they must have been made at the same scale.
     if (depth && depth->scale != color->scale) {
         if (depth_used) return skip("state", "attachments at different resolution scales");
@@ -2790,7 +2838,7 @@ void RsxRenderer::recordDraw(const RsxDraw& draw) {
         vp.point_size * vp.viewport_scale[3] > 1.0f) {
         rsxNoteUnimplemented("state", "point size unavailable");
     }
-    vp.user_clip = raster.user_clip;
+    vp.user_clip = draws_below_ground_ ? 0u : raster.user_clip;
     // The program only writes clip distances on a device with shaderClipDistance. The renderer does not know
     // which slots the program writes, so this can count a draw whose planes have no source.
     if (!context_.hasClipDistance()) {
@@ -3460,6 +3508,7 @@ void RsxRenderer::recordFlip(const RsxFlip& flip) {
         const std::shared_ptr<RenderTarget> target = it->second;
         touch(target);
         if (!syncLayout(*target)) return;
+        if (composed_ == target) recordPictureLook(*target);  // a frame without any text
         last_display_ = target;
         display_width_ = target->image_width;
         display_height_ = target->image_height;
@@ -3523,6 +3572,7 @@ void RsxRenderer::recordFlip(const RsxFlip& flip) {
     if (requested_object_motion && valid()) setObjectMotion(*requested_object_motion);
     if (requested_anisotropy != 0 && valid()) setAnisotropy(requested_anisotropy);
     if (requested_frame_gen && valid()) setFrameGenTarget(*requested_frame_gen);
+    composed_.reset();
     if (frame_gen_ && valid()) frame_gen_->tick();
 }
 

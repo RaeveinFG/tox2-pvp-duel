@@ -1,7 +1,6 @@
 #pragma once
 
-// The title menu's Download Shop entry reads "Versus" in both modes: the title loads its labels while the start
-// screen may still be asking for the mode, and picking the entry in Vanilla switches to Versus
+// The title menu's Download Shop entry reads "Versus" in both modes: picking it in Vanilla switches to Versus
 // (core/versus_title.cpp). Its two label textures (plain and highlighted) are drawn by the runtime: the text is our
 // own artwork, the highlighted version takes the gear icon and the pink streak from the player's own copy of the
 // original label. Nothing of the game is shipped and no game file changes.

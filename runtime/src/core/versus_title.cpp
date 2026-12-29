@@ -21,13 +21,16 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/duel_camera.h"
 #include "core/game_mode.h"
 #include "hle/hle.h"
 #include "core/log.h"
+#include "core/guest_memory.h"
 #include "core/threads.h"
+#include "tox2/field_hold.h"
 #include "tox2/versus_combo.h"
 
 namespace tox2 {
@@ -81,6 +84,96 @@ void dropUnusedFiles(Tox2PpuContext* ctx, std::uint8_t* base) {
     callGuestFunction(ctx, base, kDropUnusedFilesOpd, {});
     *ctx = saved;
     logInfo("VERSUS: files the game no longer used thrown out");
+}
+
+// fn_0028d7d4() takes all enemies off the field and gives back the table of their places: the game calls it when a
+// battle begins. fn_0028dd5c(record, answer) loads that table and puts them out, after a change of map and after a
+// battle. It sets the second byte of the answer while the table is still on its way, and the game asks again. Both only
+// in the state 0x400 of fn_001f0974(), without an event, a menu or a battle: the game asks for the same one before it
+// brings a beaten enemy back.
+constexpr std::uint32_t kTakeEnemiesAwayOpd = 0x0106c840;
+constexpr std::uint32_t kPutEnemiesOutOpd = 0x0106c848;
+constexpr std::uint32_t kArrivalBytes = 0x98;   // the record: the name of the map first, then
+constexpr std::uint32_t kArrivalOnMap = 0x40;   // set on every map
+constexpr std::uint32_t kArrivalBack = 0x94;    // the party comes back from a battle
+constexpr std::uint32_t kArrivalAfresh = 0x95;  // forgets who was picked before, for a new map
+constexpr std::uint32_t kMapNameBytes = 0x20;
+constexpr std::uint32_t kEnemiesStanding = 0x010dcc4c;  // how many
+constexpr std::uint32_t kGameStateOpd = 0x01068be0;
+constexpr std::uint32_t kFieldIsFree = 0x400;
+constexpr std::uint32_t kMapName = 0x010e2cac;  // of the map the party is on
+// Somebody waits for the map to be there with its party (awaitField), and whether it is.
+std::atomic<bool> g_field_awaited{false};
+std::atomic<bool> g_field_there{false};
+std::atomic<bool> g_title_counts{false};
+
+// The title is a map like any other, and a match of a player without a save starts from it. When nobody presses
+// anything it changes to itself every 47 s, behind the Versus pages too, and a battle asked for in that half second
+// would meet the change of map. It never is in the state kFieldIsFree: its menu is one long event. The game keeps what
+// it is doing in a row of bytes, which fn_001f0974() reads as well.
+constexpr std::string_view kTitleMap = "TOW_TTL";
+constexpr std::uint32_t kGameStateCell = 0x37a8;  // below the TOC: the address of those bytes
+constexpr std::uint32_t kScene = 3;               // 1 while the title stands, 2 on the way to another map, 0 between
+constexpr std::uint32_t kMapLoads = 0x11;
+
+bool onTitle(const std::uint8_t* base) {
+    return std::string_view(reinterpret_cast<const char*>(base + kMapName), kTitleMap.size()) == kTitleMap;
+}
+
+bool titleStands(const std::uint8_t* base) {
+    const std::uint32_t state = tox2Read32(base, tox2Read32(base, kGameStateOpd + 4) - kGameStateCell);
+    return onTitle(base) && tox2Read8(base, state + kScene) == 1 && tox2Read8(base, state + kMapLoads) == 0;
+}
+
+void updateFieldEnemies(Tox2PpuContext* ctx, std::uint8_t* base) {
+    const auto* map = reinterpret_cast<const char*>(base + kMapName);
+    const std::uint32_t standing = tox2Read32(base, kEnemiesStanding);
+    const bool away = versusMode() && standing != 0;
+    const int back = away ? -1 : tox2EnemiesLeftOut(map);
+    const bool awaited = g_field_awaited.load();
+    if (!away && back < 0 && !awaited) return;
+    const Tox2PpuContext saved = *ctx;
+    const bool free = (callGuestFunction(ctx, base, kGameStateOpd, {kFieldIsFree}) & 0xff) != 0;
+    if (awaited && (free || (g_title_counts.load() && titleStands(base)))) {
+        g_field_there.store(true);
+        g_field_awaited.store(false);
+    }
+    if (free && away) {
+        callGuestFunction(ctx, base, kTakeEnemiesAwayOpd, {});
+        tox2EnemiesTakenAway(map);
+        logInfo("VERSUS: {} enemies of {} taken off the field", standing, map);
+    } else if (free && back >= 0) {
+        const std::uint32_t record = static_cast<std::uint32_t>(ctx->gpr[1] & ~std::uint64_t{15}) - 0x200;
+        const std::uint32_t answer = record + kArrivalBytes;
+        for (std::uint32_t i = 0; i <= kArrivalBytes; i += 4) tox2Write32(base, record + i, 0);
+        for (std::uint32_t i = 0; i + 1 < kMapNameBytes && map[i] != 0; ++i) tox2Write8(base, record + i, map[i]);
+        tox2Write8(base, record + kArrivalOnMap, 1);
+        tox2Write8(base, record + kArrivalBack, back);
+        tox2Write8(base, record + kArrivalAfresh, back == 0);
+        ctx->gpr[1] = record - 0x10;
+        callGuestFunction(ctx, base, kPutEnemiesOutOpd, {record, answer});
+        if (tox2Read8(base, answer + 1) == 0) {
+            tox2ProtectParty();
+            logInfo("VERSUS: {} enemies of {} are back on the field", tox2Read32(base, kEnemiesStanding), map);
+        }
+    }
+    *ctx = saved;
+}
+
+// Nobody stands on the field from the moment Versus is picked, and everybody is back at once when it is left
+// (RaeveinFG, 2026-12-26). Also takes away a beaten enemy that comes back meanwhile.
+// The enemies run scripts of their own, and one that goes while its script runs stops the game. So the change waits for
+// the place between two frames where the game asks for the system's callbacks.
+void queueFieldEnemies(std::uint8_t* base) {
+    static bool queued = false;  // only the game's thread comes here
+    const bool wanted = versusMode() ? tox2Read32(base, kEnemiesStanding) != 0
+                                     : tox2EnemiesLeftOut(reinterpret_cast<const char*>(base + kMapName)) >= 0;
+    if ((!wanted && !g_field_awaited.load()) || queued) return;
+    queued = true;
+    queueSysutilCall([](Tox2PpuContext* ctx, std::uint8_t* memory) {
+        queued = false;
+        updateFieldEnemies(ctx, memory);
+    });
 }
 
 // fn_000391e4(handle, const float* xyz) sets the position kept behind the actor's position handle (*(actor + 0x50));
@@ -203,6 +296,16 @@ bool isStorePrompt(const std::string& text) { return text.find("PlayStation") !=
 
 }  // namespace
 
+bool titleOnScreen() {
+    const GuestMemory& memory = process().memory;
+    if (!memory.isCommitted(kMapName, kMapNameBytes) || !memory.isCommitted(kGameStateOpd, 8)) return false;
+    const std::uint8_t* const base = memory.base();
+    if (!onTitle(base)) return false;
+    const std::uint32_t cell = tox2Read32(base, kGameStateOpd + 4) - kGameStateCell;
+    if (!memory.isCommitted(cell, 4) || !memory.isCommitted(tox2Read32(base, cell), kMapLoads + 1)) return false;
+    return titleStands(base);
+}
+
 bool handleScriptNative(Tox2PpuContext* ctx, std::uint8_t* base, std::uint32_t index) {
     // Research (TOX2_TRACE_NATIVES=1): logs each script native the first time it is called, and then again after
     // 2 s without it, to find the natives a menu action runs.
@@ -219,6 +322,7 @@ bool handleScriptNative(Tox2PpuContext* ctx, std::uint8_t* base, std::uint32_t i
     // battle calls #1141 itself; the native that brought us here then runs as usual.
     if (index != kStartBattle) {
         dropUnusedFiles(ctx, base);
+        queueFieldEnemies(base);
         runQueuedBattle(ctx, base);
         runQueuedMove(ctx, base);
     }
@@ -241,7 +345,8 @@ bool handleScriptNative(Tox2PpuContext* ctx, std::uint8_t* base, std::uint32_t i
             return false;
         }
         // The entry reads "Versus" in both modes, so in Vanilla it switches the game to Versus (every Versus feature
-        // checks the mode while running) and then opens the Versus menu as usual. Back to Vanilla takes a restart.
+        // checks the mode while running) and then opens the Versus menu as usual. Leaving that menu switches back
+        // (DebugOverlay::leaveVersus).
         if (!versusMode()) {
             setGameMode(GameMode::Versus);
             logInfo("VERSUS: title entry picked in Vanilla, switched to Versus");
@@ -263,6 +368,13 @@ bool battleTestEnabled() {
     static const bool enabled = std::getenv("TOX2_BATTLE_TEST") != nullptr;  // NOLINT(concurrency-mt-unsafe)
     return enabled;
 }
+
+void awaitField(bool title_too) {
+    g_field_there.store(false);
+    g_title_counts.store(title_too);
+    g_field_awaited.store(true);
+}
+bool fieldIsThere() { return g_field_there.load(); }
 
 void requestBattle(const BattleRequest& request) {
     {
@@ -307,7 +419,8 @@ void requestTestBattle() {
 }
 
 void runQueuedBattle(Tox2PpuContext* ctx, std::uint8_t* base) {
-    if (!g_battle_pending.exchange(false)) return;
+    if (!g_battle_pending.load() || (onTitle(base) && !titleStands(base))) return;
+    g_battle_pending.store(false);
     BattleRequest words{};
     {
         const std::lock_guard lock(g_battle_mutex);

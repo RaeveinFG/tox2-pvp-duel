@@ -365,6 +365,20 @@ void testPads() {
     recordDummy(1);
     stopDummyRecording();
     CHECK(!dummyTake());
+    // R1 opens a panel of the game. With L1 it is no menu, and some fighters have it as a button of their own.
+    constexpr std::uint16_t kL1 = padButtonBit(PadButton::L1), kR1 = padButtonBit(PadButton::R1);
+    for (const bool own : {false, true}) {
+        const auto shown = [&](std::uint16_t buttons) {
+            DummySight dummy = sight;
+            dummy.own_r1 = own;
+            recordDummy(1);
+            trainingPads({}, true, {}, dummy, 0);
+            const NetPad moved = trainingPads({.buttons = buttons}, true, {}, dummy, 0).dummy;
+            stopDummyRecording();
+            return moved.buttons;
+        };
+        CHECK(shown(kR1 | kCross) == (own ? kR1 | kCross : kCross) && shown(kL1 | kR1) == (kL1 | kR1));
+    }
     restTrainingDummy();
     CHECK(dummyRecorded(0) == 2);
 }

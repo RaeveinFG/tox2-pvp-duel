@@ -42,6 +42,22 @@ struct OnlineContent {
     Build build;
     CostumeCatalog costumes;  // only those both have are offered: the game quits when a costume's DLC is missing
     std::uint64_t yuri = 0;   // his files, 0 without them; he is offered when both have the same
+    // Everybody this PC has beside the game's own fighters.
+    struct Fighter {
+        std::uint32_t id = 0;  // a number that stands for their id
+        std::string name;
+        std::uint64_t hash = 0;  // their files
+    };
+    std::vector<Fighter> fighters;
+    std::string roster;  // the Roster Sync ID, empty without fighter files
+};
+
+// Somebody who is not the same on both PCs, and so cannot be picked.
+struct FighterDifference {
+    enum class Kind : std::uint8_t { Other, OnlyHere, OnlyThere };  // Other: both have them, from different files
+    std::string name;
+    Kind kind = Kind::Other;
+    bool operator==(const FighterDifference&) const = default;
 };
 
 // Everything a fight is started with, the same on both sides.
@@ -101,6 +117,10 @@ public:
     bool compared() const { return compared_; }
     // The first file that is not the same on both PCs; empty when all are.
     const std::string& differentFile() const { return different_file_; }
+    // The fighters that are not the same on both PCs, once compared(); empty when all are.
+    const std::vector<FighterDifference>& fighterDifferences() const { return fighter_differences_; }
+    const std::string& roster() const { return content_.roster; }
+    const std::string& otherRoster() const { return other_roster_; }
     // The host's Versus build, packed, when this PC has another one; empty when it plays with its own.
     const std::vector<std::uint8_t>& hostBuild() const { return host_build_; }
     // The one both play with.
@@ -119,7 +139,9 @@ public:
 private:
     void send(std::uint8_t kind, const std::vector<std::uint8_t>& content);
     bool take(const Message& message);
+    void sendFighters();
     void sendContent();
+    void compareFighters(const std::vector<OnlineContent::Fighter>& others);
     void sendBuild();
     void compareContent(const std::vector<std::uint64_t>& hashes, std::uint64_t yuri,
                         const std::vector<std::vector<std::uint32_t>>& costumes);
@@ -131,6 +153,8 @@ private:
     bool compared_ = false;
     bool compared_new_ = false;  // this PC's fighter select does not know it yet
     std::string different_file_;
+    std::vector<FighterDifference> fighter_differences_;
+    std::string other_roster_;
     std::uint64_t build_hash_ = 0;
     // Comes in pieces, before the host leaves the first page.
     std::vector<std::uint8_t> host_build_;

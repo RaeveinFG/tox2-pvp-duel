@@ -21,12 +21,13 @@ constexpr std::uint8_t kFlagMultiExtent = 0x80;
 
 struct Index {
     std::filesystem::path image;
-    std::string key;                                           // the image path in the form keyOf() compares
-    std::unordered_map<std::string, detail::ImageNode> nodes;  // by lower-case path below the image, "" for the root
+    std::string key;  // the image path in the form keyOf() compares
+    detail::ImageNodes nodes;
 };
 
 // Mounted before the guest runs and only read afterwards.
 std::unique_ptr<const Index> g_index;
+std::vector<std::unique_ptr<const Index>> g_added;  // by addImage()
 
 char lowerAscii(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
 
@@ -226,20 +227,33 @@ std::expected<void, std::string> mountDiscImage(const std::filesystem::path& ima
 
 void unmountDiscImage() { g_index.reset(); }
 
-std::optional<detail::ImageHit> detail::findInImage(const std::filesystem::path& host) {
-    const Index* index = g_index.get();
-    if (index == nullptr || host.empty()) return std::nullopt;
-    const std::string key = keyOf(host);
+void detail::addImage(const std::filesystem::path& image, ImageNodes nodes) {
+    g_added.push_back(std::make_unique<const Index>(image, keyOf(image), std::move(nodes)));
+}
+
+void detail::removeImages() { g_added.clear(); }
+
+static std::optional<detail::ImageHit> findIn(const Index& index, std::string_view key) {
     std::string_view rest;
-    if (key == index->key) {
-        rest = {};
-    } else if (key.size() > index->key.size() && key.starts_with(index->key) && key[index->key.size()] == '/') {
-        rest = std::string_view(key).substr(index->key.size() + 1);
-    } else {
+    if (key.size() > index.key.size() && key.starts_with(index.key) && key[index.key.size()] == '/') {
+        rest = key.substr(index.key.size() + 1);
+    } else if (key != index.key) {
         return std::nullopt;
     }
-    const auto it = index->nodes.find(std::string(rest));
-    return ImageHit{it == index->nodes.end() ? nullptr : &it->second, index->image};
+    const auto it = index.nodes.find(std::string(rest));
+    return detail::ImageHit{it == index.nodes.end() ? nullptr : &it->second, index.image};
+}
+
+std::optional<detail::ImageHit> detail::findInImage(const std::filesystem::path& host) {
+    if ((g_index == nullptr && g_added.empty()) || host.empty()) return std::nullopt;
+    const std::string key = keyOf(host);
+    if (g_index != nullptr) {
+        if (std::optional<ImageHit> hit = findIn(*g_index, key)) return hit;
+    }
+    for (const std::unique_ptr<const Index>& index : g_added) {
+        if (std::optional<ImageHit> hit = findIn(*index, key)) return hit;
+    }
+    return std::nullopt;
 }
 
 }  // namespace tox2::host

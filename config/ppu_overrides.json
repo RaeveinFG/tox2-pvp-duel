@@ -414,6 +414,76 @@
       "entry": "0x0008e0c8",
       "generated_sha256": "7f206e3d239688df7ee0c990338abcfd1de221f97e6f9cde47bb24f9dfaf7b25",
       "reason": "Nothing comes out of an attack that has touched nobody yet (see tox2HasMissed)"
+    },
+    {
+      "entry": "0x00238ee0",
+      "generated_sha256": "2d4eeb907449cb196447e366ea338ba0a924620e78752aab71c547fdbb28be99",
+      "reason": "every arte has its price for a fighter with a gauge"
+    },
+    {
+      "entry": "0x0008bb38",
+      "generated_sha256": "82326d10334202d9be7c62fdb25d17efdbd80f80d9d202c59c8c03e21803530a",
+      "reason": "nobody changes into the Chromatus form in a duel"
+    },
+    {
+      "entry": "0x00072ab4",
+      "generated_sha256": "67bec991ec181174fd09da0b609172a3f19e44f3bc57c1f664105f7d63af2183",
+      "reason": "the super meter has its own prices in a duel"
+    },
+    {
+      "entry": "0x0005bb94",
+      "generated_sha256": "f925cdc278de3de0b00a1b90991f0974805dffdec23ae0e90a9c5335252a60b7",
+      "reason": "in a duel only the super meter changes TP"
+    },
+    {
+      "entry": "0x0008d04c",
+      "generated_sha256": "43762118a50431378d1c010912cfca98c10d7824188c0c3df49e12238325392b",
+      "reason": "a mystic arte can follow an arte that is cast"
+    },
+    {
+      "entry": "0x00068e24",
+      "generated_sha256": "c9fb4313b338ca91d1620f95947b221c946cb39d8dcd3f78cdaa5bd386737851",
+      "reason": "what the hits of a mystic arte that miss have left, at the end of its scene"
+    },
+    {
+      "entry": "0x00485300",
+      "generated_sha256": "8415ee1b2f186578c505e9f90ca0b9a12bdce191f9f2a99d015c1fd4c4137933",
+      "reason": "the button pictures of the menus"
+    },
+    {
+      "entry": "0x0048696c",
+      "generated_sha256": "f40c0f4629cf3b5570cd13691ab54a62b6c37726e0fe1f4c31b43841c3c2aa86",
+      "reason": "the button pictures of the menus"
+    },
+    {
+      "entry": "0x0038c04c",
+      "generated_sha256": "0f105ae241930644da9669789f1094b94b75fad0bde38eeaf0799d296acec30f",
+      "reason": "the call about the debt waits until Versus is left"
+    },
+    {
+      "entry": "0x0016cf00",
+      "generated_sha256": "9f9150a17a323a0fb7b15721a6f81650702b1787a607538c2274e0fe90f69a7b",
+      "reason": "the battle menu opens the arte select of Versus in a duel"
+    },
+    {
+      "entry": "0x000bf228",
+      "generated_sha256": "32feb567cb7dc58bdac65126b8dda553065a86b6237bd37f3fee9c75e90de9ff",
+      "reason": "Yuri's burst artes: a script asks for the level that goes by his HP"
+    },
+    {
+      "entry": "0x0006f860",
+      "generated_sha256": "9256e866076e546f1c270dd71ef7bdfb1366af378504e3d7d8b73d2b33105300",
+      "reason": "Versus: no recovery in the air from the end of a mystic arte"
+    },
+    {
+      "entry": "0x000685ac",
+      "generated_sha256": "700bcf2c0be366ae98cd185ed2e280b87b6efcdb748df8bfc1ea45c7ed46bb23",
+      "reason": "Versus: no recovery on the ground from the end of a mystic arte"
+    },
+    {
+      "entry": "0x0005d7fc",
+      "generated_sha256": "872d241480069bd83446f134e95ca4f4551ed86f3bf21f0f5a12a8ab3e0bd761",
+      "reason": "Versus: the stars of a stun for whoever waits for the second part of a burst"
     }
   ]
 }

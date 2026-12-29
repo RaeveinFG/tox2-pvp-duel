@@ -81,7 +81,7 @@ func writeFile(t *testing.T, path string, data []byte) {
 // game file is involved.
 type fixture struct {
 	gameDir, pup, hddDir string
-	target               pins.Target
+	target               pins.Region
 	eboot, pupData       []byte
 }
 
@@ -94,7 +94,10 @@ func newFixture(t *testing.T, root string) *fixture {
 		eboot:   randomBytes(t, 3000),
 		pupData: randomBytes(t, 5000),
 	}
-	f.target = pins.Target{TitleID: testTitleID, EbootBin: pinOf(f.eboot), Pup: pinOf(f.pupData)}
+	f.target = pins.Region{
+		Target: pins.Target{TitleID: testTitleID, EbootBin: pinOf(f.eboot), Pup: pinOf(f.pupData)},
+		Folder: "tox2-pvp",
+	}
 	writeFile(t, filepath.Join(f.gameDir, "PS3_GAME", "PARAM.SFO"),
 		buildSFO([][2]string{{"CATEGORY", "DG"}, {"TITLE_ID", testTitleID}, {"VERSION", "01.00"}}))
 	writeFile(t, filepath.Join(f.gameDir, "PS3_GAME", "USRDIR", "EBOOT.BIN"), f.eboot)

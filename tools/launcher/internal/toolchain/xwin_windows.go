@@ -340,5 +340,5 @@ func writeZipMember(f *zip.File, dest string) (err error) {
 	if err := out.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, dest)
+	return fetch.Rename(tmp, dest)
 }

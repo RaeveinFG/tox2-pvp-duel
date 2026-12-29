@@ -91,14 +91,7 @@ public:
         if (kind_ != ChaseShot::Kind::None && shown_for_ < kLongest) {
             ++shown_for_;
             const CameraView view = shownView();
-            away_ = {.at = {view.at[0] - normal.at[0], view.at[1] - normal.at[1], view.at[2] - normal.at[2]},
-                     .yaw = wrapTurn(view.yaw - normal.yaw),
-                     .pitch = view.pitch - normal.pitch,
-                     .distance = view.distance - normal.distance};
-            is_away_ = true;
-            // A new one goes to its first goal at once; from then on it moves.
-            way_back_ = DuelCamera{};
-            way_back_.move({}, {}, 1.0f);
+            comeBackFrom(view, normal);
             return view;
         }
         if (!is_away_) return std::nullopt;
@@ -110,6 +103,19 @@ public:
         is_away_ = turns || away_.at != std::array<float, 3>{};
         if (!is_away_) return std::nullopt;
         return awayFrom(normal);
+    }
+
+    // The picture shows `view` in this frame and not what frame() gave. The way back to the duel's camera, `normal`,
+    // begins there.
+    void comeBackFrom(const CameraView& view, const CameraView& normal) {
+        away_ = {.at = {view.at[0] - normal.at[0], view.at[1] - normal.at[1], view.at[2] - normal.at[2]},
+                 .yaw = wrapTurn(view.yaw - normal.yaw),
+                 .pitch = view.pitch - normal.pitch,
+                 .distance = view.distance - normal.distance};
+        is_away_ = true;
+        // A new one goes to its first goal at once; from then on it moves.
+        way_back_ = DuelCamera{};
+        way_back_.move({}, {}, 1.0f);
     }
 
     // The duel's camera and the light are back at once: the two are at their starts, or something else is shown.
@@ -136,17 +142,6 @@ private:
         float sine;
         float cosine;
     };
-
-    // The same for any angle within half a turn of 0, good to 0.00001.
-    static constexpr float sineOf(float angle) {
-        constexpr float kHalf = std::numbers::pi_v<float>;
-        const float x = angle > kHalf / 2.0f ? kHalf - angle : angle < -kHalf / 2.0f ? -kHalf - angle : angle;
-        const float s = x * x;
-        return x * (0.99999660f + s * (-0.16664824f + s * (0.00830629f - s * 0.00018363f)));
-    }
-    static constexpr float cosineOf(float angle) {
-        return sineOf(std::numbers::pi_v<float> / 2.0f - (angle < 0.0f ? -angle : angle));
-    }
 
     // The height to look at for a point at the height `y`, so much `nearer` than the middle, to be `up` in the picture.
     static float heightFor(const Tilt& tilt, float distance, float y, float nearer, float up) {

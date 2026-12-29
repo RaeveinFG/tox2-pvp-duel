@@ -12,6 +12,7 @@
 #include "imgui.h"
 #include "net/windows_firewall.h"
 #include "overlay/local_vs_model.h"
+#include "overlay/online_lobby.h"
 #include "overlay/online_menu.h"
 #include "overlay/training_page.h"
 
@@ -62,6 +63,9 @@ struct ArteSelectHalf {
     // For a fighter whose artes come out with a motion and a button only: the rows are the shortcuts of the right
     // stick, four without L1 and four with it, and the second tab shows every arte with what starts it.
     bool stick_only = false;
+    // What L1 does on the arte button and the attack button, when it is no arte to pick. These lines then stand where
+    // the first four rows are otherwise, and only the right stick has rows.
+    std::vector<std::array<std::string, 2>> taken = {};
     struct Command {
         std::string arte;
         std::string command;
@@ -95,26 +99,23 @@ void drawOnlineMenu(const OnlineMenu& menu, const OnlineNetworkView& network, On
                     std::string_view enter, std::string_view back, const LocalVsFonts& fonts);
 // Between the pages of an online match, while one side has to wait for the other.
 void drawOnlineWait(const std::string& text, std::string_view note, std::string_view back, const LocalVsFonts& fonts);
+// Before the fighters are picked: who is not the same on both PCs. `rosters`: the Roster Sync ID of this PC and of the
+// other one.
+// A small line in the lower right corner, over whatever is there: the Roster Sync ID.
+void drawCornerLine(const std::string& text, const LocalVsFonts& fonts);
+void drawFighterDifferences(const std::vector<FighterDifference>& differences,
+                            const std::array<std::string, 2>& rosters, const std::string& other, std::string_view enter,
+                            std::string_view back, const LocalVsFonts& fonts);
 // One line on a plain page that hides the game. `appeared` from 0 to 1 while it fades in.
 void drawCover(const std::string& text, float appeared, const LocalVsFonts& fonts);
 
-// The words of the Versus menu, the same in both looks: each row with its explanation, and the steps to a first save
-// (RaeveinFG, 2026-12-23) that a player without one is shown.
+// The words of the Versus menu, the same in both looks: each row with its explanation.
 struct VersusEntryText {
     VersusEntryRow row;
     const char* label;
     const char* note;
 };
 std::array<VersusEntryText, kVersusEntryRowCount> versusEntryTexts(bool in_field);
-inline constexpr std::array<const char*, 2> kVersusSaveWhy = {"Versus needs a save of the story to start from.",
-                                                              "You only have to make it once, in about six minutes:"};
-inline constexpr std::array<const char*, 6> kVersusSaveSteps = {
-        "Pick New Game. On the settings page: Start, then yes.",
-        "Run up to Julius, hit him a few times and let him beat you.",
-        "Skip the scenes with Start. At a choice press L1 or R1.",
-        "Say no to the tutorial and beat the two birds.",
-        "Save at the glowing save point right next to you.",
-        "Return to the title with Start and open Versus again."};
 // The portrait of the fighter `player` picks, by its place among the faces; 0 for a guest who is not in this run.
 std::uint32_t selectFace(const LocalVsModel& model, int player);
 // Two lines about that pick: the version, the guest, or what it takes to have another guest.

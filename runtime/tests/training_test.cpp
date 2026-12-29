@@ -82,8 +82,8 @@ void testDamageByLevel() {
 
 void testDisplay() {
     CHECK(!isDisplay(TrainingOption::MaxAc) && !isDisplay(TrainingOption::AirTech));
-    for (const TrainingOption option :
-         {TrainingOption::FrameMeter, TrainingOption::AttackData, TrainingOption::InputHistory}) {
+    for (const TrainingOption option : {TrainingOption::FrameMeter, TrainingOption::AttackData,
+                                        TrainingOption::InputHistory, TrainingOption::ArteNames}) {
         CHECK(isDisplay(option) && !isShared(option));
         setTrainingChoice(option, 0);
         CHECK(!trainingShows(option) && trainingChoiceText(option) == "Off");
@@ -91,7 +91,7 @@ void testDisplay() {
         CHECK(trainingShows(option) && trainingChoiceText(option) == "On");
         stepTrainingChoice(option, true);
     }
-    CHECK(!trainingShows(TrainingOption::InfiniteTp));
+    CHECK(!trainingShows(TrainingOption::SuperMeter));
 }
 
 void testDummyRules() {
@@ -142,7 +142,15 @@ void testRules() {
     CHECK(pvpTrainingRecover() == kRecoverBoth && !pvpEvenStats() && !pvpInfiniteTp() && pvpDamageAuto());
     CHECK(trainingHpPercent(0) == 100 && trainingHpPercent(1) == 100);
     CHECK(trainingMaxTp() == kTrainingTpByLevel && trainingMaxAc() == kLocalVsStartAc && pvpAcLimit());
-    CHECK(!trainingInstantAc());
+    CHECK(!trainingInstantAc() && !trainingStartsFull());  // the super meter is empty at first
+    setTrainingChoice(TrainingOption::SuperMeter, 0);
+    CHECK(trainingStartsFull() && !pvpInfiniteTp() && trainingChoice(TrainingOption::SuperMeter) == 0);
+    CHECK(trainingChoiceText(TrainingOption::SuperMeter) == "Full after a reset");
+    stepTrainingChoice(TrainingOption::SuperMeter, true);
+    CHECK(pvpInfiniteTp() && trainingChoiceText(TrainingOption::SuperMeter) == "Always full");
+    stepTrainingChoice(TrainingOption::SuperMeter, true);
+    CHECK(!pvpInfiniteTp() && trainingChoiceText(TrainingOption::SuperMeter) == "As in a match");
+    CHECK(trainingRules() == together);
 
     TrainingRules other = together;
     for (std::size_t i = 0; i < other.size(); ++i) {

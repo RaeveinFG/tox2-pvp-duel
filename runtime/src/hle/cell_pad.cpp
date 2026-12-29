@@ -34,6 +34,7 @@
 #include "core/arte_commands.h"
 #include "core/fight_state.h"
 #include "core/game_mode.h"
+#include "core/guest_memory.h"
 #include "core/log.h"
 #include "core/match_clock.h"
 #include "core/match_rounds.h"
@@ -44,10 +45,12 @@
 #include "core/training_frames.h"
 #include "core/training_options.h"
 #include "rsx/rsx_thread.h"
+#include "tox2/menu_buttons.h"
 #include "tox2/ppu_context.h"
 #include "tox2/versus_combo.h"
 #include "hle/hle.h"
 #include "hle/save_dialog_model.h"
+#include "input/held_select.h"
 #include "input/pad_buttons.h"
 #include "lv2/cell_error.h"
 
@@ -206,13 +209,50 @@ std::uint32_t heldBits(const PadPortState& state) {
     return held;
 }
 
+// The buttons both controllers have in the game's settings. While a duel runs the game's own table holds the default for
+// both, and what a pad reports is turned into that first. So the rules of a duel can go by the default buttons, and two
+// PCs in an online fight read the same pads in the same way, whatever each of them has in its settings.
+struct {
+    std::array<BattleButtons, 2> of;
+    bool in_duel = false;
+} g_settings;
+
+// The game keeps a table of 0x100 bytes for each controller: a word per job from +4 on, with these numbers.
+void followButtonSettings(std::uint8_t* base) {
+    constexpr std::uint32_t kTables = 0x010b2b58u, kTableBytes = 0x100u;
+    constexpr std::array<std::uint32_t, BattleButtons::kJobs> kNumbers{0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x26, 0x27};
+    const bool duel = pvpLocalVsDuel();
+    if (!duel && !g_settings.in_duel) return;
+    const GuestMemory& memory = process().memory;
+    const std::uint32_t owner = memory.isCommitted(kTables, 4u) ? tox2Read32(base, kTables) : 0u;
+    const std::uint32_t tables = owner != 0u && memory.isCommitted(owner, 8u) ? tox2Read32(base, owner + 4u) : 0u;
+    if (tables == 0u || !memory.isCommitted(tables, 2u * kTableBytes)) return;
+    if (duel && !g_settings.in_duel) g_settings.of = {};
+    g_settings.in_duel = duel;
+    for (std::uint32_t player = 0; player < g_settings.of.size(); ++player) {
+        const auto word = [&](std::size_t job) { return tables + player * kTableBytes + 4u + kNumbers[job] * 4u; };
+        BattleButtons& own = g_settings.of[player];
+        BattleButtons::Table table{};
+        for (std::size_t job = 0; job < table.size(); ++job) table[job] = tox2Read32(base, word(job));
+        if (duel ? table == BattleButtons::kDefault : own.isDefault() || table != BattleButtons::kDefault) continue;
+        if (duel) {
+            own = BattleButtons(table);
+            logInfo("VERSUS: controller {} has buttons of its own in the game's settings", player + 1u);
+        }
+        for (std::size_t job = 0; job < table.size(); ++job)
+            tox2Write32(base, word(job), duel ? BattleButtons::kDefault[job] : own.table()[job]);
+    }
+}
+
 // What this PC's player adds to the online fight: nothing while one of the program's own menus has the pad.
 net::NetPad ownFightPad() {
     if (g_overlay_holds_pad.load() || g_pad.intercepted) return {};
-    const net::NetPad held = netPadFromState(pollPlayersPad());
-    // Commands and other controls are worked out here, before the pad goes to the other PC.
+    const PadPortState own = pollPlayersPad();
+    // Their own buttons, commands and other controls are worked out here, before the pad goes to the other PC. The
+    // player is the first one in the game's settings, as in the story.
     const std::optional<std::size_t> player = onlinePlayer();
-    if (!player || !pvpLocalVsDuel() || !fightersRunning()) return held;
+    if (!player || !pvpLocalVsDuel() || !fightersRunning()) return netPadFromState(own);
+    const net::NetPad held = netPadFromState(g_settings.of[0].asDefault(own));
     const std::optional<ConnectionView> connection = connectionView();
     return fightControlsPad(*player, held, versusMoment(static_cast<std::uint32_t>(*player)),
                             connection ? static_cast<int>(connection->delay) : 0);
@@ -487,6 +527,7 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
     }
     // The game reads port 0 first each time it wants to know what the players hold.
     if (port == 0) {
+        followButtonSettings(base);
         paceFightFrame();
         if (fightPadsActive()) advanceFightPads(ownFightPad());
     }
@@ -507,6 +548,7 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
         }
     }
     recordOrReplay(port, state);
+    if (port < 2 && !shared && pvpLocalVsDuel() && fightersRunning()) state = g_settings.of[port].asDefault(state);
     if (port < 2 && !shared && pvpLocalVsDuel() && fightersRunning() && !g_overlay_holds_pad.load()) {
         const net::NetPad held = netPadFromState(state);
         // Only a pad that changed is written again: a real one also reports how hard its buttons are pressed.
@@ -549,14 +591,14 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
             if ((digital2 & bit) != 0u) state.button[kPadButtonPressureFirst + index] = 0xff;
         }
     }
-    // Versus: Cross confirms in the game's own menus too (RaeveinFG, 2026-12-22). The game has Circle fixed as its
-    // confirm button, so the two are exchanged except while fighters run, where both are battle buttons. The change
-    // waits until neither is held, so one press never turns into the other. Scripted presses are written for the game.
+    // The game has Circle fixed as its confirm button. Where Cross confirms, the two are exchanged except while
+    // fighters run, where both are battle buttons. The change waits until neither is held, so one press never turns
+    // into the other. Scripted presses are written for the game.
     if (!scripted && !shared) {
         static std::array<bool, kMaxPads> swapped{};
         constexpr std::uint16_t kCrossOrCircle = 0x20u | 0x40u;
         if ((state.button[kPadButtonDigital2] & kCrossOrCircle) == 0u) {
-            swapped[port] = tox2::versusMode() && !tox2::fightersRunning();
+            swapped[port] = tox2MenuButtonsExchanged();
         }
         if (swapped[port]) swapCrossAndCircle(state);
     }
@@ -599,6 +641,16 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
         const bool sticks = (own_digital1 & 0x06u) == 0x06u;
         if (training_duel && sticks && !sticks_down[port]) tox2::requestPvpTrainingReset();
         sticks_down[port] = sticks;
+    }
+    // The story goes on after the Versus menu's Back: Select held brings that menu again (DebugOverlay::updateVersusReturn).
+    if (port < 2 && !shared && tox2::versusRun() && !tox2::versusMode() && !tox2::fightersRunning()) {
+        static std::array<tox2::HeldSelect, 2> selects{};
+        constexpr std::uint16_t kSelect = 0x01u;  // digital1
+        const tox2::HeldSelect::Step select =
+                selects[port].update((raw_digital1 & kSelect) != 0u, std::chrono::steady_clock::now());
+        if (select.asks) tox2::requestVersusMenu();
+        state.button[kPadButtonDigital1] &= ~kSelect;
+        if (select.for_game) state.button[kPadButtonDigital1] |= kSelect;
     }
     // Local VS balance (RaeveinFG, 2026-12-20): a fighter with 0 AC cannot free-run away (L2 held); steps stay. For a
     // fighter with the D-pad controls the run along the line is the only way to go back, so that stays. The PvP
@@ -673,15 +725,18 @@ void padGetData(Tox2PpuContext* ctx, std::uint8_t* base) {
     // Two real players: R1 opens the target panel (the opponent's HP and weak/strong points), which stops the battle;
     // opened and closed again quickly, it still breaks up the other player's combo. So R1 does nothing in a duel,
     // unless L1 is held (L1 + R1 is Ludger's weapon swap). Only a player who trains alone keeps the game's menus.
-    if (tox2::pvpLocalVsDuel() && !tox2::pvpTrainingAlone() && !scripted) {
-        constexpr std::uint16_t kL1 = 0x04u;  // digital2
+    const bool no_menus = tox2::pvpLocalVsDuel() && !tox2::pvpTrainingAlone() && !scripted;
+    constexpr std::uint16_t kL1 = 0x04u;  // digital2
+    // Whose R1 is an extra pickup has had it noted above, and there is nothing in it for the game, not even in training.
+    const bool own_r1 = tox2::pvpLocalVsDuel() && tox2::picksUpWithR1(port);
+    if (own_r1 || (no_menus && (state.button[kPadButtonDigital2] & kL1) == 0u)) {
         constexpr std::uint16_t kR1 = 0x08u;
         constexpr std::size_t kR1Pressure = 9;  // pressure order: right, left, up, down, triangle, circle, cross,
                                                 // square, L1, R1, L2, R2
-        if ((state.button[kPadButtonDigital2] & kL1) == 0u) {
-            state.button[kPadButtonDigital2] &= ~kR1;
-            state.button[kPadButtonPressureFirst + kR1Pressure] = 0;
-        }
+        state.button[kPadButtonDigital2] &= ~kR1;
+        state.button[kPadButtonPressureFirst + kR1Pressure] = 0;
+    }
+    if (no_menus) {
         // No menus once a match runs (RaeveinFG, 2026-12-20): Triangle (the battle menu, digital2 0x10), Start and
         // Select (digital1 0x08 and 0x01) never reach the game. Artes are picked before the match.
         constexpr std::uint16_t kTriangle = 0x10u;
@@ -959,3 +1014,7 @@ void resetCellPad(bool logos_over) {
 }
 
 }  // namespace tox2
+
+extern "C" bool tox2MenuButtonsExchanged(void) {
+    return tox2::enterButtonAssign() == tox2::EnterButtonAssign::Cross && !tox2::fightersRunning();
+}

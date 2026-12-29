@@ -20,10 +20,17 @@ const maxImageSFOSize = 1 << 20
 // launcher takes EBOOT.BIN from it, and the game reads the image itself, so
 // nothing is unpacked. The image stays open until the returned function runs.
 func (f *flow) openDisc(gameDir string) (validate.Disc, func(), error) {
-	want := f.target.TitleID
-	return f.openDiscOf(gameDir, want, func(got string) string {
-		return fmt.Sprintf("The disc image is %s. This launcher builds %s (the Japanese disc) only.", got, want)
-	})
+	return f.openDiscOf(gameDir, f.region.TitleID, f.wrongRegion)
+}
+
+// wrongRegion is the message for a disc this launcher cannot build.
+func (f *flow) wrongRegion(got string) string {
+	var known []string
+	for _, r := range f.regions {
+		known = append(known, fmt.Sprintf("the %s one (%s)", r.Name, r.TitleID))
+	}
+	return fmt.Sprintf("This is another game or another region (%s). The launcher builds Tales of Xillia 2 from %s.",
+		got, strings.Join(known, " or "))
 }
 
 // openDiscOf opens the disc at path, a folder or an .iso, and refuses an image
@@ -55,7 +62,7 @@ func (f *flow) openDiscOf(gameDir, want string, wrong func(got string) string) (
 	if msg := imageTitleProblem(img, want, wrong); msg != "" {
 		return fail(refuse("%s", msg))
 	}
-	f.say("Disc image: %s (read in place, nothing is unpacked)", gameDir)
+	f.say("Disc image: %s (read in place, nothing is unpacked)", f.shown(gameDir))
 	openAt := func(rel string) (validate.ReadAtCloser, int64, error) {
 		r, size, err := img.OpenAt(rel)
 		if err != nil {

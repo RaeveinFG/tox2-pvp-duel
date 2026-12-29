@@ -65,3 +65,11 @@ __pycache__/
 
 # Wrangler's local state and sign-in cache for the relay
 /relay/.wrangler/
+
+# Fighters, outfits and everything else a player makes from their own games. Never shared.
+*.fighter
+/mods/
+localvs-yuri/
+localvs-ines/
+/190/
+/191/

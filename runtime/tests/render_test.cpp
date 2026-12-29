@@ -3424,6 +3424,98 @@ void testRendererFloatSurface(tox2::VkContext& ctx) {
     tox2::rsxUnimplementedReset();
 }
 
+// A frame as the game builds it: a gray quad over the pixels x0..x0 + 16 of a target of its own, which a quad of the
+// display buffer reads, and over that a red quad that reads nothing, in the place of a text.
+std::vector<std::uint8_t> makePictureCapture(std::uint32_t x0) {
+    using namespace tox2::rsx_synthetic;
+    SceneBuilder scene;
+    scene.setSurface();
+    scene.write(tox2::kMethodNv4097SetSurfaceColorAOffset, kFloatOffset);
+    setQuadRenderState(scene);
+    scene.clear(0xFF000000);
+    scene.setFloatAttrib(0, 3, kPositionsOffset);
+    scene.setColorAttrib(3, kColorsOffset);
+    scene.setPrograms(quadPrograms());
+    putSurfaceQuad(scene, x0, x0 + 16);
+    for (std::uint32_t v = 0; v < 4; v++) scene.memory().putWord(1, kColorsOffset + v * 4, 0xFF808080);
+    scene.drawStrip(4);
+
+    scene.write(tox2::kMethodNv4097SetSurfaceColorAOffset, kSurfaceOffset);
+    scene.clear(0xFF000000);
+    setSurfaceTextureState(scene, kFloatOffset, 0x85);
+    putSurfaceQuad(scene, 0, 64);
+    scene.drawStrip(4);
+
+    scene.write(tox2::kMethodNv4097SetTextureControl0, 0);
+    scene.write(tox2::kMethodNv4097SetVertexAttribOutputMask, 1u);
+    scene.write(tox2::kMethodNv4097SetShaderControl, 0x40);
+    scene.setPrograms(quadPrograms());
+    putSurfaceQuad(scene, 0, 8);
+    scene.drawStrip(4);
+    return scene.finish();
+}
+
+// The look goes over the finished picture and under the texts, and the last picture stays in it for a while.
+void testPictureLook(tox2::VkContext& ctx) {
+    tox2::RsxRenderer renderer(ctx, readbackAllOptions());
+    CHECK(renderer.valid());
+    tox2::PictureLook look;
+    renderer.setPictureLook([&look] { return look; });
+    std::vector<std::uint8_t> bgra;
+    std::uint32_t width = 0, height = 0;
+    const auto frame = [&](std::uint32_t x0) {
+        std::vector<tox2::RsxCommand> commands = replaySynthetic(makePictureCapture(x0));
+        renderer.execute(commands);
+        CHECK(renderer.valid() && renderer.readDisplay(bgra, width, height));
+        if (bgra.size() != 64 * 64 * 4) bgra.assign(64 * 64 * 4, 0);
+    };
+    const auto near = [&](std::uint32_t x, std::uint32_t y, int r, int g, int b) {
+        return channelsNear(pixelArgb(bgra, width, x, y), r, g, b, 8);
+    };
+    constexpr std::uint32_t kText = 0xFF400000;
+    frame(20);
+    const std::vector<std::uint8_t> plain = bgra;
+    CHECK(near(28, 32, 0x80, 0x80, 0x80) && near(50, 32, 0, 0, 0) && pixelArgb(bgra, width, 4, 32) == kText);
+    frame(20);
+    CHECK(bgra == plain);  // no look, no change
+
+    // The gray is darker than its own copy only beside the quad: there the copy shows, in its color. What is brighter
+    // stays as it is, and so does the text.
+    look.glows[0] = {.width = 12.0f, .color = {0.0f, 0.5f, 1.0f}, .strength = 1.0f};
+    frame(20);
+    CHECK(near(28, 32, 0x80, 0x80, 0x80) && near(60, 4, 0, 0, 0) && pixelArgb(bgra, width, 4, 32) == kText);
+    const std::uint32_t beside = pixelArgb(bgra, width, 37, 32) & 0xFFFFFFu;
+    CHECK(beside < 0x010000u && (beside & 0xFFu) > 0x10u && (beside >> 8) * 2u <= (beside & 0xFFu) + 2u);
+    // Half as strong, half of the way there; a color above 1 makes the copy brighter than the picture.
+    look.glows[0].strength = 0.5f;
+    frame(20);
+    CHECK(channelsNear(pixelArgb(bgra, width, 37, 32), 0, static_cast<int>(beside >> 9),
+                       static_cast<int>(beside & 0xFFu) / 2, 3));
+    look.glows[1] = {.width = 0.5f, .color = {1.5f, 1.0f, 3.0f}, .strength = 1.0f};
+    frame(20);
+    CHECK(near(28, 32, 0xC0, 0x80, 0xFF));
+
+    // Half of the last picture stays. The first one with that look has none before it.
+    look = {.again = 0.5f, .size = 1.0f};
+    frame(20);
+    CHECK(near(28, 32, 0x80, 0x80, 0x80));
+    frame(40);
+    CHECK(near(28, 32, 0x40, 0x40, 0x40) && near(48, 32, 0x40, 0x40, 0x40));
+    CHECK(pixelArgb(bgra, width, 4, 32) == kText);
+    frame(40);
+    CHECK(near(28, 32, 0x20, 0x20, 0x20) && near(48, 32, 0x60, 0x60, 0x60));
+    // Larger, it runs to the edges.
+    look.size = 1.25f;
+    frame(40);
+    CHECK(near(59, 32, 0x30, 0x30, 0x30));
+    look = {};
+    frame(20);
+    CHECK(bgra == plain);
+    look = {.again = 0.5f, .size = 1.0f};
+    frame(20);
+    CHECK(near(48, 32, 0, 0, 0));  // what was there before the pause does not come back
+}
+
 // Two 24-bit depth values with their stencil: the Z24S8 word read as A8R8G8B8 is A = depth bits 23..16,
 // R = 15..8, G = 7..0, B = stencil.
 constexpr std::uint32_t kDepthFirst = 0x123456, kStencilFirst = 0x78;
@@ -8320,6 +8412,7 @@ int main() {
     testClearPassMerging(*ctx);
     testRendererVolumeTextures(*ctx);
     testRendererFloatSurface(*ctx);
+    testPictureLook(*ctx);
     testRendererDepthTexture(*ctx);
     testImagePool(*ctx);
     testRendererImageCreationCounters(*ctx);

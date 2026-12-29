@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "core/log.h"
+#include "core/region.h"
 #include "core/threads.h"
 #include "hle/hle.h"
 #include "hle/save_dialog.h"
@@ -30,6 +31,8 @@
 #include "tox2/ppu_context.h"
 
 namespace {
+
+constexpr bool kEnglish = tox2::kRegion.english;
 
 int g_passed;
 int g_failed;
@@ -397,13 +400,14 @@ void testSaveConfirmText() {
 
 void testSaveErrorText() {
     const auto no_space = tox2::saveErrorText(-1, 12, "");
-    CHECK(no_space.has_value() && *no_space == "空き容量が足りません。\n\n必要な空き容量：12 KB");
+    CHECK(no_space.has_value() && *no_space == (kEnglish ? "There is not enough free space.\n\nSpace needed: 12 KB"
+                                                              : "空き容量が足りません。\n\n必要な空き容量：12 KB"));
     const auto failure = tox2::saveErrorText(-2, 0, "");
-    CHECK(failure.has_value() && *failure == "セーブまたはロードに失敗しました。");
+    CHECK(failure.has_value() && *failure == (kEnglish ? "Saving or loading failed." : "セーブまたはロードに失敗しました。"));
     const auto broken = tox2::saveErrorText(-3, 0, "");
-    CHECK(broken.has_value() && *broken == "セーブデータが壊れています。");
+    CHECK(broken.has_value() && *broken == (kEnglish ? "The save data is damaged." : "セーブデータが壊れています。"));
     const auto no_data = tox2::saveErrorText(-4, 0, "");
-    CHECK(no_data.has_value() && *no_data == "セーブデータが見つかりません。");
+    CHECK(no_data.has_value() && *no_data == (kEnglish ? "No save data was found." : "セーブデータが見つかりません。"));
     const auto invalid = tox2::saveErrorText(-5, 0, "custom message");
     CHECK(invalid.has_value() && *invalid == "custom message");
     const auto invalid_empty = tox2::saveErrorText(-5, 0, "");

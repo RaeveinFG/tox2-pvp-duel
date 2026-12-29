@@ -49,7 +49,7 @@ func TestLoadTarget(t *testing.T) {
 	if got != want {
 		t.Fatalf("LoadTarget() = %+v, want %+v", got, want)
 	}
-	if got.TitleID != "BLJS10188" || got.EbootBin.Size <= 0 || got.Pup.Size <= 0 {
+	if got.TitleID != "BLJS10188" || got.EbootBin.Size <= 0 || got.Pup.Size <= 0 || got.PupVersion != "4.93" {
 		t.Fatalf("unexpected target: %+v", got)
 	}
 }
@@ -57,12 +57,12 @@ func TestLoadTarget(t *testing.T) {
 func TestParseTarget(t *testing.T) {
 	sum := strings.Repeat("ab", 32)
 	ok := `{"title_id":"X","eboot_bin":{"size":1,"sha256":"` + sum + `"},` +
-		`"pup":{"size":2,"sha256":"` + strings.ToUpper(sum) + `"},"other":{"size":9}}`
+		`"pup":{"firmware":"4.93","size":2,"sha256":"` + strings.ToUpper(sum) + `"},"other":{"size":9}}`
 	got, err := ParseTarget([]byte(ok))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Target{TitleID: "X", EbootBin: FilePin{1, sum}, Pup: FilePin{2, sum}}
+	want := Target{TitleID: "X", EbootBin: FilePin{1, sum}, Pup: FilePin{2, sum}, PupVersion: "4.93"}
 	if got != want {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}

@@ -22,6 +22,7 @@
 #include "render/frame_gen.h"
 #include "render/frame_gen_runtime.h"
 #include "render/image_pool.h"
+#include "render/picture_look_pass.h"
 #include "render/present_overlay.h"
 #include "render/render_scale.h"
 #include "render/vk_context.h"
@@ -339,6 +340,10 @@ public:
     // before the first flip.
     void setPresentOverlay(PresentOverlay* overlay) { overlay_ = overlay; }
 
+    // Asked in every frame how its picture is to look. The look goes over the finished 3D picture and under the texts
+    // that the game draws last. Call before the first flip.
+    void setPictureLook(PictureLookSource source) { picture_look_ = std::move(source); }
+
     // Logs the frame generation totals of the run, once. The process ends without destructors, so the stop path calls
     // it. Any thread.
     void logFrameGenSummary() {
@@ -641,6 +646,15 @@ private:
     Presenter::Target present_target_;  // acquired for the frame being recorded
     bool present_pending_ = false;      // present_target_ is valid and its submit has not been queued yet
     PresentOverlay* overlay_ = nullptr;
+
+    // Sees every draw before it is recorded, to find the place for the look of the picture.
+    void followPicture(const RsxDraw& draw, const std::shared_ptr<RenderTarget>& color);
+    void recordPictureLook(RenderTarget& picture);
+    PictureLookSource picture_look_;
+    bool draws_below_ground_ = false;  // PictureLook::below_ground of the last picture
+    std::unique_ptr<PictureLookPass> picture_look_pass_;
+    // The target that this frame's 3D picture has been put together in, until the look is on it.
+    std::shared_ptr<RenderTarget> composed_;
 
     bool has_flip_ = false;
     // The target the last flip showed, for presentIdle(); null when that flip was black. Held so the image stays alive

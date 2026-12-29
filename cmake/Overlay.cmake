@@ -68,6 +68,7 @@ function(tox2_overlay_add)
   tox2_overlay_add_imgui()
 
   add_library(tox2_overlay STATIC
+    runtime/src/overlay/arte_names.cpp
     runtime/src/overlay/chase_mark.cpp
     runtime/src/overlay/debug_overlay.cpp
     runtime/src/overlay/game_look.cpp
@@ -114,6 +115,9 @@ function(tox2_overlay_add)
     runtime/src/core/chase_look.cpp)
   target_compile_options(tox2_local_vs_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
   target_include_directories(tox2_local_vs_tests PRIVATE ${CMAKE_SOURCE_DIR}/runtime/src)
+  # The release of the game (core/region.h), without linking the core.
+  set(core_definitions $<TARGET_PROPERTY:tox2_runtime_core,INTERFACE_COMPILE_DEFINITIONS>)
+  target_compile_definitions(tox2_local_vs_tests PRIVATE ${core_definitions})
   add_test(NAME local_vs COMMAND tox2_local_vs_tests)
   set_tests_properties(local_vs PROPERTIES PASS_REGULAR_EXPRESSION "local vs tests: [0-9]+ passed, 0 failed")
 
@@ -123,6 +127,7 @@ function(tox2_overlay_add)
   target_link_libraries(tox2_online_lobby_tests PRIVATE zlibstatic)
   target_compile_options(tox2_online_lobby_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)
   target_include_directories(tox2_online_lobby_tests PRIVATE ${CMAKE_SOURCE_DIR}/runtime/src)
+  target_compile_definitions(tox2_online_lobby_tests PRIVATE ${core_definitions})
   add_test(NAME online_lobby COMMAND tox2_online_lobby_tests)
   set_tests_properties(online_lobby PROPERTIES
     PASS_REGULAR_EXPRESSION "online lobby tests: [0-9]+ passed, 0 failed")

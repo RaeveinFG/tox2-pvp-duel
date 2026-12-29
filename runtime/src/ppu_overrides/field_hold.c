@@ -12,7 +12,7 @@ enum { kEventKind = 8, kPartyTouched = 5 };
 
 TOX2_PPU_FUNC(fn_0031ef28_generated);
 TOX2_PPU_FUNC(fn_0031ef28) {
-    if (!tox2FieldHeld()) TOX2_TAIL(fn_0031ef28_generated);
+    if (tox2EnemiesMayTouch()) TOX2_TAIL(fn_0031ef28_generated);
     if (tox2Read32(base, (uint32_t)ctx->gpr[7] + kEventKind) != kPartyTouched) TOX2_TAIL(fn_0031ef28_generated);
     TOX2_ENTER(0x0031ef28u);
     ctx->gpr[3] = 0;
@@ -26,12 +26,24 @@ TOX2_PPU_FUNC(fn_0038a918) {
     TOX2_ENTER(0x0038a918u);
 }
 
-// fn_0028bca4() picks who stands on the map that the party has just come to, or come back to from a battle, and makes
-// them. Its caller uses no result. Everything else that deals with these enemies goes through the list of those who
-// stand there, which stays empty without it.
+// The call about the debt does not come through that function. fn_0038c04c is a job that runs in every frame on the
+// field, waits until the party has the money for the next payment, and then opens the phone and goes on until it is
+// closed. While a page of Versus has the field it may not begin; one that has begun is not stopped.
+TOX2_PPU_FUNC(fn_0038c04c_generated);
+TOX2_PPU_FUNC(fn_0038c04c) {
+    enum { kPhone = 0x010b79f4u, kCallRuns = 1u };  // the address of the phone's state, and a byte in it
+    if (!tox2FieldHeld() || tox2Read8(base, tox2Read32(base, kPhone) + kCallRuns) != 0u)
+        TOX2_TAIL(fn_0038c04c_generated);
+    TOX2_ENTER(0x0038c04cu);
+}
+
+// fn_0028bca4(name of the map, back) picks who stands on the map that the party has just come to, or come back to from
+// a battle, and makes them. Its caller uses no result. Everything else that deals with these enemies goes through the
+// list of those who stand there, which stays empty without it.
 TOX2_PPU_FUNC(fn_0028bca4_generated);
 TOX2_PPU_FUNC(fn_0028bca4) {
-    if (tox2FieldHasEnemies()) TOX2_TAIL(fn_0028bca4_generated);
+    const char* map = (const char*)(base + (uint32_t)ctx->gpr[3]);
+    if (tox2EnemiesMayCome(map, (uint32_t)ctx->gpr[4] != 0)) TOX2_TAIL(fn_0028bca4_generated);
     TOX2_ENTER(0x0028bca4u);
 }
 

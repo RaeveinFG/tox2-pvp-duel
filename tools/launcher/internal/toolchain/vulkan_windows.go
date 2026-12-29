@@ -163,12 +163,12 @@ func replaceDir(dir, dest string) error {
 		return err
 	}
 	hadOld := true
-	if err := os.Rename(dest, old); errors.Is(err, fs.ErrNotExist) {
+	if err := fetch.Rename(dest, old); errors.Is(err, fs.ErrNotExist) {
 		hadOld = false
 	} else if err != nil {
 		return err
 	}
-	if err := os.Rename(dir, dest); err != nil {
+	if err := fetch.Rename(dir, dest); err != nil {
 		if hadOld {
 			os.Rename(old, dest)
 		}

@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "core/game_archive.h"
+#include "core/region.h"
 
 namespace tox2 {
 
@@ -18,9 +19,7 @@ namespace {
 using Strings = std::unordered_map<std::string, std::string>;
 
 constexpr std::uint32_t kWeaponItems = 0x7ca3b20b;
-constexpr std::uint32_t kWeaponNames = 0xf06a3597;
 constexpr std::uint32_t kVisualItems = 0x78dfb206;  // costumes, hair and attachments
-constexpr std::uint32_t kVisualNames = 0x8d88248b;
 
 // An item list: a count at 4, then records of one size from 8. Word 0 is the item's id; words 1 and 2 are the offsets,
 // each from its own field, of the item's key and of its name's key in the string table.
@@ -201,42 +200,47 @@ std::vector<GameWeapon> loadGameWeapons(const std::filesystem::path& usrdir) {
 std::vector<GameWeapon> loadGameWeapons(GameArchive& archive) {
     const auto items = archive.readHash(kWeaponItems);
     if (!items) return {};
-    const auto strings = archive.readHash(kWeaponNames);
+    const auto strings = archive.readHash(kRegion.weapon_names);
     return readWeaponItems(*items, strings ? *strings : std::vector<std::uint8_t>{});
 }
 
-std::vector<GameCostume> loadGameCostumes(const std::filesystem::path& usrdir, const std::filesystem::path& dlc_dir) {
+std::vector<GameCostume> loadGameCostumes(const std::filesystem::path& usrdir, const std::filesystem::path& dlc_dir,
+                                          const CostumePacks& more) {
     GameArchive archive;
     if (!archive.openInstall(usrdir)) return {};
     const auto items = archive.readHash(kVisualItems);
     if (!items) return {};
-    const auto strings = archive.readHash(kVisualNames);
+    const auto strings = archive.readHash(kRegion.visual_names);
     std::vector<GameCostume> costumes = readCostumeItems(*items, strings ? *strings : std::vector<std::uint8_t>{});
 
-    std::vector<std::pair<std::uint32_t, std::filesystem::path>> packs;
+    CostumePacks packs = more;
     std::error_code ec;
     for (const auto& entry : std::filesystem::directory_iterator(dlc_dir, ec)) {
         const std::string name = entry.path().filename().string();
         std::uint32_t number = 0;
         const auto parsed = std::from_chars(name.data(), name.data() + name.size(), number);
         if (parsed.ec == std::errc{} && parsed.ptr == name.data() + name.size() && number != 0) {
-            packs.emplace_back(number, entry.path());
+            packs.emplace(number, entry.path());
         }
     }
-    std::ranges::sort(packs);
     for (const auto& [number, folder] : packs) {
         GameArchive pack;
         if (!pack.open(folder / "FILEHEADER.EDAT", folder / "TLFILE.EDAT")) continue;
         // The texts of the language the game runs in, then the English ones for what is missing there.
         Strings names;
+        Strings english;
         Strings every_language;
         for (const std::string_view language : kLanguages) {
             for (const auto& table : pack.readAll(language)) {
                 Strings texts = readStringTable(table);
                 for (const auto& [key, text] : texts) every_language[key] += text + '\n';
-                if (language == "SDBJPN" || language == "SDBENG") names.merge(texts);
+                if (language == kRegion.texts)
+                    names.merge(texts);
+                else if (language == "SDBENG")
+                    english.merge(texts);
             }
         }
+        names.merge(english);
         for (const auto& list : pack.readAll("ITMDB")) {
             costumes.append_range(costumesOf(ItemList(list, kVisualRecord), names, every_language, number));
         }

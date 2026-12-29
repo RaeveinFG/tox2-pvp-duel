@@ -129,6 +129,39 @@ void comparesTheFiles() {
     CHECK(players.lobbies[kGuest].compared() && players.lobbies[kGuest].differentFile() == "weapons");
 }
 
+// The fighters that both have beside the game's own ones: the same, other files, or only on one side.
+void saysWhichFightersDiffer() {
+    using Kind = tox2::FighterDifference::Kind;
+    tox2::OnlineContent hosts = contentOf(2, 0, {1});
+    hosts.fighters = {{.id = 1, .name = "Yuri", .hash = 10}, {.id = 2, .name = "Ines", .hash = 20}};
+    hosts.roster = "0123ABCD";
+    tox2::OnlineContent guests = hosts;
+    guests.roster = "4567EF01";
+    TwoPlayers same;
+    same.lobbies = {OnlineLobby(true, hosts), OnlineLobby(false, guests)};
+    for (OnlineLobby& lobby : same.lobbies) lobby.open();
+    same.run(20);
+    CHECK(same.fits && same.lobbies[kGuest].compared() && same.lobbies[kGuest].fighterDifferences().empty());
+    CHECK(same.lobbies[kHost].roster() == "0123ABCD" && same.lobbies[kHost].otherRoster() == "4567EF01");
+
+    guests.fighters = {{.id = 1, .name = "Yuri", .hash = 11},
+                       {.id = 3, .name = std::string("N\xc3\xa9w ") + std::string(60, 'x'), .hash = 30}};
+    guests.roster = {};
+    TwoPlayers other;
+    other.lobbies = {OnlineLobby(true, hosts), OnlineLobby(false, guests)};
+    for (OnlineLobby& lobby : other.lobbies) lobby.open();
+    CHECK(other.lobbies[kHost].fighterDifferences().empty());
+    other.run(20);
+    CHECK(other.fits && other.lobbies[kHost].compared() && other.lobbies[kHost].otherRoster().empty());
+    // Letters that the fonts may not have are not shown, and a long name is cut.
+    const std::string cut = "N??w " + std::string(19, 'x');
+    CHECK((other.lobbies[kHost].fighterDifferences() == std::vector<tox2::FighterDifference>{{"Yuri", Kind::Other},
+                                                                                             {"Ines", Kind::OnlyHere},
+                                                                                             {cut, Kind::OnlyThere}}));
+    const std::vector<tox2::FighterDifference>& there = other.lobbies[kGuest].fighterDifferences();
+    CHECK(there.size() == 3 && there[2] == (tox2::FighterDifference{"Ines", Kind::OnlyThere}));
+}
+
 // The Versus builds of two saves: the guest gets the host's, and has it before the fighters can be picked.
 void hostsBuildGoesToTheGuest() {
     std::vector<std::uint8_t> build(3000);
@@ -188,6 +221,17 @@ void offersWhatBothHave() {
     CHECK(players.selects[kHost].pick(kHost).row == SelectRow::Costume);
     players.press(kHost, SelectAction::Right);
     CHECK(players.selects[kHost].pick(kHost).costume_index == 1);
+    // How a guest is played goes along with the pick.
+    for (LocalVsModel& select : players.selects) select.setInputChoice(true, 0);
+    tox2::PlayerPick tales = players.selects[kHost].pick(kHost);
+    tales.inputs = tox2::InputStyle::Tales;
+    const tox2::PlayerPick before = players.selects[kHost].pick(kHost);
+    CHECK(players.selects[kHost].setPick(kHost, tales));
+    players.run(20);
+    CHECK(players.selects[kGuest].pick(kHost).inputs == tox2::InputStyle::Tales);
+    CHECK(players.selects[kHost].setPick(kHost, before));
+    players.run(20);
+    CHECK(players.selects[kGuest].pick(kHost).inputs == tox2::InputStyle::Command);
     CHECK(players.selects[kHost].costume(kHost) != nullptr && players.selects[kHost].costume(kHost)->item == 3);
     players.press(kHost, SelectAction::Right);
     CHECK(players.selects[kHost].pick(kHost).costume_index == 0);
@@ -630,6 +674,7 @@ void contentCountsOnce() {
 
 int main() {
     comparesTheFiles();
+    saysWhichFightersDiffer();
     hostsBuildGoesToTheGuest();
     packedBytesComeBack();
     offersWhatBothHave();

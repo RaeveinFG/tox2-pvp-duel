@@ -163,7 +163,10 @@ function(tox2_runtime_add_core)
     runtime/src/core/fight_music.cpp
     runtime/src/core/versus_title.cpp
     runtime/src/core/chase_look.cpp
+    runtime/src/core/fighter_packages.cpp
     runtime/src/core/guest_fighter.cpp
+    runtime/src/core/load_list.cpp
+    runtime/src/core/zip_file.cpp
     runtime/src/core/restart.cpp
     runtime/src/core/versus_labels.cpp
     runtime/src/core/elf_loader.cpp
@@ -323,6 +326,19 @@ function(tox2_runtime_add_core)
   # on it, so every translation unit that includes those headers must see the same value (core/build_config.h).
   target_compile_definitions(tox2_runtime_core PUBLIC
     TOX2_RSX_WRITE_WATCH=$<IF:$<BOOL:${TOX2_RSX_WRITE_WATCH}>,1,0>)
+  # PUBLIC and always 0 or 1 as well: the release of the game, for core/region.h.
+  set(target_json "${CMAKE_SOURCE_DIR}/config/target.json")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${target_json}")
+  file(READ "${target_json}" target_text)
+  string(JSON title_id GET "${target_text}" title_id)
+  if(title_id STREQUAL "BLJS10188")
+    set(north_america 0)
+  elseif(title_id STREQUAL "BLUS31397")
+    set(north_america 1)
+  else()
+    message(FATAL_ERROR "TOX2: core/region.h does not know the release ${title_id} of config/target.json")
+  endif()
+  target_compile_definitions(tox2_runtime_core PUBLIC TOX2_REGION_NORTH_AMERICA=${north_america})
 
   add_executable(tox2_runtime_tests runtime/tests/runtime_core_test.cpp)
   target_compile_options(tox2_runtime_tests PRIVATE ${TOX2_ARCH_FLAGS} -Wall -Wextra)

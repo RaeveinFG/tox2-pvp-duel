@@ -39,7 +39,12 @@
 
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "core/guest_memory.h"
+#include "core/region.h"
+#include "hle/hle.h"
 #include "hle/save_dialog_text.h"
+#include "input/keyboard_pad.h"
+#include "input/pad_buttons.h"
 #include "overlay/debug_overlay.h"
 #include "overlay/imgui_context.h"
 #include "overlay/overlay_model.h"
@@ -47,6 +52,7 @@
 #include "overlay/overlay_sources.h"
 #include "overlay/overlay_stack.h"
 #include "overlay/save_dialog_overlay.h"
+#include "overlay/start_screen.h"
 #include "overlay/ui_font.h"
 #include "render/frame_dump.h"
 #include "render/vk_renderer.h"
@@ -1520,7 +1526,7 @@ void testDialogCodePoints() {
     bool ascii = true;
     for (ImWchar c = 0x20; c <= 0x7E; ++c) ascii = ascii && points.count(c) == 1;
     CHECK(ascii);
-    CHECK(points.count(0x30BB) == 1);  // セ
+    CHECK((points.count(0x30BB) == 1) == !tox2::kRegion.english);  // セ, only in the Japanese constants
     CHECK(points.count(0x96E3) == 1);  // 難, only in the row title
     CHECK(points.count(0x30C6) == 1);  // テ
     CHECK(points.count('\n') == 0);
@@ -1908,6 +1914,102 @@ void testWin32Input(tox2::VkContext& ctx, OffscreenTarget& target) {
     DestroyWindow(hwnd);
 }
 #endif
+
+// The hint at the start shows by itself, and no press reaches the game until one has closed it. There is no game
+// install here, so it is drawn on its panel.
+void testStartHint(tox2::VkContext& ctx, OffscreenTarget& target) {
+    tox2::setLogSink([](std::string_view) {});
+    tox2::resetCellPad();
+    const auto pad = std::make_shared<tox2::KeyboardPadState>();
+    tox2::setPadProvider(tox2::makeKeyboardPadProvider(pad));
+    const auto hold = [&](tox2::PadButton button, bool down) {
+        pad->setButtons(tox2::InputSource::Script, tox2::padButtonBit(button), down,
+                        tox2::KeyboardPadState::Clock::now());
+    };
+    // The game's side: it reads its pad once a frame, and `seen` is every button it was ever told about.
+    tox2::Process& process = tox2::process();
+    CHECK(process.memory.reserve());
+    std::uint8_t* const base = process.memory.base();
+    const std::uint32_t data = process.main.allocate(0x10000, 0x10000);
+    const Tox2ImportInfo imports[] = {{0x00800000, 0x1cf98800, "sys_io", "cellPadInit"},
+                                      {0x00800010, 0x8b72cda1, "sys_io", "cellPadGetData"}};
+    tox2::installImports(imports, std::size(imports));
+    const auto guest = std::make_unique<Tox2PpuContext>();
+    const auto call = [&](std::uint32_t import, std::uint64_t a, std::uint64_t b) {
+        guest->gpr[3] = a;
+        guest->gpr[4] = b;
+        tox2HleCall(guest.get(), base, import);
+        CHECK(guest->gpr[3] == 0);
+    };
+    call(0, 4, 0);
+    unsigned seen = 0;
+    tox2::RendererStats stats;
+    const auto frames = [&](tox2::DebugOverlay& overlay, int count) {
+        for (int i = 0; i < count; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the longest step the overlay's clock takes
+            ++stats.flips;
+            if (overlay.wantsDraw()) CHECK(target.drawOnce(overlay, stats));
+            call(1, 0, data);
+            if (tox2Read32(base, data) != 0) seen |= tox2Read16(base, data + 4 + 2 * tox2::kPadButtonDigital2);
+        }
+    };
+    const auto shows = [&] {
+        return target.anyLit(kTargetWidth / 2 - 100, kTargetHeight / 2 - 40, kTargetWidth / 2 + 100, kTargetHeight / 2);
+    };
+    const auto withheld = [](tox2::DebugOverlay& overlay, std::uint32_t scan_code) {
+        return overlay.onWindowMessage(keyMessage(kKeyDown, scan_code)).withhold_key;
+    };
+    constexpr std::uint32_t kEsc = 0x01, kEnter = 0x1C, kCtrl = 0x1D, kShift = 0x2A, kZ = 0x2C, kAlt = 0x38,
+                            kSpace = 0x39, kCapsLock = 0x3A, kF9 = 0x43;
+    {
+        tox2::DebugOverlay overlay(ctx, makeFakeSources());
+        overlay.attachWindow(nullptr);
+        CHECK(!overlay.wantsDraw());
+        tox2::startHint().ask();
+        CHECK(overlay.wantsDraw());
+        // Every key but those of the system and of the overlay's own shortcuts. These come too early to close it.
+        for (const std::uint32_t key : {kEsc, kEnter, kZ, kSpace}) CHECK(withheld(overlay, key));
+        for (const std::uint32_t key : {kCtrl, kShift, kAlt, kCapsLock, kF9}) CHECK(!withheld(overlay, key));
+#if defined(_WIN32)
+        constexpr std::uint32_t kExtended = 0x100;  // in the message: the scan codes 0xe048, 0xe01c and 0xe038
+        CHECK(withheld(overlay, kExtended | 0x48) && withheld(overlay, kExtended | kEnter));
+        CHECK(!withheld(overlay, kExtended | kAlt));
+#endif
+        CHECK(!overlay.onWindowMessage(keyMessage(kKeyUp, kZ)).withhold_key);  // it may have gone down before the hint
+        hold(tox2::PadButton::Cross, true);                                    // held since before it showed
+        frames(overlay, 8);
+        CHECK(overlay.wantsDraw() && shows() && !target.anyLit(0, 0, kTargetWidth - 1, kTargetHeight / 4));
+        hold(tox2::PadButton::Cross, false);
+        frames(overlay, 1);
+        CHECK(tox2::startHint().takesPresses());
+        // The press that closes it is not the game's, however long the button stays down.
+        hold(tox2::PadButton::Circle, true);
+        frames(overlay, 1);
+        CHECK(!tox2::startHint().takesPresses());
+        frames(overlay, 4);
+        CHECK(!overlay.wantsDraw() && !overlay.failed() && !withheld(overlay, kZ) && seen == 0);
+        hold(tox2::PadButton::Circle, false);
+        frames(overlay, 1);
+        hold(tox2::PadButton::Triangle, true);
+        frames(overlay, 1);
+        CHECK(seen == 0x10);  // Triangle: the game has its pad back
+        hold(tox2::PadButton::Triangle, false);
+    }
+    {
+        // A key closes it as well.
+        tox2::DebugOverlay overlay(ctx, makeFakeSources());
+        overlay.attachWindow(nullptr);
+        tox2::startHint().ask();
+        frames(overlay, 7);
+        CHECK(overlay.wantsDraw() && withheld(overlay, kZ));
+        frames(overlay, 4);
+        CHECK(!overlay.wantsDraw() && !overlay.failed() && !withheld(overlay, kZ));
+    }
+    process.main.free(data);
+    tox2::setPadProvider(nullptr);
+    tox2::resetCellPad();
+    tox2::setLogSink({});
+}
 
 // Destroying an overlay while its own context is current must leave no freed context current afterwards.
 void testShutdownInsideScope(tox2::VkContext& ctx, OffscreenTarget& target) {
@@ -2357,6 +2459,7 @@ void testOverlayRecording(tox2::VkContext& ctx) {
     testWin32Input(ctx, target);
 #endif
     testShutdownInsideScope(ctx, target);
+    testStartHint(ctx, target);
     testSaveDialogOverlay(ctx, target);
     testSaveDialogIcons(ctx, target);
 

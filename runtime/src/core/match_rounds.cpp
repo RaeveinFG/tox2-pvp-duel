@@ -124,7 +124,6 @@ void endMatchFlow() {
     Match& m = match();
     const std::lock_guard lock(m.mutex);
     m.flow.end();
-    setPvpTpHold(false);
 }
 
 void setRoundPose(std::size_t player, std::uint32_t actor, RoundPose pose) {
@@ -177,8 +176,6 @@ void advanceMatchFlow(const std::uint8_t* base, std::uint32_t actors) {
     for (std::size_t player = 0; player < 2; ++player) {
         setRoundPose(player, actors + slots[player] * kActorSize, view.poses[player]);
     }
-    // The taunt at "ROUND 1" gives TP back: TP stays as it was until the players fight.
-    setPvpTpHold(view.holds_tp);
     if (view.phase != before) logInfo("MATCH: {} (round {})", phaseName(view.phase), view.round);
 }
 

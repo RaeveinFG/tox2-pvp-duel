@@ -60,7 +60,6 @@ struct MatchView {
     std::uint32_t round = 1;
     bool holds_pads = false;  // the game sees both pads without a press ...
     bool taunting = false;    // ... or only the taunt button held on both
-    bool holds_tp = false;    // the taunt gives TP, which the round's start must not
     bool holds_hp = false;    // a round is decided and the next is not open: what is still in the air takes no HP
     bool intro_line = false;  // Yuri's line is up
     std::optional<std::uint32_t> ko_line;  // the player who was knocked out, while their words are up

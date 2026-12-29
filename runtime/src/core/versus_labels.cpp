@@ -9,8 +9,11 @@
 #include <mutex>
 #include <vector>
 
+#include "core/game_archive.h"
 #include "core/game_faces.h"
 #include "core/log.h"
+#include "core/region.h"
+#include "hle/hle.h"
 
 namespace tox2 {
 namespace {
@@ -18,13 +21,15 @@ namespace {
 constexpr std::uint32_t kWidth = 448;
 constexpr std::uint32_t kHeight = 40;
 constexpr std::size_t kLabelBytes = std::size_t{kWidth} * kHeight * 4;  // A8R8G8B8, linear
-// The Download Shop entry's label textures by archive hash: plain, then highlighted.
+// The Japanese Download Shop entry's label textures by archive hash: plain, then highlighted. Every release has them
+// and ours are drawn after them; the entry that the title shows is Region::title_labels.
 constexpr std::array<std::uint32_t, 2> kLabelHashes = {0xE5681653u, 0x226307F2u};
+// Their headers with size and format, which a release with pictures in another format borrows.
+constexpr std::array<std::uint32_t, 2> kLabelHeaders = {0xE5681645u, 0x2263000Cu};
 // Where the index points the labels: far past the end of TLFILE.TLDAT (about 3 GB), so no real entry is there.
 constexpr std::uint64_t kVirtualBase = 0x400000000ull;
 // FILEHEADER.TOFHDB: hash table (hash, index pairs) from byte 40, its length at byte 12; file records (length,
-// stored length, offset: big-endian u64 each) 40 bytes apart from kFileArray.
-constexpr std::size_t kFileArray = 1754608;
+// stored length, offset: big-endian u64 each) 40 bytes apart from archiveRecordsAt().
 constexpr std::size_t kFileRecord = 40;
 
 #include "core/versus_label_mask.inc"
@@ -38,7 +43,7 @@ struct Labels {
 
 std::mutex g_mutex;
 Labels g_labels;
-std::array<std::atomic<bool>, 2> g_served_logged{};
+std::array<std::atomic<bool>, 2> g_served{};
 
 std::uint32_t be32(const std::uint8_t* p) {
     return (std::uint32_t{p[0]} << 24) | (std::uint32_t{p[1]} << 16) | (std::uint32_t{p[2]} << 8) | p[3];
@@ -102,8 +107,9 @@ std::uint8_t toByte(float value) { return static_cast<std::uint8_t>(std::clamp(s
 // and adds the pink streak, whose strength per row comes from the original's alpha in column 300.
 std::vector<std::uint8_t> compose(const std::vector<float>& glow, const std::vector<std::uint8_t>& original_high,
                                   bool highlighted) {
-    const std::array<float, 3> colour =
-            highlighted ? std::array<float, 3>{255.0f, 12.0f, 105.0f} : std::array<float, 3>{126.0f, 32.0f, 223.0f};
+    using Colour = std::array<float, 3>;
+    const Colour colour = highlighted ? Colour{255.0f, 12.0f, 105.0f} : Colour{126.0f, 32.0f, 223.0f};
+    constexpr float kLetters = 255.0f;
     std::vector<std::uint8_t> out(kLabelBytes);
     for (std::uint32_t y = 0; y < kHeight; ++y) {
         const float streak_row = static_cast<float>(original_high[(std::size_t{y} * kWidth + 300) * 4]) / 98.0f;
@@ -124,7 +130,7 @@ std::vector<std::uint8_t> compose(const std::vector<float>& glow, const std::vec
             out[at] = a <= 0.0f ? 0 : toByte(a * 255.0f);
             for (std::size_t c = 0; c < 3; ++c) {
                 out[at + 1 + c] = a <= 0.0f ? static_cast<std::uint8_t>(colour[c])
-                                            : toByte((255.0f * t + colour[c] * ga * (1.0f - t)) / a);
+                                            : toByte((kLetters * t + colour[c] * ga * (1.0f - t)) / a);
             }
         }
     }
@@ -150,8 +156,9 @@ bool ensureBuilt() {
         g_labels.original[k] = std::move(*pixels);
     }
     const std::vector<float> glow = glowAlpha();
-    g_labels.versus[0] = compose(glow, g_labels.original[1], false);
-    g_labels.versus[1] = compose(glow, g_labels.original[1], true);
+    for (std::size_t k = 0; k < kLabelHashes.size(); ++k) {
+        g_labels.versus[k] = compose(glow, g_labels.original[1], k == 1);
+    }
     g_labels.built = true;
     return true;
 }
@@ -159,26 +166,39 @@ bool ensureBuilt() {
 }  // namespace
 
 void versusLabelsOnHeaderRead(std::uint64_t offset, std::uint8_t* data, std::uint64_t size) {
-    if (offset != 0 || size < kFileArray) return;
+    const std::size_t records = archiveRecordsAt({data, static_cast<std::size_t>(size)});
+    if (offset != 0 || records == 0 || size < records) return;
     const std::uint32_t count = be32(data + 12);
     if (40 + std::uint64_t{count} * 8 > size) return;
     {
         const std::lock_guard lock(g_mutex);
         if (!ensureBuilt()) return;
     }
-    int pointed = 0;
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const std::uint8_t* entry = data + 40 + std::size_t{i} * 8;
-        const std::uint32_t hash = be32(entry);
-        for (std::size_t k = 0; k < kLabelHashes.size(); ++k) {
-            if (hash != kLabelHashes[k]) continue;
-            const std::uint64_t at = kFileArray + std::uint64_t{be32(entry + 4)} * kFileRecord;
-            if (at + 24 > size || be64(data + at) != kLabelBytes) continue;
-            putBe64(data + at, kLabelBytes);
-            putBe64(data + at + 8, kLabelBytes);
-            putBe64(data + at + 16, kVirtualBase + k * kLabelBytes);
-            ++pointed;
+    // Where the record of a file lies in the header; 0 when it is not there.
+    const auto record = [&](std::uint32_t wanted) -> std::uint64_t {
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const std::uint8_t* entry = data + 40 + std::size_t{i} * 8;
+            if (be32(entry) != wanted) continue;
+            const std::uint64_t at = records + std::uint64_t{be32(entry + 4)} * kFileRecord;
+            return at + 24 <= size ? at : 0;
         }
+        return 0;
+    };
+    int pointed = 0;
+    for (std::size_t k = 0; k < kRegion.title_labels.size(); ++k) {
+        const Region::TitleLabel& label = kRegion.title_labels[k];
+        const std::uint64_t at = record(label.pixels);
+        if (at == 0 || be64(data + at) != label.bytes) continue;
+        if (label.header != 0) {
+            const std::uint64_t own = record(label.header);
+            const std::uint64_t borrowed = record(kLabelHeaders[k]);
+            if (own == 0 || borrowed == 0) continue;
+            std::memcpy(data + own, data + borrowed, 24);
+        }
+        putBe64(data + at, kLabelBytes);
+        putBe64(data + at + 8, kLabelBytes);
+        putBe64(data + at + 16, kVirtualBase + k * kLabelBytes);
+        ++pointed;
     }
     logInfo("VERSUS: title labels: {} of 2 index entries pointed at the drawn labels", pointed);
 }
@@ -190,13 +210,10 @@ std::optional<std::uint64_t> versusLabelsRead(std::uint64_t offset, std::uint8_t
     if (k >= kLabelHashes.size()) return std::nullopt;
     const std::lock_guard lock(g_mutex);
     if (!g_labels.built) return std::nullopt;
-    const std::vector<std::uint8_t>& src = g_labels.versus[k];
     const std::uint64_t within = rel % kLabelBytes;
     const std::uint64_t n = std::min<std::uint64_t>(size, kLabelBytes - within);
-    std::memcpy(data, src.data() + within, static_cast<std::size_t>(n));
-    if (!g_served_logged[k].exchange(true)) {
-        logInfo("VERSUS: title label {:08X} served", kLabelHashes[k]);
-    }
+    std::memcpy(data, g_labels.versus[k].data() + within, static_cast<std::size_t>(n));
+    if (!g_served[k].exchange(true)) logInfo("VERSUS: title label {:08X} served", kLabelHashes[k]);
     return n;
 }
 

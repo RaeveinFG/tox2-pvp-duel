@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
+	"net/url"
 )
 
-// request makes one GET request over HTTPS. The answer has to be closed.
+// request makes one GET request, over HTTPS except for the hosts of plainHost.
+// The answer has to be closed.
 func request(ctx context.Context, client *http.Client, rawURL string) (*http.Response, error) {
-	if !strings.HasPrefix(rawURL, "https://") {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	if !allowedURL(u) {
 		return nil, fmt.Errorf("%s: only HTTPS is allowed", rawURL)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)

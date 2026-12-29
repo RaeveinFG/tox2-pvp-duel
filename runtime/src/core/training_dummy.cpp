@@ -31,14 +31,15 @@ bool isUsed(const NetPad& pad) {
 }
 
 // What of a pad moves the dummy: menus would stop the player's own screen, the d-pad links two fighters, and L3 with R3
-// puts both back to their starts. R1 opens a panel too, but with L1 it changes Ludger's weapon.
-NetPad fightingPart(NetPad pad) {
+// puts both back to their starts. R1 opens a panel too, but with L1 it changes Ludger's weapon, and some fighters have
+// it as a button of their own.
+NetPad fightingPart(NetPad pad, bool own_r1) {
     PadButtons dropped = padButtonBit(PadButton::Select) | padButtonBit(PadButton::Start) |
                          padButtonBit(PadButton::Triangle) | padButtonBit(PadButton::Up) |
                          padButtonBit(PadButton::Right) | padButtonBit(PadButton::Down) | padButtonBit(PadButton::Left);
     constexpr PadButtons kSticks = padButtonBit(PadButton::L3) | padButtonBit(PadButton::R3);
     if ((pad.buttons & kSticks) == kSticks) dropped |= kSticks;
-    if ((pad.buttons & padButtonBit(PadButton::L1)) == 0) dropped |= padButtonBit(PadButton::R1);
+    if (!own_r1 && (pad.buttons & padButtonBit(PadButton::L1)) == 0) dropped |= padButtonBit(PadButton::R1);
     pad.buttons &= static_cast<PadButtons>(~dropped);
     pad.command = 0;
     return pad;
@@ -200,7 +201,7 @@ void TrainingDummy::startRecording(int slot) {
 NetPad TrainingDummy::recordFrame(const NetPad& held, const DummySight& sight) {
     last_ = sight;
     if (!take_) return {};
-    const NetPad pad = fightingPart(held);
+    const NetPad pad = fightingPart(held, sight.own_r1);
     if (taken_.pads.empty()) {
         if (!isUsed(held)) released_ = true;
         if (!isUsed(pad) || !released_) return {};

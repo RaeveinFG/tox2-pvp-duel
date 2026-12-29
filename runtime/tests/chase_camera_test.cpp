@@ -379,6 +379,23 @@ void testStops() {
     CHECK(watch.shown && watch.shown->distance == 565.0f);
 }
 
+// Something else has taken the picture: from there it comes back as it does after a cut.
+void testComesBackFromOthers() {
+    const auto fighters = pair(300.0f, 60.0f * kDegree);
+    Watch watch;
+    watch.steps(50, fighters);
+    CHECK(!watch.shown);
+    CameraView other = watch.normal;
+    other.yaw = tox2::wrapTurn(other.yaw + 60.0f * kDegree);
+    other.distance = 350.0f;
+    watch.chase.comeBackFrom(other, watch.normal);
+    watch.step(fighters);
+    CHECK(watch.shown && std::abs(watch.shown->distance - other.distance) < 60.0f);
+    CHECK(std::abs(tox2::wrapTurn(watch.shown->yaw - other.yaw)) < 4.0f * kDegree);
+    watch.steps(150, fighters);
+    CHECK(!watch.shown);
+}
+
 // Whatever is shown, the duel's camera goes its own way: the sticks work relative to it.
 void testDuelCameraGoesOn() {
     auto fighters = pair(161.0f, 60.0f * kDegree);
@@ -416,6 +433,7 @@ int main() {
     testFinisher();
     testDarkness();
     testStops();
+    testComesBackFromOthers();
     testDuelCameraGoesOn();
     testSameSpot();
     std::printf("chase camera tests: %d passed, %d failed\n", g_passed, g_failed);

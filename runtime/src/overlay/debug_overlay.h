@@ -24,10 +24,12 @@
 #include "core/guest_fighter.h"
 #include "core/state_hash.h"
 #include "core/threads.h"
+#include "input/pad_buttons.h"
 #include "overlay/overlay_model.h"
 #include "render/present_overlay.h"
 #include "overlay/local_vs_model.h"
 #include "overlay/local_vs_screen.h"
+#include "overlay/start_screen.h"
 #include "overlay/training_page.h"
 #include "overlay/ui_font.h"
 #include "net/match_maker.h"
@@ -51,7 +53,7 @@ inline constexpr std::uint32_t kPvpHudToggleScanCode = 0x3F;    // F5: the PvP H
 inline constexpr std::uint32_t kLocalVsToggleScanCode = 0x40;
 // F7: during a training duel, both fighters back at their start positions and refilled (Versus only).
 inline constexpr std::uint32_t kTrainingCycleScanCode = 0x41;
-// F8: during a training duel, opens the battle menu's artes page for player 1 (Versus only).
+// F8: during a training duel, opens the arte select over the fight for player 1 (Versus only).
 inline constexpr std::uint32_t kTrainingArtesScanCode = 0x42;
 
 class DebugOverlay final : public PresentOverlay {
@@ -76,12 +78,14 @@ public:
     // The F2 PvP window. Any thread.
     bool pvpVisible() const { return pvp_visible_.load(std::memory_order_relaxed); }
     void setPvpVisible(bool visible);
-    // Either window or the start screen is up, so the overlay draws and takes input.
+    // Either window, a page or the hint at the start is up, so the overlay draws and takes input.
     bool anyVisible() const {
-        return visible() || pvpVisible() || gameModeOpen() || localVsOpen() || versusEntryOpen();
+        return visible() || pvpVisible() || startHint().up() || localVsOpen() || versusEntryOpen();
     }
     // The game waits on the Versus menu (the title's Download Shop in Versus).
     static bool versusEntryOpen();
+    // The title screen stands and there are fighter files, whose number it shows.
+    static bool titleShowsRoster();
     bool localVsOpen() const { return local_vs_open_.load(std::memory_order_relaxed); }
     // The F5 PvP HUD. It only shows text, so it draws without taking input and the battle keeps the controls.
     bool hudVisible() const { return hud_visible_.load(std::memory_order_relaxed); }
@@ -94,8 +98,9 @@ public:
     PresentOverlayRequests onFlip(const PresentFrameInfo& info) override;
     bool wantsDraw() const override {
         // record() also puts the party back after a Local VS battle, when nothing is on screen any more.
-        return (anyVisible() || hudVisible() || versusMenuRequested() || trainingMenuRequested() ||
-                party_restore_pending_.load(std::memory_order_relaxed) || covered_.load(std::memory_order_relaxed)) &&
+        return (anyVisible() || titleShowsRoster() || hudVisible() || versusMenuRequested() ||
+                trainingMenuRequested() || party_restore_pending_.load(std::memory_order_relaxed) ||
+                covered_.load(std::memory_order_relaxed)) &&
                !failed();
     }
     bool wantsIdlePresent() const override;
@@ -135,7 +140,6 @@ private:
     // The opponent picked on the page takes over now.
     void closeTrainingPage();
     void drawTrainingHud();
-    static void drawArtesPageHint();
     // Who asks this player for a match, and how to answer.
     void drawQuestionPlate(bool in_menu) const;
     // Two players train together: sends this player's wish for a reset, and takes note of what either has changed.
@@ -156,8 +160,13 @@ private:
     bool updateArteSelect();
     // Saves the loadouts of the open arte select, to start on them the next time.
     void rememberLoadouts();
-    // Writes the answered artes into the fighters' records (after the picks are applied).
-    void writeChosenArtes();
+    // Writes the answered artes into the records of the first `players` fighters (after the picks are applied).
+    void writeChosenArtes(std::size_t players = 2);
+    // Training: the arte select over the fight, for player 1. The row Artes of the battle menu opens it as well: the
+    // game's own page has only its own fighters and its own prices, and shows Ludger's artes for a guest in his place.
+    void openArtesInFight();
+    // Once per frame while that is open.
+    void updateArtesInFight();
     // Opens the fighter select (Local VS, Training or Online, by training_ and online_), as F6 does in the field.
     void openLocalVsSelect();
     // Which player's half the pad on `port` drives: -1 for none. Online both sides use their first pad only, as the
@@ -213,12 +222,31 @@ private:
     void updateFaces(VkCommandBuffer cmd);
     void destroyFaces();
     void closeLocalVs();
+    // Back to the story, with its own characters and its enemies. Does nothing while --mode names the mode.
+    void leaveVersus(std::string_view why);
+    // Whether nothing of Versus is on the field although the player is still in it.
+    bool versusFieldIsBare() const;
+    void openVersusMenuOnField();
+    // Select held on the field of a save that came through Versus: back into Versus and its menu.
+    void updateVersusReturn();
+    // Without a save Versus runs on the title, and its own menu stands behind the pages and on the way into and out of
+    // a match, with New Game picked: no press may get there.
+    bool titleMenuIsBehind() const;
+    void updateTitlePads();
     // Follows the running match (core/match_rounds.h): leaves the battle when it is over.
     void updateMatch();
+    // The names of the artes both players use now, next to their life bars.
+    void drawArteCalls() const;
+    // The choice between showing them and not, kept from one run to the next.
+    void readDisplayChoices();
+    static void saveDisplayChoices();
     // The match's bar, its banners and the rematch prompt.
     void drawMatch() const;
     void updateFlee();
     void updateTransformBlock();
+    // The hint at the start, once per frame while it is up.
+    void updateStartHint();
+    void drawRoster();
     // The Versus menu, once per frame like updateLocalVs.
     void updateVersusEntry();
 
@@ -230,15 +258,10 @@ private:
     std::atomic<bool> pvp_visible_{false};
     std::atomic<bool> hud_visible_{false};
     std::atomic<bool> match_toggle_{false};
-    // Start screen keys from the window thread: -1/+1 move the highlight, and Enter picks.
-    std::atomic<int> start_move_{0};
-    std::atomic<bool> start_confirm_{false};
-    int start_highlight_ = 0;  // renderer's thread
+    PadButtons start_hint_held_ = 0;  // renderer's thread: what the pads held in the last frame
     // Local VS: F6 from the window thread asks to open or close; the renderer's thread owns the rest.
     std::atomic<bool> local_vs_toggle_{false};
     std::atomic<bool> training_reset_{false};  // F7 pressed; the renderer resets the positions
-    // F8 or the F2 window asked for the artes page: when the button presses started (renderer's thread).
-    std::optional<std::chrono::steady_clock::time_point> training_artes_started_;
     // When something about the session changed: the on-screen line is lit for a moment.
     std::optional<std::chrono::steady_clock::time_point> training_switched_at_;
     std::atomic<bool> local_vs_open_{false};
@@ -250,6 +273,9 @@ private:
     // F6 in the field: the Versus menu (Local VS / Training / Back) shows first; its pick opens the screen at once,
     // since a save is already loaded. field_entry_picked_ lets that open skip the menu.
     bool field_entry_ = false;
+    // Versus was picked on the title and its save is loaded, until its menu is left. There is always a page or a match
+    // on the field then (RaeveinFG, 2026-12-26: the title is the only way into Versus).
+    bool versus_on_field_ = false;
     bool field_entry_picked_ = false;
     std::optional<TrainingSetup> training_setup_;
     TrainingValues training_values_;  // the setup page's values, kept for the next session
@@ -275,6 +301,7 @@ private:
         std::uint32_t character = 0;
         bool yuri = false;      // a guest in Ludger's place: arte names and loadouts of their own
         std::size_t guest = 0;  // which one of loadedGuests()
+        InputStyle inputs = InputStyle::Command;
         int tab = 0;
         int row = 0;
         bool ready = false;
@@ -289,11 +316,22 @@ private:
     std::array<std::vector<YuriArte>, kMostGuests> yuri_artes_;
     std::array<bool, kMostGuests> yuri_chases_{};             // the guest has a chase
     std::array<std::uint16_t, kMostGuests> yuri_launches_{};  // the number of their launch, 0 for none
-    std::array<LimitBreak, kMostGuests> yuri_limit_break_{};
     void readArteLoadouts();
     void saveArteLoadouts() const;
     std::optional<std::array<ArtePick, 2>> arte_select_;
     std::optional<std::array<ArtePick, 2>> artes_chosen_;  // answered; written once the picks are applied
+    // Training: the artes of the running duel, and whether the arte select is open over the fight.
+    std::optional<std::array<ArtePick, 2>> training_artes_;
+    bool artes_in_fight_ = false;
+    void rememberLoadout(int player, const ArtePick& pick);
+    // Who fights in the running duel, for the names of their artes.
+    struct DuelFighter {
+        std::uint32_t character = 0;
+        bool yuri = false;
+        std::size_t guest = 0;
+    };
+    std::array<DuelFighter, 2> duel_fighters_{};
+    bool display_choices_read_ = false;
     std::optional<ArteCatalog> arte_catalog_;
     std::future<std::optional<ArteCatalog>> arte_loading_;
     bool arte_started_ = false;
@@ -336,6 +374,7 @@ private:
     TrainingRules own_training_rules_{};
     std::chrono::steady_clock::time_point online_since_;
     std::chrono::steady_clock::time_point online_lobby_since_;
+    bool fighters_compared_ = false;  // the player has seen which fighters are not the same, or all are
     OnlineNetworkView online_network_;
     std::chrono::steady_clock::time_point online_network_read_;
     std::vector<std::pair<std::uint64_t, std::string>> online_seen_;  // the players in the log
@@ -353,6 +392,12 @@ private:
     std::array<SelectInput, 2> versus_entry_inputs_{};
     // Save count when Local VS was picked in the Versus menu: the next load opens the Local VS screen.
     std::optional<std::uint32_t> local_vs_after_load_;  // renderer thread only
+    std::uint32_t versus_load_ = 0;                     // saveLoadCount() of the save Versus runs in
+    bool versus_from_title_ = false;                    // Versus runs on the title, without a save
+    bool title_took_pads_ = false;                      // for updateTitlePads(), renderer thread only
+    // Select was held on the field of such a save after the menu's Back.
+    std::optional<std::chrono::steady_clock::time_point> versus_return_asked_;
+    std::chrono::steady_clock::time_point versus_entry_since_{};  // when the menu came up
     // Segoe UI from the system, rasterised large for the Local VS screen; null when not found (default font then).
     LocalVsFonts local_vs_fonts_;
     // The atlas owns neither the bytes of the font for the game's names nor the list of its letters.

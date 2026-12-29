@@ -45,6 +45,7 @@ struct DummySight {
     std::int64_t hit = 0;        // another number with each hit that takes HP from the dummy
     bool airborne = false;
     bool away_left = false;  // the stick goes left to lead the dummy away from the player
+    bool own_r1 = false;     // R1 is one of the dummy's buttons in the fight (picksUpWithR1())
 };
 
 // The recording that runs.

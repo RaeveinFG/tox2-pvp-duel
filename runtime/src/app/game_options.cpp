@@ -25,7 +25,7 @@ const std::string kUsage = std::format(
         "                [--log-level trace|debug|info|warn|error]\n"
         "                [--quiet-hle] [--load-only] [--png-dump DIR]\n"
         "                [--dialog-answer yes|no|ok] [--save-dialog auto|cancel|window] [--ui-font PATH]\n"
-        "                [--mode vanilla|versus] (without it the game asks at start)\n"
+        "                [--mode vanilla|versus] (without it: vanilla, with a hint how to get to versus)\n"
         "                [--pad none|neutral|keyboard|gamepad|keyboard+gamepad]\n"
         "                [--pad-script FILE] [--pad-probe] [--multi-pad] [--hostile-jude] [--audio none|{}] [--audio-dump FILE]\n"
         "                [--render none|vulkan] [--rsx-capture N[,M...]] [--rsx-census FILE]\n"

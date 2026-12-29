@@ -1,19 +1,32 @@
 // Self-checking tests for the Local VS character select logic (overlay/local_vs_model.h). No game, pad or ImGui.
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
+#include <numbers>
 #include <optional>
+#include <span>
 #include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include "core/arte_calls.h"
+#include "core/burst_arte.h"
 #include "core/chase_link.h"
 #include "core/chase_look.h"
 #include "core/combo_scaling.h"
+#include "core/motion_plays_out.h"
+#include "core/mystic_arte.h"
+#include "core/super_meter.h"
+#include "core/thrown_turn.h"
 #include "core/versus_rules.h"
+#include "input/held_select.h"
 #include "overlay/local_vs_model.h"
 
 namespace {
@@ -35,18 +48,43 @@ using tox2::LocalVsModel;
 using tox2::SelectAction;
 using tox2::SelectRow;
 
-std::uint32_t framesPerPoint(bool empty, bool moving) {
+std::uint32_t framesPerPoint(bool empty, tox2::Footwork feet) {
     std::uint32_t frames = 0;
-    for (std::uint32_t credit = 0; credit < tox2::kAcPointCredit; frames++)
-        credit += tox2::acFrameCredit(empty, moving);
+    for (std::uint32_t credit = 0; credit < tox2::kAcPointCredit; frames++) credit += tox2::acFrameCredit(empty, feet);
     return frames;
 }
 
+// The opponent stands along x, 500 away.
+void goingForwardIsMovingToTheOpponent() {
+    using tox2::Footwork;
+    constexpr std::array kThere{500.0f, 0.0f};
+    const auto feet = [&](float x, float z, bool held = false) { return tox2::footwork({x, z}, kThere, held); };
+    CHECK(feet(0.0f, 0.0f) == Footwork::Standing && feet(0.6f, 0.0f) == Footwork::Standing);
+    CHECK(feet(0.8f, 0.0f) == Footwork::Approaching && feet(9.0f, 0.0f) == Footwork::Approaching);
+    CHECK(feet(-9.0f, 0.0f) == Footwork::Moving);                                          // away
+    CHECK(feet(0.0f, 9.0f) == Footwork::Moving && feet(0.0f, -9.0f) == Footwork::Moving);  // around them
+    // Up to 45 degrees off the line, to both sides.
+    for (const float side : {1.0f, -1.0f}) {
+        CHECK(feet(9.0f, side * 8.9f) == Footwork::Approaching);
+        CHECK(feet(9.0f, side * 9.1f) == Footwork::Moving);
+        CHECK(feet(-9.0f, side * 1.0f) == Footwork::Moving);
+    }
+    // In a combo it is like any other movement, so that nobody gets a string back by walking after the opponent.
+    CHECK(feet(9.0f, 0.0f, true) == Footwork::Moving && feet(0.0f, 0.0f, true) == Footwork::Standing);
+    // The same wherever the two stand, and with both in one place there is no forward.
+    CHECK(tox2::footwork({-3.0f, -4.0f}, {-30.0f, -40.0f}, false) == Footwork::Approaching);
+    CHECK(tox2::footwork({3.0f, 4.0f}, {-30.0f, -40.0f}, false) == Footwork::Moving);
+    CHECK(tox2::footwork({9.0f, 0.0f}, {0.0f, 0.0f}, false) == Footwork::Moving);
+}
+
 void acRecoveryFollowsTheSheet() {
-    CHECK(framesPerPoint(false, false) == 48u);
-    CHECK(framesPerPoint(false, true) == 216u);
-    CHECK(framesPerPoint(true, false) == 72u);
-    CHECK(framesPerPoint(true, true) == 240u);
+    using tox2::Footwork;
+    CHECK(framesPerPoint(false, Footwork::Standing) == 48u);
+    CHECK(framesPerPoint(false, Footwork::Approaching) == 72u);
+    CHECK(framesPerPoint(false, Footwork::Moving) == 216u);
+    CHECK(framesPerPoint(true, Footwork::Standing) == 72u);
+    CHECK(framesPerPoint(true, Footwork::Approaching) == 96u);
+    CHECK(framesPerPoint(true, Footwork::Moving) == 240u);
     CHECK(tox2::blocksInAir(0xau, false) && tox2::blocksInAir(0xbu, false));
     CHECK(!tox2::blocksInAir(0xau, true));   // on the ground
     CHECK(!tox2::blocksInAir(0x8u, false));  // in the air without blocking
@@ -61,18 +99,101 @@ void fullTpFollowsTheRules() {
     CHECK(tox2::fullTp(0xffffffffu, 150, false) == 150);
 }
 
-void tpGainsFollowTheSheet() {
-    constexpr std::uint32_t kPools[3] = {150u, 250u, 400u};
-    constexpr std::uint32_t kHit[3] = {6u, 10u, 16u};
-    constexpr std::uint32_t kBlock[3] = {3u, 5u, 8u};
-    constexpr std::uint32_t kDodge[3] = {8u, 14u, 22u};
-    for (std::size_t i = 0; i < 3u; i++) {
-        CHECK(tox2::tpGain(kPools[i], false, tox2::kTpNormalHitPermille) == kHit[i]);
-        CHECK(tox2::tpGain(kPools[i] * 6u / 5u, true, tox2::kTpNormalHitPermille) == kHit[i]);
-        CHECK(tox2::tpGain(kPools[i], false, tox2::kTpNormalBlockPermille) == kBlock[i]);
-        CHECK(tox2::tpGain(kPools[i], false, tox2::kTpPerfectDodgePermille) == kDodge[i]);
+// Every heavy arte stands in the list once, with a price that leaves a mystic arte within reach. The rest is free.
+void heavyArtesHaveTheirPrice() {
+    for (const tox2::ArtePrice& price : tox2::kHeavyArtes) {
+        const auto same = [&](const tox2::ArtePrice& other) { return other.arte == price.arte; };
+        CHECK(std::ranges::count_if(tox2::kHeavyArtes, same) == 1);
+        CHECK(price.tp <= tox2::kMysticArteTp && tox2::priceOfArte(price.arte, true, 99u) == price.tp);
     }
+    CHECK(tox2::priceOfArte(0xffffu, true, 99u) == 0u);
+    // A guest without lines there pays by their own game.
+    const std::uint32_t listed = tox2::kHeavyArtes.front().arte;
+    CHECK(tox2::priceOfArte(listed, false, 23u) == 0u && tox2::priceOfArte(listed, false, 24u) == 25u);
+    CHECK(tox2::priceOfArte(listed, false, 30u) == 30u && tox2::priceOfArte(listed, false, 49u) == 40u);
+    CHECK(tox2::priceOfArte(listed, false, 72u) == 50u);
     CHECK(tox2::isCaster(5u) && !tox2::isCaster(6u));  // Rowen, not Leia
+}
+
+void onlyDodgesCountAsDodges() {
+    constexpr std::uint32_t kStep = 0xfu, kAttack = 0x12u, kSnapPivot = 0xbbu, kArte = 0x4d0u;
+    CHECK(tox2::isPerfectDodge(kAttack, kSnapPivot, tox2::kLongAgo));
+    CHECK(tox2::isPerfectDodge(kStep, 0u, 0u) && tox2::isPerfectDodge(kStep, kArte, 18u));
+    CHECK(!tox2::isPerfectDodge(kStep, 0u, 19u));      // nobody attacks
+    CHECK(!tox2::isPerfectDodge(kAttack, kArte, 0u));  // an arte that jumps over the opponent
+}
+
+void superMeterCountsInQuarters() {
+    using tox2::MeterFill;
+    using tox2::MeterSource;
+    using tox2::SuperMeter;
+    constexpr std::uint32_t kPool = 250u;
+    constexpr tox2::MeterIncome kIn = tox2::kMeterIncome;
+    // What each thing brings, over a few times so that the quarters show.
+    const auto brings = [](MeterSource source, double tp, std::uint32_t nth = 1u) {
+        SuperMeter meter;
+        for (int i = 0; i < 8; ++i) meter.gain(source, 9999u, nth);
+        return meter.tp() == static_cast<std::uint32_t>(8.0 * tp);
+    };
+    CHECK(brings(MeterSource::Hit, kIn.hit) && brings(MeterSource::BlockedHit, kIn.blocked_hit));
+    CHECK(brings(MeterSource::Arte, kIn.arte) && brings(MeterSource::BlockedArte, kIn.blocked_arte));
+    CHECK(brings(MeterSource::HardKnockdown, kIn.hard_knockdown));
+    CHECK(brings(MeterSource::PerfectDodge, kIn.perfect_dodge));
+    for (std::uint32_t i = 0; i < kIn.being_hit.size(); ++i)
+        CHECK(brings(MeterSource::BeingHit, kIn.being_hit[i], i + 1u));
+    CHECK(brings(MeterSource::BeingHit, kIn.being_hit.back(), 40u));
+
+    // Never above the most this fighter can have, and never below nothing.
+    SuperMeter meter;
+    CHECK(meter.tp() == 0u && meter.pays(0u) && !meter.pays(1u) && !meter.paysMystic());
+    for (int i = 0; i < 1000; ++i) meter.gain(MeterSource::PerfectDodge, kPool);
+    CHECK(meter.tp() == kPool && meter.pays(kPool) && !meter.pays(kPool + 1u) && meter.paysMystic());
+    meter.payHeavy(50u);
+    CHECK(meter.tp() == kPool - 50u);
+    meter.frame(120u, MeterFill::Never, true);  // a smaller pool
+    CHECK(meter.tp() == 120u);
+    meter.payHeavy(500u);
+    CHECK(meter.tp() == 0u);
+    // A mystic arte takes everything, also a quarter that is left over.
+    meter.start();
+    CHECK(meter.tp() == tox2::kStartTp && !meter.paysMystic());
+    while (!meter.paysMystic()) meter.gain(MeterSource::BeingHit, 9999u, 5u);
+    for (int i = 0; i < 3; ++i) meter.gain(MeterSource::BeingHit, 9999u, 5u);
+    meter.payMystic();
+    CHECK(meter.tp() == 0u);
+    meter.gain(MeterSource::BeingHit, 9999u, 1u);
+    CHECK(meter.tp() == static_cast<std::uint32_t>(kIn.being_hit[0]));
+
+    // For practice the bar follows the most TP for a while, because the game works that out late, or all the time.
+    for (const MeterFill fill : {MeterFill::AtStart, MeterFill::Always}) {
+        meter.start();
+        meter.frame(150u, fill, false);
+        CHECK(meter.tp() == 150u);
+        for (std::uint32_t i = 0; i < SuperMeter::kSettles; ++i) meter.frame(kPool, fill, false);
+        CHECK(meter.tp() == kPool);
+        meter.payHeavy(30u);
+        meter.frame(kPool, fill, true);
+        CHECK(meter.tp() == (fill == MeterFill::Always ? kPool : kPool - 30u));
+    }
+
+    // The report of a round, and the next one starts with nothing but the TP that are left.
+    meter.start();
+    for (int i = 0; i < 60; ++i) meter.frame(kPool, MeterFill::Never, i >= 10);
+    meter.gain(MeterSource::Hit, kPool);
+    while (!meter.paysMystic()) meter.gain(MeterSource::HardKnockdown, kPool);
+    meter.frame(kPool, MeterFill::Never, true);
+    meter.payHeavy(0u);  // a free arte is no payment
+    meter.payHeavy(30u);
+    meter.holdBack(9u);
+    const SuperMeter::Report report = meter.takeReport();
+    const auto of = [&](MeterSource source) { return report.in[static_cast<std::size_t>(source)]; };
+    CHECK(of(MeterSource::Hit).times == 1u && SuperMeter::inTp(of(MeterSource::Hit).quarters) == kIn.hit);
+    CHECK(report.heavy.times == 1u && SuperMeter::inTp(report.heavy.quarters) == 30.0 && report.mystic.times == 0u);
+    CHECK(report.frames == 51u && report.ready_at == 51u && report.started == tox2::kStartTp);
+    CHECK(report.held_back.times == 1u && SuperMeter::inTp(report.held_back.quarters) == 9.0);
+    const std::uint32_t left = meter.tp();
+    const SuperMeter::Report next = meter.takeReport();
+    CHECK(next.started == left && next.frames == 0u && next.ready_at == 0u && next.heavy.times == 0u);
 }
 
 constexpr std::uint32_t kStanding = 3u;
@@ -188,6 +309,444 @@ void secondKnockdownIsHard() {
     combo.hit(2u, true, false);
     CHECK(run(combo, kLying, tox2::VersusCombo::kLyingFrames - 1u) == 0 && !combo.untouchable());
     CHECK(run(combo, kLying, 1u) == 1 && combo.untouchable());
+}
+
+// The end of a mystic arte: a hard knockdown from the fall on, without a bonus and without a recovery.
+void mysticArteEndsInHardKnockdown() {
+    tox2::VersusCombo combo;
+    combo.hit(1u, true, false);
+    combo.knockDown();
+    CHECK(combo.untouchable() && combo.letsNobodyRecover());
+    CHECK(run(combo, kStanding, 2u) == 0 && run(combo, kLaunched, 60u) == 0 && combo.untouchable());
+    CHECK(run(combo, kLying, 100u) == 0 && run(combo, kGettingUp, 60u) == 0);
+    CHECK(combo.untouchable() && combo.letsNobodyRecover());
+    run(combo, kStanding, 1u);
+    CHECK(!combo.untouchable() && !combo.letsNobodyRecover());
+
+    // Down already when it ends, and with no combo running any more.
+    run(combo, kStanding, 10u);
+    run(combo, kLying, 5u);
+    combo.knockDown();
+    CHECK(run(combo, kLying, 5u) == 0 && combo.untouchable() && combo.letsNobodyRecover());
+    run(combo, kStanding, 1u);
+    CHECK(!combo.untouchable() && !combo.letsNobodyRecover());
+
+    // Nobody stays out of reach who does not fall.
+    combo.knockDown();
+    run(combo, kStanding, tox2::VersusCombo::kFallStarts - 1u);
+    CHECK(combo.untouchable());
+    run(combo, kStanding, 1u);
+    CHECK(!combo.untouchable() && !combo.letsNobodyRecover());
+
+    // The hard knockdown of a combo lets them recover as before.
+    combo.hit(1u, false, false);
+    run(combo, kLying, 10u);
+    combo.hit(2u, true, false);
+    run(combo, kLaunched, 5u);
+    run(combo, kLying, 1u);
+    CHECK(combo.untouchable() && !combo.letsNobodyRecover());
+}
+
+// Whether a hit brings somebody down, out of which nobody recovers.
+void artesThatKnockDown() {
+    constexpr std::uint32_t kFlinch = 1u, kBlownAway = 3u, kKnockedDown = 4u;
+    CHECK(tox2::knocksDown(kKnockedDown, 0.0f, false) && tox2::knocksDown(kKnockedDown, 300.0f, true));
+    CHECK(tox2::knocksDown(kFlinch, -500.0f, true) && !tox2::knocksDown(kFlinch, -500.0f, false));
+    CHECK(tox2::knocksDown(kBlownAway, -600.0f, true) && tox2::knocksDown(kBlownAway, -600.0f, false));
+    CHECK(!tox2::knocksDown(kBlownAway, 500.0f, true) && !tox2::knocksDown(kBlownAway, 0.0f, true));
+    CHECK(!tox2::knocksDown(2u, -100.0f, true));
+    CHECK(tox2::throwsStraightUp(kBlownAway, 0.0f, 750.0f) && tox2::throwsStraightUp(kBlownAway, 125.0f, 700.0f));
+    CHECK(tox2::throwsStraightUp(kBlownAway, -50.0f, 800.0f) && !tox2::throwsStraightUp(kBlownAway, -500.0f, 250.0f));
+    CHECK(!tox2::throwsStraightUp(kBlownAway, 200.0f, 600.0f) && !tox2::throwsStraightUp(kBlownAway, 0.0f, 0.0f));
+    CHECK(!tox2::throwsStraightUp(kFlinch, 0.0f, 750.0f));
+}
+
+// Yuri's extra pickup next to the combo's own one. Either can come first, and the knockdown after both is a hard one.
+void extraPickupOncePerCombo() {
+    tox2::VersusCombo combo;
+    combo.hit(1u, false, false);
+    run(combo, kLying, 5u);
+    combo.hit(2u, false, false);
+    CHECK(combo.pickedUp() && !combo.extraUsed());
+    run(combo, kHitStun, 10u);
+    CHECK(run(combo, kLying, 1u) == 1 && combo.untouchable());
+    combo.hit(3u, true, false, true);
+    CHECK(combo.pickedUp() && combo.extraUsed());
+    CHECK(run(combo, kHitStun, 10u) == 0 && !combo.untouchable());
+    CHECK(run(combo, kLying, 1u) == 0 && combo.untouchable());  // hard again, without a second bonus
+    run(combo, kStanding, 10u);
+    CHECK(!combo.pickedUp() && !combo.extraUsed());
+
+    combo.hit(1u, false, false);
+    run(combo, kLying, 40u);
+    combo.hit(3u, true, false, true);
+    combo.hit(3u, true, false, true);  // the rest of its hits
+    CHECK(!combo.pickedUp() && combo.extraUsed());
+    run(combo, kHitStun, 10u);
+    CHECK(run(combo, kLying, 40u) == 0 && !combo.untouchable());
+    combo.hit(4u, false, false);
+    CHECK(combo.pickedUp() && combo.extraUsed());
+    run(combo, kHitStun, 10u);
+    CHECK(run(combo, kLying, 1u) == 1 && combo.untouchable());
+}
+
+// Yuri's order of artes: every altered and arcane one of the spec once, and what comes out of it.
+void burstsComeOutOfTheLadder() {
+    using enum tox2::BurstElement;
+    std::size_t altered = 0, arcane = 0;
+    for (const tox2::ArteOnLadder& line : tox2::kYuriLadder) {
+        CHECK(std::ranges::count(tox2::kYuriLadder, line.arte, &tox2::ArteOnLadder::arte) == 1);
+        if (line.arte == 0x4d2u) continue;  // Destruction Field, below
+        CHECK(line.tier == tox2::ArteTier::Altered || line.tier == tox2::ArteTier::Arcane);
+        CHECK(tox2::tierOf(line.arte) == line.tier && tox2::burstOutOf(line.arte) == line.burst);
+        ++(line.tier == tox2::ArteTier::Altered ? altered : arcane);
+    }
+    CHECK(altered == 10u && arcane == 12u);
+    CHECK(tox2::burstOutOf(0x5f0u) == Plain && tox2::burstOutOf(0x67du) == Blaze && tox2::burstOutOf(0x4f9u) == Crush);
+    // The only base arte with one.
+    CHECK(tox2::tierOf(0x4d2u) == tox2::ArteTier::Base && tox2::burstOutOf(0x4d2u) == Blaze);
+    // Azure Storm is an altered arte, but none comes out of it.
+    CHECK(tox2::tierOf(0x4f8u) == tox2::ArteTier::Altered && !tox2::burstOutOf(0x4f8u));
+    CHECK(tox2::burstOutOf(0x50bu) == Flood && tox2::burstOutOf(0x5efu) == Storm && tox2::burstOutOf(0x507u) == Plain);
+    CHECK(tox2::burstOutOf(0x5e7u) == Flood && tox2::burstOutOf(0x5edu) == Storm && tox2::burstOutOf(0x4fbu) == Storm);
+    // They leave him in the air, where no burst begins: Pyre Havoc, Severing Fang, Wailing Havoc.
+    CHECK(tox2::tierOf(0x5e6u) == tox2::ArteTier::Altered && !tox2::burstOutOf(0x5e6u));
+    for (const std::uint32_t arte : {0x502u, 0x509u, 0x508u, 0x5e8u, 0x5ebu, 0x67cu})
+        CHECK(tox2::tierOf(arte) == tox2::ArteTier::Arcane && !tox2::burstOutOf(arte));
+    // Base artes: Azure Edge, Cerberus Strike, Fang Strike, Tiger Blade, Azure Blast, Draconian Slash.
+    for (const std::uint32_t base : {0x505u, 0x4d1u, 0x4d0u, 0x50cu, 0x5ecu, 0x6d6u, 0u})
+        CHECK(tox2::tierOf(base) == tox2::ArteTier::Base && !tox2::burstOutOf(base));
+    CHECK(tox2::ArteTier::Base < tox2::ArteTier::Altered && tox2::ArteTier::Altered < tox2::ArteTier::Arcane);
+}
+
+// Only a new press of R2 counts, and only while an arte runs that has hit.
+void burstsAskForANewPress() {
+    tox2::BurstPress press;
+    constexpr std::uint32_t kWaits = tox2::BurstPress::kWaits, kDecides = tox2::BurstPress::kDecides;
+    const auto frames = [&](bool held, bool open, std::uint32_t count = 1, bool may_come = true, bool arte = false) {
+        for (std::uint32_t i = 0; i < count; ++i) press.frame(held, arte, open, may_come);
+        return press.asks();
+    };
+    const auto taps = [&](bool may_come = true) {
+        return !frames(true, true, 4, may_come) && frames(false, true, 1, may_come);
+    };
+    CHECK(!frames(true, false, 20) && !frames(true, true, 60));  // held from the start
+    CHECK(!frames(false, true) && taps());                       // let go and tapped
+    CHECK(frames(false, true, kWaits - 1u) && !frames(false, true));
+    CHECK(!frames(false, false) && !frames(true, false) && !frames(true, true) && !frames(false, true));  // too early
+    CHECK(taps() && !frames(false, false));  // the arte is over
+    CHECK(taps());
+    press.taken();
+    CHECK(!press.asks() && !frames(false, true));
+    // A press stays until the burst may come, and its time runs from then on.
+    CHECK(taps(false) && frames(false, true, 100, false));
+    CHECK(frames(false, true, kWaits - 1u) && !frames(false, true));
+    CHECK(taps(false) && !frames(false, false, 1, false));  // the arte is over before that
+    // Held without the arte button it counts after a while, and with it, it is for an altered arte.
+    CHECK(!frames(true, true, kDecides) && frames(true, true) && !frames(false, true, kWaits));
+    for (const std::uint32_t after : {1u, 8u, kDecides, kDecides + 5u}) {
+        frames(true, true, after, false);
+        CHECK(!frames(true, true, 1, false, true) && !frames(true, true, 40, false, true) &&
+              !frames(false, true, 1, false, true) && !frames(false, true, 40, false));
+    }
+    // An arte button that is still down from the arte before does not make it one.
+    CHECK(!frames(false, true, 3, false, true) && !frames(true, true, 3, false, true) &&
+          frames(false, true, 1, false, true));
+    CHECK(!frames(false, false));
+    CHECK(tox2::burstMayCome(true));
+    CHECK(tox2::burstMayCome(false) == (tox2::kBurstStart == tox2::BurstStart::AtThePress));
+}
+
+// The time in which R2 brings a burst: 1.5 seconds from the last hit of the arte, also when he stands again before
+// that.
+void burstWindowFollowsTheHits() {
+    using tox2::BurstWindow;
+    constexpr std::uint32_t kDragonSwarm = 0x5f0u, kHavoc = 0x509u, kBasic = 0x4d5u;
+    BurstWindow window;
+    const auto frames = [&](std::uint32_t running, std::uint32_t count, bool free = false, bool holds = true) {
+        for (std::uint32_t i = 0; i < count; ++i) window.frame(running, free, holds);
+        return window.element().has_value();
+    };
+    CHECK(BurstWindow::kFrames == 90u && !frames(kDragonSwarm, 10));
+    window.hit(kDragonSwarm);
+    CHECK(frames(kDragonSwarm, 60) && !window.after() && window.element() == tox2::BurstElement::Plain);
+    window.hit(kDragonSwarm);  // every hit gives the whole time
+    CHECK(frames(kDragonSwarm, 89) && !frames(kDragonSwarm, 1));
+    // The arte is over, and he stands.
+    window.hit(kDragonSwarm);
+    CHECK(frames(kDragonSwarm, 40) && frames(0u, 49, true) && window.after() && !frames(0u, 1, true) &&
+          !window.after());
+    // Not when the opponent is out of the combo, when he is hit himself, or after another attack.
+    for (const auto& [running, free, holds] :
+         {std::tuple{0u, true, false}, {0u, false, true}, {kBasic, false, true}, {kHavoc, false, true}}) {
+        window.hit(kDragonSwarm);
+        CHECK(frames(kDragonSwarm, 10) && !frames(running, 1, free, holds) && !frames(0u, 1, true));
+    }
+    window.hit(kHavoc);  // no burst comes out of it
+    CHECK(!frames(kHavoc, 1));
+}
+
+// Ten seconds between two bursts, whichever they are, from the end of the first one on. The last one stays known.
+void burstsRestInBetween() {
+    tox2::BurstRest rest;
+    CHECK(rest.over() && !rest.last());
+    rest.begins(tox2::BurstElement::Blaze);
+    for (int i = 0; i < 200; ++i) rest.frame(true);  // the burst itself
+    CHECK(rest.left() == tox2::BurstRest::kFrames);
+    for (std::uint32_t i = 0; i < 599u; ++i) rest.frame(false);
+    CHECK(!rest.over() && rest.left() == 1u && rest.last() == tox2::BurstElement::Blaze);
+    for (int i = 0; i < 3; ++i) rest.frame(false);
+    CHECK(rest.over() && rest.left() == 0u && rest.last() == tox2::BurstElement::Blaze);
+    rest.begins(tox2::BurstElement::Flood);
+    CHECK(!rest.over() && rest.last() == tox2::BurstElement::Flood);
+}
+
+// The opponent is in front of him after a quarter of a second, long before the strike.
+void burstPullIsFast() {
+    using tox2::BurstPull;
+    BurstPull pull(BurstPull::Place{.from_him = {0.0f, 900.0f}, .height = 200.0f});
+    float before = 900.0f;
+    for (std::uint32_t i = 1; i <= BurstPull::kPullFrames; ++i) {
+        CHECK(pull.frame(BurstPull::kPose) && pull.now().from_him[1] < before);
+        before = pull.now().from_him[1];
+    }
+    CHECK(BurstPull::kPullFrames == 15u && BurstPull::kPullFrames < tox2::kPoseFrames);
+    CHECK(std::abs(before - BurstPull::kAhead) < 0.01f && std::abs(pull.now().height - BurstPull::kHeight) < 0.01f);
+}
+
+// Blaze leans whoever does not turn by themselves as far as Jude leans in his own motion, turns them once around the
+// long axis of their body at his pace, and leaves them in their place.
+void blazeTurnsTheThrown() {
+    constexpr std::uint32_t kJude = 1u, kRowen = 5u, kLeia = 6u, kLudger = 9u;
+    for (std::uint32_t character = 0; character < 12u; ++character) {
+        const bool turns_already = character == kJude || character == kRowen || character == kLeia;
+        const bool fighter = character >= 1u && character < kLudger;
+        CHECK(tox2::thrownPose(character).has_value() == (fighter && !turns_already));
+    }
+    const auto near = [](float a, float b) { return std::fabs(a - b) < 0.02f; };
+    using Point = std::array<float, 3>;
+    const auto moved = [](const tox2::GuestMatrix& matrix, const Point& from) {
+        Point to{};
+        for (std::size_t i = 0; i < 3u; ++i)
+            to[i] = from[0] * matrix[i] + from[1] * matrix[4u + i] + from[2] * matrix[8u + i] + matrix[12u + i];
+        return to;
+    };
+    const auto same = [&](const Point& a, const Point& b) {
+        return near(a[0], b[0]) && near(a[1], b[1]) && near(a[2], b[2]);
+    };
+    // About the vertical it goes from z towards x.
+    for (const float turn : {0.3f, 1.5f, -2.8f}) {
+        CHECK(same(moved(tox2::turnAbout({0.0f, 1.0f, 0.0f}, std::sin(turn), std::cos(turn)), {0.0f, 30.0f, 10.0f}),
+                   {10.0f * std::sin(turn), 30.0f, 10.0f * std::cos(turn)}));
+    }
+    // However they lie, face and are big: the middle of the body stays, its axis leans as far as Jude's, and it begins
+    // and ends in the pose of their own motion.
+    constexpr Point kPlace{-640.0f, 212.0f, 35.0f};
+    const Point hand{kPlace[0] + 40.0f, kPlace[1] + 120.0f, kPlace[2] - 25.0f};
+    for (const tox2::ThrownPose& pose : {*tox2::thrownPose(4u), *tox2::thrownPose(8u), tox2::kGuestThrownPose}) {
+        tox2::ThrownLook before{};
+        for (std::uint32_t frame = 0; frame <= tox2::kThrownEnds + 1u; ++frame) {
+            const tox2::ThrownLook look = tox2::thrownLook(pose, frame);
+            const float leans = look.own_lean + look.lean;
+            if (frame == tox2::kThrownBlend)
+                CHECK(near(leans, tox2::kJudesLean[0]) && look.turn == tox2::kJudesTurn[0]);
+            if (frame > tox2::kThrownBlend && frame <= tox2::kThrownFalls) CHECK(leans >= 57.9f && leans <= 92.0f);
+            // No jump, and the turn never goes back.
+            if (frame < tox2::kThrownEnds)
+                CHECK(std::fabs(leans - before.own_lean - before.lean) < 9.0f && look.turn >= before.turn &&
+                      look.turn - before.turn < 18.0f);
+            before = look;
+            for (const float facing : {0.0f, -1.57f, 2.9f}) {
+                for (const float size : {1.0f, 0.9f}) {
+                    const Point middle{kPlace[0] + std::sin(facing) * look.depth * size, kPlace[1] + pose.height * size,
+                                       kPlace[2] + std::cos(facing) * look.depth * size};
+                    const auto along_body = [&](float degrees) {
+                        const float lean = degrees * std::numbers::pi_v<float> / 180.0f;
+                        return Point{middle[0] + 50.0f * std::sin(facing) * std::sin(lean),
+                                     middle[1] + 50.0f * std::cos(lean),
+                                     middle[2] + 50.0f * std::cos(facing) * std::sin(lean)};
+                    };
+                    const tox2::GuestMatrix matrix = tox2::thrownMatrix(pose, frame, kPlace, facing, size);
+                    CHECK(same(moved(matrix, middle), middle));
+                    CHECK(same(moved(matrix, along_body(look.own_lean)), along_body(leans)));
+                    CHECK(same(moved(matrix, hand), hand) == (frame == 0u || frame >= tox2::kThrownEnds));
+                    CHECK(matrix[3] == 0.0f && matrix[7] == 0.0f && matrix[11] == 0.0f && matrix[15] == 1.0f);
+                }
+            }
+        }
+        CHECK(tox2::thrownLook(pose, tox2::kThrownEnds - 1u).turn == 360.0f);
+    }
+}
+
+// The glyph on the opponent stands for as long as a press of R2 counts, and goes in one of two ways.
+void burstSignFollowsTheOffer() {
+    using tox2::BurstSign;
+    BurstSign sign;
+    const auto frames = [&](std::optional<tox2::BurstElement> offers, std::uint32_t count, bool begins = false) {
+        for (std::uint32_t i = 0; i < count; ++i) sign.frame(offers, begins);
+        return sign.shown();
+    };
+    CHECK(!frames(std::nullopt, 5) && !frames(std::nullopt, 5, true));
+    CHECK(frames(tox2::BurstElement::Storm, 1) && sign.age() == 1u && sign.element() == tox2::BurstElement::Storm);
+    CHECK(frames(tox2::BurstElement::Storm, 90) && sign.age() == BurstSign::kStands && sign.lit() == 90u &&
+          sign.strength() == 1.0f);
+    // The burst begins: it opens.
+    CHECK(frames(std::nullopt, 1, true) && frames(std::nullopt, BurstSign::kEnds - BurstSign::kStands - 1u, true) &&
+          sign.age() == BurstSign::kEnds - 1u && sign.strength() == 1.0f);
+    CHECK(!frames(std::nullopt, 1, true));
+    // The arte is over without one: it fades where it stands.
+    CHECK(frames(tox2::BurstElement::Blaze, 30) && frames(std::nullopt, 6) && sign.age() == BurstSign::kStands &&
+          sign.strength() == 0.5f);
+    CHECK(!frames(std::nullopt, 5));
+    // The next arte offers another one while the last still fades.
+    CHECK(frames(tox2::BurstElement::Blaze, 30) && frames(std::nullopt, 3) && frames(tox2::BurstElement::Flood, 1));
+    CHECK(sign.age() == 1u && sign.strength() == 1.0f && sign.element() == tox2::BurstElement::Flood);
+}
+
+// Yuri's mystic arte asks for the arte button to be held for a second while the arte runs. A tap never brings it.
+void mysticArteAsksForAHold() {
+    tox2::MysticHold hold;
+    const auto frames = [&](bool held, bool runs, std::uint32_t count) {
+        for (std::uint32_t i = 0; i < count; ++i) hold.frame(held, runs);
+        return hold.longEnough();
+    };
+    constexpr std::uint32_t kFrames = tox2::MysticHold::kFrames;
+    CHECK(kFrames >= 60u && kFrames <= 90u);
+    CHECK(!frames(true, false, 200) && !frames(true, true, kFrames - 1u) && frames(true, true, 1) &&
+          frames(true, true, 100));
+    CHECK(!frames(false, true, 1) && !frames(true, true, kFrames - 1u) && !frames(false, true, 1));  // begins anew
+    CHECK(frames(true, true, kFrames) && !frames(true, false, 1));                                   // the arte is over
+    for (int tap = 0; tap < 40; ++tap) CHECK(!frames(true, true, 4) && !frames(false, true, 4));
+}
+
+// Tension begins with the sixth hit, once in a combo.
+void tensionFollowsTheHits() {
+    constexpr std::uint32_t kFrames = tox2::Tension::kFrames;
+    tox2::Tension tension;
+    const auto frames = [&](std::uint32_t hits, std::uint32_t count = 1) {
+        for (std::uint32_t i = 0; i < count; ++i) tension.frame(hits);
+        CHECK(tension.burstTp() == (tension.on() ? tox2::kTenseBurstTp : tox2::kBurstTp));
+        return tension.on();
+    };
+    CHECK(!frames(0u, 10) && !frames(5u, 10) && frames(6u));
+    CHECK(frames(6u, kFrames - 1u) && !frames(6u) && !frames(6u, 10));
+    CHECK(!frames(7u) && !frames(20u));               // later hits do not start it again
+    CHECK(!frames(0u) && !frames(3u) && frames(7u));  // the next combo
+    CHECK(frames(9u, 100) && frames(12u, kFrames - 101u) && !frames(13u));
+    CHECK(!frames(0u) && frames(6u) && frames(0u, kFrames - 1u) && !frames(0u));  // it goes on after the combo
+    CHECK(tox2::kBurstTp == 50u && tox2::kTenseBurstTp == 25u);
+    // The level goes by his own HP: more than half, half or less, 30 % or less.
+    for (const std::uint32_t full : {1000u, 2537u, 9999999u}) {
+        const std::uint32_t half = full / 2u;
+        const auto third = static_cast<std::uint32_t>(std::uint64_t{full} * 30u / 100u);
+        CHECK(tox2::burstLevel(full, full) == 1u && tox2::burstLevel(half + 1u, full) == 1u);
+        CHECK(tox2::burstLevel(half, full) == 2u && tox2::burstLevel(third + 1u, full) == 2u);
+        CHECK(tox2::burstLevel(third, full) == 3u && tox2::burstLevel(1u, full) == 3u);
+    }
+    // Flood and Crush: they reel first, and a hit from before the burst does not count.
+    using tox2::BurstElement;
+    constexpr std::uint32_t kReels = tox2::kReelsFirst;
+    for (const BurstElement element : {BurstElement::Flood, BurstElement::Crush}) {
+        const std::uint32_t until = tox2::swaysUntil(element), last = until - 1u;
+        CHECK(tox2::startsToSway(element, last, kReels) && tox2::startsToSway(element, last, last - 1u));
+        CHECK(!tox2::startsToSway(element, until, kReels) && !tox2::startsToSway(element, last, kReels - 1u));
+        CHECK(!tox2::startsToSway(element, last, last) && !tox2::startsToSway(element, 60u, 100u));
+    }
+    // The last light hit comes 72 and 24 frames after the pose, the first heavy one 100 and 64.
+    CHECK(tox2::swaysUntil(BurstElement::Flood) > 112u && tox2::swaysUntil(BurstElement::Flood) < 138u);
+    CHECK(tox2::swaysUntil(BurstElement::Crush) > 64u && tox2::swaysUntil(BurstElement::Crush) < 104u);
+    for (const BurstElement element : {BurstElement::Plain, BurstElement::Blaze, BurstElement::Storm})
+        CHECK(tox2::swaysUntil(element) == 0u && !tox2::startsToSway(element, 60u, kReels));
+    for (const BurstElement element :
+         {BurstElement::Plain, BurstElement::Blaze, BurstElement::Crush, BurstElement::Storm, BurstElement::Flood})
+        CHECK(tox2::fillsAilments(element) == (element != BurstElement::Crush));
+}
+
+// Brutal Fang: a fresh press of the attack button while a jab hits adds one more, three at most.
+void pressesAddJabs() {
+    using tox2::ExtraJabs;
+    CHECK(ExtraJabs::counts(0x4d3u) && !ExtraJabs::counts(0x4d1u) && !ExtraJabs::counts(0x9d3u));
+    // The six hits of the arte before its last blow, eight frames apart, and presses in these frames after each of
+    // them.
+    const auto plays = [](ExtraJabs& jabs, std::initializer_list<int> presses, int hits = 6) {
+        jabs.frame(true, false);
+        for (int hit = 0; hit < hits; ++hit) {
+            jabs.touch();
+            for (int frame = 0; frame < 8; ++frame) {
+                jabs.frame(false, std::ranges::find(presses, frame) != presses.end());
+            }
+        }
+        return jabs.count();
+    };
+    ExtraJabs jabs;
+    CHECK(plays(jabs, {}) == 0u && plays(jabs, {6}) == 0u && plays(jabs, {7}) == 0u);  // no press, or too late
+    CHECK(plays(jabs, {0}) == 3u && plays(jabs, {5}) == 3u && plays(jabs, {1, 3, 5}) == 3u);
+    CHECK(plays(jabs, {2}, 2) == 0u && plays(jabs, {2}, 3) == 1u && plays(jabs, {0, 2, 4}, 4) == 2u);  // one for each
+    CHECK(plays(jabs, {0}, 2) == 0u);  // the next arte begins with none
+    // A button that is held is one press, from before the hit none at all.
+    jabs.frame(true, false);
+    for (int hit = 0; hit < 6; ++hit) {
+        if (hit == 1) jabs.frame(false, true);
+        jabs.touch();
+        for (int frame = 0; frame < 8; ++frame) jabs.frame(false, hit > 0);
+    }
+    CHECK(jabs.count() == 0u);
+}
+
+// Which attack has it: one that comes with the button, held at the press or while the attack runs.
+void extraPickupGoesByTheButton() {
+    constexpr std::uint32_t kFirst = 0x9d1u, kSecond = 0x9d2u;
+    constexpr int kGrace = static_cast<int>(tox2::ExtraPickup::kGrace);
+    tox2::ExtraPickup pickup;
+    const auto idle = [&](int frames, bool held = false, bool waits = false) {
+        for (int i = 0; i < frames; ++i) pickup.frame(held, waits, false, false, 0u);
+    };
+    const auto attacks = [&](std::uint32_t attack, bool held, int frames = 20) {
+        for (int i = 0; i < frames; ++i) pickup.frame(held, false, true, i == 0, attack);
+    };
+    idle(10);
+    attacks(kFirst, false);
+    CHECK(!pickup.has(kFirst) && !pickup.has(0u));
+    attacks(kFirst, true);
+    CHECK(pickup.has(kFirst) && !pickup.has(kSecond) && !pickup.paid());
+    pickup.pay();
+    idle(10);
+    attacks(kSecond, false);  // the first one's wave can still be on its way
+    CHECK(pickup.has(kFirst) && !pickup.has(kSecond) && pickup.paid());
+    attacks(kFirst, false);
+    CHECK(!pickup.has(kFirst));
+    attacks(kFirst, true);
+    CHECK(pickup.has(kFirst) && !pickup.paid());
+    pickup.pay();
+    attacks(kFirst, true);  // used again
+    CHECK(pickup.has(kFirst) && !pickup.paid());
+    attacks(kSecond, true);
+    CHECK(pickup.has(kSecond) && !pickup.has(kFirst));
+
+    // Let go a moment too early it still counts, and while the press waits for its attack nothing runs out.
+    for (const int before : {0, 1, kGrace - 1, kGrace, 30}) {
+        pickup = {};
+        idle(1, true);
+        idle(before);
+        attacks(kFirst, false);
+        CHECK(pickup.has(kFirst) == (before < kGrace));
+        pickup = {};
+        idle(1, true);
+        idle(before, false, true);
+        attacks(kFirst, false);
+        CHECK(pickup.has(kFirst));
+    }
+    // Later than the press: from then on.
+    pickup = {};
+    attacks(kFirst, false, 10);
+    pickup.frame(true, false, true, false, kFirst);
+    CHECK(pickup.has(kFirst));
+    pickup.pay();
+    pickup.frame(true, false, true, false, kFirst);
+    CHECK(pickup.paid());  // still the same use
+    pickup = {};
+    idle(100, true);
+    CHECK(!pickup.has(0u));
 }
 
 void critBonusOncePerCombo() {
@@ -352,6 +911,24 @@ void backFromTopRowCancels() {
     CHECK(model.cancelled());
 }
 
+// Select on the field of the story, in a game started through Versus: the game gets a tap only when it is over, and
+// nothing of a hold, which asks for the Versus menu once.
+void selectIsHeldOrTapped() {
+    using namespace std::chrono_literals;
+    using Clock = tox2::HeldSelect::Clock;
+    const Clock::time_point t0 = Clock::time_point{} + 10s;
+    tox2::HeldSelect select;
+    CHECK(!select.update(false, t0).for_game);
+    CHECK(!select.update(true, t0).for_game && !select.update(true, t0 + 300ms).for_game);
+    CHECK(select.update(false, t0 + 310ms).for_game && select.update(false, t0 + 400ms).for_game);
+    CHECK(!select.update(false, t0 + 420ms).for_game);
+    CHECK(!select.update(true, t0 + 2000ms).asks && !select.update(true, t0 + 2490ms).asks);
+    const auto held = select.update(true, t0 + 2500ms);
+    CHECK(held.asks && !held.for_game && !select.update(true, t0 + 2600ms).asks);
+    CHECK(!select.update(false, t0 + 2700ms).for_game && !select.update(false, t0 + 2710ms).for_game);
+    CHECK(!select.update(true, t0 + 3000ms).asks && select.update(true, t0 + 3500ms).asks);
+}
+
 void inputActsOncePerPressAndRepeats() {
     using Clock = tox2::SelectInput::Clock;
     tox2::SelectInput input;
@@ -483,18 +1060,6 @@ void versusEntryRows() {
     CHECK(!menu.apply(SelectAction::Up) && menu.row() == tox2::VersusEntryRow::Back);
     CHECK(menu.apply(SelectAction::Back) == tox2::VersusEntryChoice::Back);
 
-    // Without a save the three modes say how to get one, and nothing starts.
-    tox2::VersusEntryMenu first_time(false);
-    for (const tox2::VersusEntryRow mode :
-         {tox2::VersusEntryRow::LocalVs, tox2::VersusEntryRow::Training, tox2::VersusEntryRow::Online}) {
-        CHECK(first_time.row() == mode && !first_time.asksForSave());
-        CHECK(!first_time.apply(SelectAction::Accept) && first_time.asksForSave());
-        CHECK(!first_time.apply(SelectAction::Down) && first_time.row() == mode && first_time.asksForSave());
-        CHECK(!first_time.apply(mode == tox2::VersusEntryRow::Training ? SelectAction::Accept : SelectAction::Back));
-        CHECK(!first_time.asksForSave());
-        CHECK(!first_time.apply(SelectAction::Down));
-    }
-    CHECK(first_time.apply(SelectAction::Accept) == tox2::VersusEntryChoice::Back && !first_time.asksForSave());
     CHECK(!menu.apply(SelectAction::Left));
 }
 
@@ -815,6 +1380,105 @@ void yuriHasSwordsOfHisOwn() {
     CHECK(model.setPick(0, pick) && model.skin(0) == nullptr);
 }
 
+// A guest with controls of their own has a row for the inputs, and nobody else does.
+void inputsRowIsForGuestsWithBoth() {
+    LocalVsModel model;
+    model.setYuriAvailable(true);
+    model.setGuestNames({"Yuri", "Second"});
+    model.setInputChoice(true, 1);
+    model.setInputChoice(true, tox2::kMostGuests);  // no such place
+    const auto to_guest = [&model](int player, std::size_t guest) {
+        for (int i = 0; i < 20 && (!model.pick(player).yuri || model.pick(player).guest != guest); ++i)
+            model.apply(player, SelectAction::Right);
+        CHECK(model.pick(player).yuri && model.pick(player).guest == guest);
+    };
+    to_guest(0, 0);
+    CHECK(!model.shows(0, SelectRow::Inputs) && !model.shows(1, SelectRow::Inputs));
+    to_guest(0, 1);
+    CHECK(model.shows(0, SelectRow::Inputs) && model.pick(0).inputs == tox2::InputStyle::Command);
+    while (model.pick(0).row != SelectRow::Variant) model.apply(0, SelectAction::Down);
+    model.apply(0, SelectAction::Down);
+    CHECK(model.pick(0).row == SelectRow::Inputs);
+    model.apply(0, SelectAction::Right);
+    CHECK(model.pick(0).inputs == tox2::InputStyle::Tales && model.pick(1).inputs == tox2::InputStyle::Command);
+    CHECK(std::string_view(tox2::inputStyleName(model.pick(0).inputs)) == "Tales");
+    model.apply(0, SelectAction::Left);
+    CHECK(std::string_view(tox2::inputStyleName(model.pick(0).inputs)) == "Command");
+    model.apply(0, SelectAction::Left);
+    CHECK(model.pick(0).inputs == tox2::InputStyle::Tales);
+    model.apply(0, SelectAction::Down);
+    CHECK(model.pick(0).row == SelectRow::Control);
+    // The choice stays while the player looks at others.
+    while (model.pick(0).row != SelectRow::Character) model.apply(0, SelectAction::Up);
+    to_guest(0, 0);
+    model.apply(0, SelectAction::Up);
+    to_guest(0, 1);
+    CHECK(model.pick(0).inputs == tox2::InputStyle::Tales);
+}
+
+// Everybody's inputs for such a guest: twelve places, and none on L1 with the arte button.
+void talesArtesTakeTheFreePlaces() {
+    std::array<std::uint16_t, 20> artes{};
+    for (std::size_t i = 0; i < artes.size(); ++i) artes[i] = static_cast<std::uint16_t>(0x500 + i);
+    tox2::ArteSets sets{};
+    sets[0][6] = 0x502;
+    sets[1][1] = 0x503;  // on a place that is none
+    tox2::fillFreePlaces(artes, sets, true);
+    const std::array<std::uint16_t, 8> first = {0x500, 0x501, 0x503, 0x504, 0x505, 0x506, 0x502, 0x507};
+    const std::array<std::uint16_t, 8> second = {0, 0, 0, 0, 0x508, 0x509, 0x50a, 0x50b};
+    CHECK(sets[0] == first && sets[1] == second);
+    tox2::ArteSets few{};
+    tox2::fillFreePlaces(std::span(artes).first(3), few, true);
+    CHECK(few[0][2] == 0x502 && few[0][3] == 0 && few[1] == (std::array<std::uint16_t, 8>{}));
+    tox2::ArteSets all{};
+    tox2::fillFreePlaces(artes, all, false);
+    CHECK(all[1][0] == 0x508 && all[1][7] == 0x50f);
+    tox2::clearTakenPlaces(all);
+    CHECK(all[0][3] == 0x503 && all[1][3] == 0 && all[1][4] == 0x50c);
+    for (int row = 0; row <= 8; ++row) {
+        CHECK(tox2::nextArteRow(row, 1, false) == std::min(row + 1, 8));
+        CHECK(tox2::nextArteRow(row, -1, false) == std::max(row - 1, 0));
+    }
+    CHECK(tox2::nextArteRow(0, 1, true) == 5 && tox2::nextArteRow(5, 1, true) == 6 &&
+          tox2::nextArteRow(8, 1, true) == 8);
+    CHECK(tox2::nextArteRow(6, -1, true) == 5 && tox2::nextArteRow(5, -1, true) == 0 &&
+          tox2::nextArteRow(0, -1, true) == 0);
+}
+
+// The name of the arte a player uses: there while it runs and a moment longer. The next one takes its place at once.
+void arteNameStaysWhileTheArteRuns() {
+    using tox2::ArteCall;
+    ArteCall call;
+    call.frame(true);
+    CHECK(call == ArteCall{} && call.strength() == 0.0f);
+    call.begins(4, true);
+    float before = 0.0f;
+    for (int i = 0; i < 4; ++i) {
+        CHECK(call.strength() > before);
+        before = call.strength();
+        call.frame(true);
+    }
+    CHECK(before == 1.0f);
+    for (int i = 0; i < 500; ++i) call.frame(true);
+    CHECK(call.arte == 4 && call.by_motion && call.over == 0 && call.strength() == 1.0f);
+    // It has ended, and another attack that has no name runs in between.
+    for (std::uint32_t i = 0; i < ArteCall::kStays; ++i) {
+        call.frame(i % 3 == 1);
+        CHECK(call.arte == 4 && call.strength() == 1.0f);
+    }
+    for (std::uint32_t i = 0; i < ArteCall::kFades / 2; ++i) call.frame(true);
+    CHECK(call.strength() == 0.5f);
+    for (std::uint32_t i = 0; i < ArteCall::kFades / 2; ++i) {
+        CHECK(call.strength() > 0.0f);
+        call.frame(false);
+    }
+    CHECK(call == ArteCall{});
+    call.begins(1, true);
+    for (int i = 0; i < 30; ++i) call.frame(i < 20);
+    call.begins(2, false);
+    CHECK((call == ArteCall{.arte = 2}) && call.strength() < 0.5f);
+}
+
 void ludgerSkinRowShowsHisSwords() {
     tox2::WeaponCatalog catalog{};
     catalog[1].options = {{1, "Knuckle A"}};
@@ -923,10 +1587,6 @@ void comboScalingFollowsTheDraft() {
     CHECK(tox2::scaledHpAfterHit(1000, 999, 15) == 999u);   // at least 1 HP per hit
     CHECK(tox2::scaledHpAfterHit(1000, 0, 15) == 0u);       // the game's KO stands
     CHECK(tox2::scaledHpAfterHit(900, 1000, 15) == 1000u);  // a heal is not touched
-    CHECK(tox2::comboTpPermille(1) == 30u);
-    CHECK(tox2::comboTpPermille(2) == 25u);
-    CHECK(tox2::comboTpPermille(6) == 5u);
-    CHECK(tox2::comboTpPermille(40) == 5u);
 }
 
 void player1StartsAcrossFromTheOpponent() {
@@ -941,6 +1601,21 @@ void gaiusDoesLess() {
     CHECK(tox2::scaledHpAfterHit(1000, 900, tox2::fighterDamagePercent(7u)) == 905u);
 }
 
+void spellBoostGoesByHp() {
+    constexpr std::uint32_t kMuzet = 8u, kMartial = 2u, kSpell = 5u, kFull = 1000u;
+    constexpr std::uint32_t kLimit = kFull * tox2::kSpellBoost.up_to_hp / 100u;
+    CHECK(tox2::isSpellBoosted(kMuzet, kSpell, kLimit, kFull) && tox2::isSpellBoosted(kMuzet, kSpell, 1u, kFull));
+    CHECK(!tox2::isSpellBoosted(kMuzet, kSpell, kLimit + 1u, kFull) &&
+          !tox2::isSpellBoosted(kMuzet, kSpell, kFull, kFull));
+    for (std::uint32_t kind = 0u; kind <= 10u; ++kind)  // spells only, and no mystic arte (3 and 7)
+        CHECK(tox2::isSpellBoosted(kMuzet, kind, 1u, kFull) == (kind >= 4u && kind <= 6u));
+    for (std::uint32_t character = 1u; character <= 9u; ++character)
+        CHECK(tox2::isSpellBoosted(character, kSpell, 1u, kFull) == (character == kMuzet));
+    CHECK(!tox2::isSpellBoosted(kMuzet, kMartial, 1u, kFull));
+    CHECK(tox2::versusDamage(4000u, 25u, {.attacker_character = kMuzet, .boosted = true}) ==
+          1000u * tox2::kSpellBoost.damage / 100u);
+}
+
 void damageRulesStack() {
     using tox2::DamagingHit;
     using tox2::versusDamage;
@@ -949,6 +1624,9 @@ void damageRulesStack() {
     CHECK(versusDamage(1000u, 100u, DamagingHit{.arte = false}) == 1000u);
     CHECK(versusDamage(1000u, 50u, DamagingHit{.attack = 0x3feu, .attacker_character = 7u}) == 432u);
     CHECK(versusDamage(1000u, 25u, DamagingHit{.from_behind = true}) == 150u);
+    // Half from behind in a burst: 1200 there are 1000 from the front.
+    CHECK(versusDamage(1000u, 25u, DamagingHit{.burst = true}) == 250u);
+    CHECK(versusDamage(1200u, 25u, DamagingHit{.from_behind = true, .burst = true}) == 126u);
     CHECK(versusDamage(1000u, 100u, DamagingHit{.by_motion = true}) == 1150u);
     CHECK(versusDamage(1000u, 40u, DamagingHit{.by_motion = true}) == 460u);
     CHECK(versusDamage(1000u, 40u, DamagingHit{.chase_percent = 75u}) == 300u);
@@ -971,6 +1649,28 @@ void incinerationWaveDoesLess() {
     CHECK(tox2::scaledHpAfterHit(1000, 900, tox2::attackDamagePercent(0x3feu)) == 909u);
 }
 
+// The rest of an attack's motion, which is shown while the fighter stands: only the stance waits for its end, and only
+// after such an attack.
+void motionPlaysOut() {
+    constexpr std::uint32_t kStance = 0, kWalk = 2, kCircle = 50, kOther = 54;
+    tox2::MotionPlaysOut rest;
+    CHECK(!rest.waits(kStance, 4.0f) && !rest.playsOut() && !rest.ends(kCircle, 0));
+    rest.leavesAttack(kCircle, 0.72f);
+    CHECK(!rest.playsOut());  // the attack is still there in this frame
+    CHECK(rest.waits(kStance, 4.0f) && rest.playsOut() && rest.speed() == 0.72f && rest.blend() == 4.0f);
+    CHECK(!rest.ends(kCircle, 30) && rest.playsOut());
+    CHECK(rest.ends(kCircle, 1) && rest.playsOut());
+    CHECK(!rest.waits(kStance, 4.0f) && !rest.playsOut());  // the stance that starts then
+    // Whatever else he does comes at once, in the first frame and later.
+    rest.leavesAttack(kCircle, 0.72f);
+    CHECK(!rest.waits(kWalk, 4.0f) && !rest.playsOut() && !rest.waits(kStance, 4.0f));
+    rest.leavesAttack(kCircle, 0.72f);
+    CHECK(rest.waits(kStance, 4.0f) && !rest.waits(kWalk, 4.0f) && !rest.playsOut());
+    // A motion that somebody else has put in its place is not cut.
+    rest.leavesAttack(kCircle, 0.72f);
+    CHECK(rest.waits(kStance, 4.0f) && !rest.ends(kOther, 0) && !rest.playsOut());
+}
+
 // Yuri's own reactions, and the turns of the hook and the strong attack to the side, which end with the opponent's back
 // to him and then hold.
 void yuriHitReactions() {
@@ -982,10 +1682,20 @@ void yuriHitReactions() {
     CHECK(tox2::yuriHit(0x4d5u) == tox2::YuriHit::Plain);
     CHECK(tox2::yuriTurns(tox2::YuriHit::Spin) && tox2::yuriTurns(tox2::YuriHit::TurnAround));
     CHECK(!tox2::yuriTurns(tox2::YuriHit::Plain));
+    // His basics are slower than in his own game, the first ones down and to the side a little less. His artes are not.
+    CHECK(tox2::yuriSpeed(false, 0x4d5u) == 0.72f && tox2::yuriSpeed(true, 0x5f0u) == 1.0f);
+    CHECK(tox2::yuriSpeed(false, 0x4d8u) == 0.94f && tox2::yuriSpeed(false, 0x4d7u) == 0.84f);
+    // The strong attacks and those in the air have the times of his own game.
+    for (const std::uint32_t attack : {0x583u, 0x585u, 0x4ddu, 0x4deu, 0x4e0u})
+        CHECK(tox2::yuriSpeed(false, attack) == 1.0f);
+    CHECK(tox2::yuriHit(0x5e9u) == tox2::YuriHit::Whirl);  // Crushing Eagle spins whoever is not in the air
+    CHECK(tox2::yuriTurns(tox2::YuriHit::Whirl) && !tox2::yuriTurns(tox2::YuriHit::Whirl, true));
+    CHECK(tox2::yuriTurns(tox2::YuriHit::Spin, true) && tox2::spinFrames(tox2::YuriHit::Whirl) == tox2::kSpinFrames);
     constexpr std::uint32_t kLying = 0x19u;
     CHECK(tox2::yuriPicksUp(tox2::yuriHit(0x4d6u), kLying) && tox2::yuriPicksUp(tox2::yuriHit(0x4dau), kLying));
     CHECK(!tox2::yuriPicksUp(tox2::yuriHit(0x4dau), 0x17u));  // on their feet: the game's own reaction
     CHECK(!tox2::yuriPicksUp(tox2::yuriHit(0x4d8u), kLying));
+    CHECK(tox2::yuriPicksUp(tox2::YuriHit::Whirl, kLying) && !tox2::yuriPicksUp(tox2::YuriHit::Whirl, 0x17u));
 
     constexpr float kQuarter = 1.5707963f;
     const auto near = [](float a, float b) { return std::abs(a - b) < 0.001f; };
@@ -1445,6 +2155,52 @@ void strongAttackReachesFurther() {
     CHECK(tox2::strongStep(0x4e0u, true, 9u, 400.0f) == 0.0f && !tox2::strongStep(0x4e0u, true, 0u, 400.0f));
 }
 
+// Severing Fang, Wailing Havoc and Pyre Havoc begin at the height he is at.
+void wailingHavocHoldsItsHeight() {
+    for (const std::uint32_t arte : {0x502u, 0x509u, 0x5e6u}) {
+        CHECK(tox2::holdsHeight(arte, 0u) && tox2::holdsHeight(arte, 3u) && !tox2::holdsHeight(arte, 4u));
+    }
+    CHECK(!tox2::holdsHeight(0x50cu, 0u) && !tox2::holdsHeight(0x4d6u, 0u));
+}
+
+// A loadout with artes that have left the list gets others in their places and keeps the rest.
+void goneArtesAreReplaced() {
+    const std::array<std::uint16_t, 4> artes{0x505, 0x4d0, 0x5ee, 0x5ea};
+    tox2::ArteSets sets{};
+    sets[0] = {0x505, 0x6d6, 0, 0x67d};
+    sets[1][2] = 0x67c;
+    sets[1][3] = 0x5ea;
+    tox2::replaceGoneArtes(artes, sets);
+    CHECK(sets[0][0] == 0x505 && sets[0][1] == 0x4d0 && sets[0][2] == 0 && sets[0][3] == 0x5ee);
+    CHECK(sets[1][2] == 0 && sets[1][3] == 0x5ea && sets[2] == tox2::ArteSets{}[2]);
+}
+
+// Yuri's up slashes go to an opponent who lies, and stop before the blade comes down.
+void upSlashGoesToWhoeverLies() {
+    const auto goes = [](std::uint32_t attack, float distance) {
+        float way = 0.0f;
+        for (std::uint32_t frame = 0; frame < 40u; ++frame)
+            way += tox2::pickupStep(attack, frame, distance - way).value_or(0.0f);
+        return way;
+    };
+    const auto near = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+    CHECK(near(goes(0x4d6u, 360.0f), 210.0f) && near(goes(0x4dau, 360.0f), 210.0f));
+    // A body that lets him no closer ends the way after two frames; one that he comes closer to does not.
+    tox2::PickupRun run;
+    run.begin(170.0f);
+    CHECK(!run.goes());
+    run.begin(240.0f);
+    CHECK(run.goes() && run.next(11.0f, 239.0f) == 11.0f && run.next(11.0f, 239.0f) == 0.0f);
+    CHECK(run.next(11.0f, 180.0f) == 0.0f);  // and he does not start again
+    run.begin(240.0f);
+    CHECK(run.next(11.0f, 229.0f) == 11.0f && run.next(11.0f, 218.0f) == 11.0f && run.next(11.0f, 217.0f) == 11.0f);
+    CHECK(run.next(11.0f, 206.0f) == 11.0f && run.next(0.0f, 206.0f) == 0.0f);
+    CHECK(near(goes(0x4d6u, 200.0f), 90.0f) && goes(0x4d6u, 110.0f) == 0.0f && goes(0x4d6u, 20.0f) == 0.0f);
+    CHECK(goes(0x4d5u, 360.0f) == 0.0f && goes(0x4d8u, 360.0f) == 0.0f && goes(0x583u, 360.0f) == 0.0f);
+    CHECK(!tox2::pickupStep(0x4d6u, 1u, 360.0f) && tox2::pickupStep(0x4d6u, 16u, 360.0f) == 0.0f &&
+          !tox2::pickupStep(0x4d6u, 17u, 360.0f));
+}
+
 // A whirl draws a lower opponent up to the attacker, a shorter way with every hit.
 void whirlDrawsTheOpponentUp() {
     const auto near = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
@@ -1459,6 +2215,23 @@ void whirlDrawsTheOpponentUp() {
         CHECK(missing < before);
     }
     CHECK(missing < 0.0f && missing > -15.0f);
+}
+
+// A hit of Yuri's that levels: the opponent is at the wanted height after that many frames, from wherever they were.
+void hitBringsTheOpponentLevel() {
+    for (const float rises : {111.0f, 55.0f, 0.0f, -40.0f}) {
+        for (const std::uint32_t frames : {12u, 15u, 22u, 25u}) {
+            float height = 0.0f;
+            float speed = tox2::levelLift(rises, frames);
+            for (std::uint32_t frame = 0; frame < frames; ++frame) {
+                height += speed / 60.0f;
+                speed -= 30.0f;
+            }
+            CHECK(std::fabs(height - rises) < 0.1f);
+        }
+    }
+    CHECK(tox2::levelLift(100.0f, 0u) == 0.0f);
+    CHECK(tox2::levelLift(-900.0f, 15u) == -500.0f && tox2::levelLift(900.0f, 15u) == 1200.0f);
 }
 
 // The pictures of the link: the mark comes and goes as measured, and lies on the opponent in the picture.
@@ -1543,6 +2316,13 @@ void ownMotionsFlow() {
     for (const std::uint32_t from : {motion(First), kKnee, kRunning, kFalling}) {
         for (const std::uint32_t to : {kStanding, kRunning, kLanding, 141u, 142u}) CHECK(blend(from, to) == 6.0);
     }
+    // Slowly out of her knees, but only into standing.
+    for (const std::uint32_t knees : {158u, 159u}) {
+        CHECK(blend(knees, kStanding) == 20.0 && blend(knees, kRunning) == 6.0 && blend(knees, kLanding) == 6.0);
+        CHECK(blend(knees, motion(First)) == kUsual && blend(kStanding, knees) == kUsual);
+        CHECK(tox2::ownBlend(knees, kStanding, 0.0) == 0.0);
+    }
+    CHECK(blend(157u, kStanding) == 6.0 && blend(160u, kStanding) == 6.0);
     // The rest is the game's own, also where it asks for another number.
     CHECK(blend(kStanding, motion(First)) == kUsual && blend(kRunning, kKnee) == kUsual);
     CHECK(blend(kRunning, kStopping) == kUsual && blend(motion(First), 27u) == kUsual);
@@ -1659,15 +2439,23 @@ int main() {
     chaseLinkFollowsTheCombo();
     chaseLinkLooksRight();
     strongAttackReachesFurther();
+    upSlashGoesToWhoeverLies();
+    goneArtesAreReplaced();
+    wailingHavocHoldsItsHeight();
     whirlDrawsTheOpponentUp();
+    hitBringsTheOpponentLevel();
+    spellBoostGoesByHp();
     damageRulesStack();
     gaiusDoesLess();
     incinerationWaveDoesLess();
     player1StartsAcrossFromTheOpponent();
     comboScalingFollowsTheDraft();
     acRecoveryFollowsTheSheet();
+    goingForwardIsMovingToTheOpponent();
     fullTpFollowsTheRules();
-    tpGainsFollowTheSheet();
+    heavyArtesHaveTheirPrice();
+    onlyDodgesCountAsDodges();
+    superMeterCountsInQuarters();
     swallowFuryLocksOutDemonicWrath();
     divineAscensionHasArmor();
     windBallKeepsItsFlight();
@@ -1675,11 +2463,28 @@ int main() {
     artesHitOncePerCombo();
     landedArtesAreCounted();
     secondKnockdownIsHard();
+    mysticArteEndsInHardKnockdown();
+    artesThatKnockDown();
+    extraPickupOncePerCombo();
+    extraPickupGoesByTheButton();
+    burstsComeOutOfTheLadder();
+    burstsAskForANewPress();
+    tensionFollowsTheHits();
+    mysticArteAsksForAHold();
+    burstWindowFollowsTheHits();
+    burstSignFollowsTheOffer();
+    burstsRestInBetween();
+    burstPullIsFast();
+    blazeTurnsTheThrown();
+    pressesAddJabs();
     critBonusOncePerCombo();
     startsOnDifferentCharacters();
     bothMayTakeTheSameCharacter();
     variantRowForEveryCharacter();
     ludgerSkinRowShowsHisSwords();
+    inputsRowIsForGuestsWithBoth();
+    arteNameStaysWhileTheArteRuns();
+    talesArtesTakeTheFreePlaces();
     costumeRowFollowsTheCharacter();
     yuriStandsAfterLudger();
     twoGuestsStandAfterLudger();
@@ -1693,11 +2498,13 @@ int main() {
     bothReadyConfirms();
     backFromTopRowCancels();
     inputActsOncePerPressAndRepeats();
+    selectIsHeldOrTapped();
     levelFillsTheRecord();
     gearSetsAreWorn();
     damageFollowsLevel();
     ludgerL1Cleared();
     yuriHitReactions();
+    motionPlaysOut();
     skinRowFollowsTheCharacter();
     theWeaponSeenIsTheOneOnTheSelect();
     rulesRowsChangeAndContinue();

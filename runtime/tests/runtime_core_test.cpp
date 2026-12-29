@@ -31,6 +31,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/arte_commands.h"
 #include "core/boot.h"
 #include "core/census.h"
 #include "core/directory_swap.h"
@@ -3612,13 +3613,14 @@ void testCellGame() {
     }
     tox2::configureVfs(game, root / "hdd");
 
-    enum Import : std::uint32_t { Create, Permit, ErrorDialog, DataCheck, BootCheck, ImportCount };
+    enum Import : std::uint32_t { Create, Permit, ErrorDialog, DataCheck, BootCheck, SetString, ImportCount };
     const Tox2ImportInfo imports[] = {
             {0x00800000, 0x42a2e133, "cellGame", "cellGameCreateGameData"},
             {0x00800010, 0x70acec67, "cellGame", "cellGameContentPermit"},
             {0x00800020, 0xb0a1f8c6, "cellGame", "cellGameContentErrorDialog"},
             {0x00800030, 0xdb9819f3, "cellGame", "cellGameDataCheck"},
             {0x00800040, 0xf52639ea, "cellGame", "cellGameBootCheck"},
+            {0x00800050, 0xdaa5cd20, "cellGame", "cellGameSetParamString"},
     };
     tox2::installImports(imports, ImportCount);
     auto ctx = std::make_unique<Tox2PpuContext>();
@@ -3684,13 +3686,19 @@ void testCellGame() {
     CHECK(temp_dir.starts_with("/dev_hdd0/game/_GDATA_") && get(usrdir) == temp_dir + "/USRDIR");
     const stdfs::path hdd_game = root / "hdd" / "dev_hdd0" / "game";
     CHECK(stdfs::is_directory(hdd_game / temp_dir.substr(15) / "USRDIR"));
+    const std::uint32_t title = scratch + 0x560;
+    put(title, "Mon titre");
+    CHECK(call(SetString, 4, title, 0) == 0);  // the French title
+    CHECK(call(SetString, 1, title, 0) == kParam && call(SetString, 22, title, 0) == kParam);
+    CHECK(call(SetString, 4, 0, 0) == kParam);
     CHECK(call(Permit, info, usrdir, 0) == 0);
     CHECK(get(info) == "/dev_hdd0/game/TESTDATA" && get(usrdir) == "/dev_hdd0/game/TESTDATA/USRDIR");
     CHECK(stdfs::is_directory(hdd_game / "TESTDATA" / "USRDIR"));
     CHECK(!stdfs::exists(hdd_game / temp_dir.substr(15)));
     const auto written = tox2::readParamSfoFile(hdd_game / "TESTDATA" / "PARAM.SFO");
     CHECK(written && written->strings.at("CATEGORY") == "GD" && written->strings.at("TITLE") == "My title" &&
-          written->strings.at("TITLE_ID") == "TESTID001" && written->strings.at("VERSION") == "01.00");
+          written->strings.at("TITLE_ID") == "TESTID001" && written->strings.at("VERSION") == "01.00" &&
+          written->strings.at("TITLE_02") == "Mon titre");
 
     // The data now exists: no creation, a category mismatch is reported as broken.
     CHECK(call(DataCheck, 3, name, size) == 0);
@@ -4644,13 +4652,14 @@ void testCellSysutil() {
     const std::uint32_t scratch = p.main.allocate(0x10000, 0x10000);
     CHECK(scratch != 0);
 
-    enum Import : std::uint32_t { Register, Unregister, Check, EnableBgm, BgmStatus, ImportCount };
+    enum Import : std::uint32_t { Register, Unregister, Check, EnableBgm, BgmStatus, ParamInt, ImportCount };
     const Tox2ImportInfo imports[] = {
             {0x00800000, 0x9d98afa0, "cellSysutil", "cellSysutilRegisterCallback"},
             {0x00800010, 0x02ff3c1b, "cellSysutil", "cellSysutilUnregisterCallback"},
             {0x00800020, 0x189a74da, "cellSysutil", "cellSysutilCheckCallback"},
             {0x00800030, 0x220894e3, "cellSysutil", "cellSysutilEnableBgmPlayback"},
             {0x00800040, 0xa11552f6, "cellSysutil", "cellSysutilGetBgmPlaybackStatus"},
+            {0x00800050, 0x40e895d3, "cellSysutil", "cellSysutilGetSystemParamInt"},
     };
     tox2::installImports(imports, ImportCount);
     auto ctx = std::make_unique<Tox2PpuContext>();
@@ -4668,6 +4677,16 @@ void testCellSysutil() {
     const std::uint32_t cb = tox2::registerHostFunction("sysutilCallback", sysutilCallback);
     g_sysutil_callbacks.clear();
     g_sysutil_callback_hook = nullptr;
+
+    // The console's settings: English, and circle confirms, also where cross does (setEnterButtonAssign()).
+    tox2::setEnterButtonAssign(tox2::EnterButtonAssign::Cross);
+    tox2Write32(base, scratch, 0xDEADBEEF);
+    CHECK(call(ParamInt, 0x111, scratch) == 0 && tox2Read32(base, scratch) == 1);
+    CHECK(call(ParamInt, 0x112, scratch) == 0 && tox2Read32(base, scratch) == 0);
+    tox2::setEnterButtonAssign(tox2::EnterButtonAssign::Circle);
+    tox2Write32(base, scratch, 0xDEADBEEF);
+    CHECK(call(ParamInt, 0x113, scratch) == kErrorValue && tox2Read32(base, scratch) == 0xDEADBEEF);
+    CHECK(call(ParamInt, 0x111, 0) == kErrorValue);
 
     // Only slots 0..3 exist.
     CHECK(call(Register, 4, cb, 1) == kErrorValue);
@@ -5204,17 +5223,129 @@ void testCellPad() {
     pad->state.device_capability = tox2::kPadCapabilityStandard & ~0x10u;
     CHECK(call(SetActDirect, 0, act) == kUnsupported);
 
-    // Versus: Cross confirms in the game's menus, where the game itself expects Circle.
-    pad->state = tox2::neutralPadState();
-    CHECK(call(GetData, 0, data) == 0);
-    tox2::setGameMode(tox2::GameMode::Versus);
-    CHECK(call(GetData, 0, data) == 0);
-    pad->state.button[tox2::kPadButtonDigital2] = 0x40;  // cross
-    CHECK(call(GetData, 0, data) == 0 && word(3) == 0x20);
-    // The exchange ends once neither button is held.
-    tox2::setGameMode(tox2::GameMode::Vanilla);
-    pad->state = tox2::neutralPadState();
-    CHECK(call(GetData, 0, data) == 0 && word(3) == 0);
+    // Where Cross confirms, the game's menus get the Circle they expect, in both modes.
+    {
+        const auto press = [&](std::uint16_t button) {
+            pad->state = tox2::neutralPadState();
+            pad->state.button[tox2::kPadButtonDigital2] = button;
+            CHECK(call(GetData, 0, data) == 0);
+            return word(3);
+        };
+        constexpr std::uint16_t kCircle = 0x20, kCross = 0x40;
+        CHECK(press(0) == 0 && press(kCross) == kCross);
+        tox2::setEnterButtonAssign(tox2::EnterButtonAssign::Cross);
+        for (const tox2::GameMode mode : {tox2::GameMode::Vanilla, tox2::GameMode::Versus}) {
+            tox2::setGameMode(mode);
+            CHECK(press(0) == 0 && press(kCross) == kCircle);
+            CHECK(press(0) == 0 && press(kCircle) == kCross);
+            // While fighters run both are buttons of the fight, from the moment neither is held.
+            tox2::noteBattleFrame();
+            CHECK(press(kCircle) == kCross);
+            CHECK(press(0) == 0 && press(kCross) == kCross);
+            CHECK(press(0) == 0 && press(kCircle) == kCircle);
+            tox2::detail::g_battle_frame_ns.store(0);
+            CHECK(press(0) == 0);
+        }
+        // In a story fight the update of a fighter says that they run.
+        tox2::setGameMode(tox2::GameMode::Vanilla);
+        CHECK(!tox2::fightersRunning());
+        ctx->gpr[3] = scratch;
+        tox2ActorWatchHook(ctx.get(), base, 0x00092280u);
+        CHECK(tox2::fightersRunning() && press(0) == 0 && press(kCross) == kCross);
+        tox2::detail::g_battle_frame_ns.store(0);
+        tox2::setEnterButtonAssign(tox2::EnterButtonAssign::Circle);
+        CHECK(press(0) == 0 && press(kCross) == kCross && press(0) == 0);
+    }
+
+    // R1 opens a panel of the game that stops a battle. In a match it does nothing without L1, and who trains alone
+    // keeps it. Of a fighter who has it as a button of their own the game never sees it, and the fight always does.
+    constexpr std::uint16_t kL1 = 0x04, kR1 = 0x08, kCross = 0x40;
+    const auto press = [&](std::uint16_t digital2) {
+        pad->state = tox2::neutralPadState();
+        CHECK(call(GetData, 0, data) == 0);
+        pad->state.button[tox2::kPadButtonDigital2] = digital2;
+        CHECK(call(GetData, 0, data) == 0);
+        return word(3);
+    };
+    CHECK(press(kR1 | kCross) == (kR1 | kCross));  // no duel
+    tox2::setPvpLocalVsDuel(true);
+    for (const bool alone : {false, true}) {
+        tox2::setPvpTraining(alone, tox2::kTrainingCpu);
+        tox2::setFightControls(0, {});
+        CHECK(press(kR1 | kCross) == (alone ? kR1 | kCross : kCross) && press(kL1 | kR1) == (kL1 | kR1));
+        CHECK(!tox2::holdsPickup(0));
+        tox2::setFightControls(0, {.extra_pickup = true});
+        CHECK(press(kR1 | kCross) == kCross && tox2::holdsPickup(0));
+        CHECK(press(kL1 | kR1) == kL1 && tox2::holdsPickup(0));
+        CHECK(press(kCross) == kCross && !tox2::holdsPickup(0));
+    }
+    tox2::setPvpTraining(false, tox2::kTrainingStand);
+    tox2::setPvpLocalVsDuel(false);
+    CHECK(press(kR1) == kR1);
+    tox2::setFightControls(0, {});
+
+    // A player with other buttons in the game's settings: in a duel the game's table is the default one, and the pad
+    // reports the button that does the same job there. Attack and arte have traded places, and L1 and free run.
+    constexpr std::uint32_t kTables = 0x010b2b58u;
+    CHECK(p.memory.commit(kTables & ~0xffffu, 0x10000u));
+    const std::uint32_t old_owner = tox2Read32(base, kTables), owner = scratch + 0x8000u, tables = scratch + 0x9000u;
+    tox2Write32(base, kTables, owner);
+    tox2Write32(base, owner + 4u, tables);
+    constexpr std::array<std::uint32_t, 8> kNumbers{0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x26, 0x27};
+    using Buttons = tox2::BattleButtons::Table;
+    const auto table = [&](std::uint32_t player, std::optional<Buttons> set = std::nullopt) {
+        Buttons now{};
+        for (std::size_t job = 0; job < now.size(); ++job) {
+            const std::uint32_t word = tables + player * 0x100u + 4u + kNumbers[job] * 4u;
+            if (set) tox2Write32(base, word, (*set)[job]);
+            now[job] = tox2Read32(base, word);
+        }
+        return now;
+    };
+    constexpr Buttons kGames = tox2::BattleButtons::kDefault;
+    Buttons traded = kGames;
+    std::swap(traded[0], traded[1]);
+    std::swap(traded[4], traded[5]);
+    constexpr std::uint16_t kCircle = 0x20, kSquare = 0x80, kL2 = 0x01;
+    table(0u, traded);
+    table(1u, kGames);
+    CHECK(press(kCross | kL1) == (kCross | kL1) && table(0u) == traded);  // no duel
+    tox2::setPvpLocalVsDuel(true);
+    CHECK(press(kCross | kL1) == (kCross | kL1) && table(0u) == kGames);  // the fighters do not run yet
+    tox2::noteBattleFrame();
+    CHECK(press(kCross) == kCircle && press(kCircle | kSquare) == (kCross | kSquare));
+    CHECK(press(kL1) == kL2 && press(kL2) == kL1 && press(kL1 | kL2 | kCross) == (kL1 | kL2 | kCircle));
+    CHECK(table(0u) == kGames && table(1u) == kGames);
+    Buttons other = kGames;  // changed while the duel runs
+    std::rotate(other.begin(), other.begin() + 1, other.begin() + 3);
+    table(0u, other);
+    CHECK(press(kCross) == kCircle && press(kSquare) == kCross && press(kCircle) == kSquare && press(kL1) == kL1);
+    tox2::setPvpLocalVsDuel(false);
+    CHECK(press(kCross) == kCross && table(0u) == other && table(1u) == kGames);
+    table(0u, kGames);  // the default again, and the next duel does not remember the others
+    tox2::setPvpLocalVsDuel(true);
+    CHECK(press(kCross) == kCross && press(kL1) == kL1);
+    tox2::setPvpLocalVsDuel(false);
+    press(0);
+    CHECK(table(0u) == kGames);
+    tox2::detail::g_battle_frame_ns.store(0);
+    tox2Write32(base, kTables, old_owner);
+
+    // Pressure goes along, everything else stays, and what the game's settings cannot give is the default.
+    tox2::PadPortState full = tox2::neutralPadState();
+    for (std::size_t i = 0; i < 12; ++i) full.button[tox2::kPadButtonPressureFirst + i] = static_cast<std::uint16_t>(i);
+    full.button[tox2::kPadButtonDigital1] = 0xff;
+    full.button[tox2::kPadButtonAnalogLeftX] = 7;
+    full.button[tox2::kPadButtonDigital2] = kCross;
+    const tox2::PadPortState moved = tox2::BattleButtons(traded).asDefault(full);
+    CHECK(moved.button[tox2::kPadButtonPressureFirst + 5] == 6 && moved.button[tox2::kPadButtonPressureFirst + 6] == 5);
+    CHECK(moved.button[tox2::kPadButtonPressureFirst + 8] == 10 && moved.button[tox2::kPadButtonPressureFirst + 9] == 9);
+    CHECK(moved.button[tox2::kPadButtonDigital1] == 0xff && moved.button[tox2::kPadButtonAnalogLeftX] == 7);
+    CHECK(moved.button[tox2::kPadButtonDigital2] == kCircle);
+    Buttons twice = kGames;
+    twice[0] = twice[1];
+    CHECK(tox2::BattleButtons(twice).isDefault() && !tox2::BattleButtons(traded).isDefault());
+    CHECK(tox2::BattleButtons().asDefault(full).button == full.button);
 
     tox2::resetCellPad();
     p.main.free(scratch);

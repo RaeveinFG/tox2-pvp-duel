@@ -7,15 +7,29 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <new>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "core/cut_in.h"
+#include "core/disc_image.h"
+#include "core/fighter_packages.h"
+#include "core/guest_scene.h"
 #include "core/guest_fighter.h"
+#include "core/guest_voice.h"
+#include "core/host_file.h"
+#include "core/load_list.h"
+#include "core/log.h"
+#include "core/region.h"
+#include "core/zip_file.h"
+#include "crypto/host_crypto.h"
 #include "tox2/ppu.h"
 
 namespace {
@@ -45,20 +59,26 @@ std::uint64_t get64(const std::vector<std::uint8_t>& b, std::size_t at) {
 }
 std::size_t record(std::size_t index) { return kFileArray + index * kRecord; }
 
+// The two texts that the releases differ in: this one never reads the first and reads the second.
+constexpr const char* kUnreadText = tox2::kRegion.english ? "TEXTS_A.SDBDUE" : "TEXTS_A.SDBSPA";
+constexpr const char* kOtherText = tox2::kRegion.english ? "SDBSPA" : "SDBDUE";
+
 // The archive: two halves of one name that differ in the extension's record, one file that is not replaced, a table
-// whose name is not known, texts the game never reads, Ludger's hair and the two skeletons of an outfit.
+// whose name is not known, texts the game never reads, Ludger's hair, the two skeletons of an outfit and the list of
+// what a fight loads ahead.
 constexpr std::uint32_t kTableHash = 0x0badcafeu;
 constexpr std::uint32_t kFirstText = 4;
 constexpr std::uint32_t kFirstBody = 10;
-constexpr std::array<const char*, 14> kNames{"CHR_TEST_A.TOSHPB",  "CHR_TEST_A.TOSHPS",       "OTHER.TOSHPB",
+constexpr std::array<const char*, 15> kNames{"CHR_TEST_A.TOSHPB",  "CHR_TEST_A.TOSHPS",       "OTHER.TOSHPB",
                                              "UNKNOWN.BTLDB",      "TEXTS_A.SDBPOR",          "TEXTS_B.SDBPOR",
-                                             "TEXTS_C.SDBPOR",     "TEXTS_A.SDBNLD",          "TEXTS_B.SDBNLD",
-                                             "TEXTS_C.SDBNLD",     "ATT_RUT_500_HAIR.TOMDLB", "ATT_RUT_500_HAIR.TOSHPS",
-                                             "CHR_RUT_600.TOHRCB", "CHR_RUT_600A.TOHRCB"};
+                                             "TEXTS_A.SDBNLD",     "TEXTS_A.SDBITA",          "TEXTS_B.SDBITA",
+                                             kUnreadText,          "ATT_RUT_500_HAIR.TOMDLB", "ATT_RUT_500_HAIR.TOSHPS",
+                                             "CHR_RUT_600.TOHRCB", "CHR_RUT_600A.TOHRCB",     "PRE_RUT_BTL_000.FPSDAT"};
 constexpr std::uint32_t kFiles = kNames.size();
 std::vector<std::uint8_t> makeIndex() {
     std::vector<std::uint8_t> b(kFileArray + kFiles * kRecord);
     put32(b, 12, kFiles);
+    put32(b, 16, kFileArray - 16);  // counted from this field on
     std::array<std::pair<std::uint32_t, std::uint32_t>, kFiles> slots;
     for (std::uint32_t i = 0; i < kFiles; ++i) {
         slots[i] = {i == 3 ? kTableHash : tox2::archiveNameHash(kNames[i]), i};
@@ -92,6 +112,16 @@ std::optional<std::size_t> lookUp(const std::vector<std::uint8_t>& b, std::uint3
 
 void writeFile(const std::filesystem::path& path, std::size_t bytes, char value) {
     std::ofstream(path, std::ios::binary) << std::string(bytes, value);
+}
+
+// What the program writes into its log while `action` runs.
+template <typename Action>
+std::string logOf(const Action& action) {
+    std::string text;
+    tox2::setLogSink([&text](std::string_view line) { text.append(line) += '\n'; });
+    action();
+    tox2::setLogSink({});
+    return text;
 }
 
 // A guest made to go together with Yuri: the tables in the folder were made from his, number `with_tables`.
@@ -206,7 +236,7 @@ void tables() {
     CHECK(arte >= kRoom && arte < kRoom + tox2::kYuriTablesBytes);
     CHECK(textAt(arte, 25) == "STR_BTL_MA_PC_RUT_A_A_02_NAME" && textAt(arte, 1) == "BTL_MA_PC_YUR_A_A_02");
     CHECK(tox2::yuriTextKey("STR_CHARACTER_RUT").empty());
-    for (const char* name : {"$009A5B1D.SDBJPN", "$F09228E2.SDBJPN", "$FAB9B332.SDBJPN"})
+    for (const char* name : tox2::kRegion.guest_texts)
         writeFile(std::filesystem::path(tox2::kYuriFolder) / name, 16, 't');
     CHECK(tox2::setYuriTables(base, {false, true}));
     const std::optional<tox2::AirHit> air = tox2::yuriAirHit(0xb33u);
@@ -282,8 +312,7 @@ void tables() {
     // were.
     const std::vector<std::uint8_t> yuris(base + kRoom, base + kRoom + tox2::kYuriTablesBytes);
     tox2::setGuestFighters({tox2::GuestFighter{}, partner()});
-    for (const char* name : {"$009A5B1D.SDBJPN", "$F09228E2.SDBJPN", "$FAB9B332.SDBJPN"})
-        writeFile(std::filesystem::path(kPartnerFolder) / name, 16, 't');
+    for (const char* name : tox2::kRegion.guest_texts) writeFile(std::filesystem::path(kPartnerFolder) / name, 16, 't');
     CHECK(tox2::setYuriTables(base, {2, 1}));
     const std::uint32_t second = tox2::yuriFighterRow(0);
     CHECK(tox2::yuriFighterRow(1) == fighter && tox2::yuriAttackList(1) == list && tox2::yuriAttackList(0) != list);
@@ -307,12 +336,24 @@ void tables() {
     CHECK(!tox2::foreignToGuest(1, 0xa55u, kStrong, kSwords) && tox2::foreignToGuest(1, 0xa21u, kPlainArte, kSwords));
     CHECK(tox2::yuriAlteredArte(0x9d2u) == 0x9d1u && tox2::yuriAlteredArte(0xa22u) == 0u);
     CHECK(!tox2::yuriArteStuns(0x9d1u) && tox2::yuriArteStuns(0xa21u) && !tox2::yuriArteStuns(0xa20u));
+    // His bursts: the one of the element, and the plain one for those that are not there.
+    CHECK(tox2::yuriBurst(tox2::BurstElement::Plain) == 0xae6u && tox2::yuriBurst(tox2::BurstElement::Flood) == 0xae7u);
+    CHECK(tox2::yuriBurst(tox2::BurstElement::Storm) == 0xae6u);
+    CHECK(tox2::isYuriBurst(0xae6u) && tox2::isYuriBurst(0xae7u) && !tox2::isYuriBurst(0x9d1u) &&
+          !tox2::isYuriBurst(0u));
     CHECK(tox2::yuriAirHit(0xb33u) && tox2::yuriAirHit(0xc60u)->push == 10.0f);
     CHECK(!tox2::yuriAirHit(0xc60u)->draws_to && tox2::yuriAirHit(0xc61u)->draws_to == 40.0f);
     CHECK(!tox2::yuriAirHit(0xc60u)->only_in_air && !tox2::yuriAirHit(0xc61u)->only_in_air);
     // One that passes over whoever stands, with a height to draw to and without.
     CHECK(tox2::yuriAirHit(0xc62u)->only_in_air && tox2::yuriAirHit(0xc62u)->draws_to == 40.0f);
     CHECK(tox2::yuriAirHit(0xc63u)->only_in_air && !tox2::yuriAirHit(0xc63u)->draws_to);
+    // One that passes over whoever lies.
+    CHECK(tox2::yuriAirHit(0xc64u)->not_lying && !tox2::yuriAirHit(0xc64u)->only_in_air);
+    CHECK(tox2::yuriAirHit(0xc64u)->lift == 2.0f && !tox2::yuriAirHit(0xc63u)->not_lying);
+    // One that brings the opponent to a height, and one that does not say when.
+    CHECK(tox2::yuriAirHit(0xc65u)->level && tox2::yuriAirHit(0xc65u)->level->height == -21.0f &&
+          tox2::yuriAirHit(0xc65u)->level->frames == 15u && tox2::yuriAirHit(0xc65u)->not_lying);
+    CHECK(!tox2::yuriAirHit(0xc66u)->level && !tox2::yuriAirHit(0xc64u)->level && !tox2::yuriAirHit(0xc65u)->draws_to);
     // The moves of the chase belong to the one whose folder has them.
     CHECK(tox2::guestChaseMove(tox2::ChaseMove::Warp, 1) == 0xa55u);
     CHECK(tox2::guestChaseMove(tox2::ChaseMove::Finisher, 1) == 0xa48u);
@@ -386,6 +427,110 @@ void pictures() {
     CHECK(video == own);
 }
 
+// Two whose files do not all find a place in the game's list are not in the program together. The log says why, and the
+// chosen one is there.
+void roomForBoth() {
+    static_assert(tox2::kGuestFilePlaces == (tox2::kRegion.english ? 3864u : 4052u));
+    const std::filesystem::path hers = kPartnerFolder, his = tox2::kYuriFolder;
+    std::string log;
+    const auto run = [&log](std::string_view id, std::size_t places) {
+        const std::vector<tox2::GuestFighter> guests = tox2::guestFighters();
+        std::string names;
+        log = logOf([&] {
+            for (const tox2::GuestFighter& guest : tox2::guestsOfRun(guests, *tox2::chooseGuest(guests, id), places))
+                names += guest.name + ";";
+        });
+        return names;
+    };
+    // His motion, his list, his script and the two files of his sword; one that stands in for the game's, a picture
+    // and what is for the runtime add nothing.
+    CHECK(run("yuri", 5) == "Yuri;Partner;" && log.empty());
+    CHECK(run("yuri", 4) == "Yuri;" && log.contains("Yuri and Partner do not fit together"));
+    CHECK(log.contains("add 5 files") && log.contains("room for 4") && log.contains("Only Yuri is in this run"));
+    CHECK(run("partner", 4) == "Partner;" && log.contains("Only Partner is in this run"));
+    CHECK(run("second", 0) == "Second Guest;" && log.empty());
+    writeFile(hers / "BTL_MA_PC_RUT_A_A_02.SFB", 1, 'r');
+    writeFile(hers / "GUI_PAR_FACE.TOTEXP", 1, 'g');
+    writeFile(hers / "CHR_TEST_A.TOSHPB", 1, 'q');
+    CHECK(run("yuri", 6) == "Yuri;Partner;" && run("yuri", 5) == "Yuri;");
+    // The tables of the first one are in those of the second one, so they take no place of their own.
+    writeFile(hers / "TEST_PAR_1.BTLDB", 1, 't');
+    for (const char* name : {"TEST_YUR_1.BTLDB", "TEST_YUR_2.BTLDB"}) writeFile(his / name, 1, 't');
+    writePartner(tox2::startTablesNumber(tox2::GuestFighter{}));
+    CHECK(run("yuri", 7) == "Yuri;Partner;" && run("yuri", 6) == "Yuri;");
+    for (const char* name : {"TEST_YUR_1.BTLDB", "TEST_YUR_2.BTLDB"}) std::filesystem::remove(his / name);
+    std::filesystem::remove(hers / "TEST_PAR_1.BTLDB");
+    writePartner(tox2::startTablesNumber(tox2::GuestFighter{}));
+    // A sword with the same number: the list has a name only once.
+    writeFile(hers / "WPN_SWO_918_RUT.CHRDAT", 1, 's');
+    CHECK(run("yuri", 99) == "Yuri;" && log.contains("both of them add a file WPN_SWO_918_RUT.CHRDAT"));
+    CHECK(run("partner", 99) == "Partner;");
+    for (const char* name :
+         {"WPN_SWO_918_RUT.CHRDAT", "BTL_MA_PC_RUT_A_A_02.SFB", "GUI_PAR_FACE.TOTEXP", "CHR_TEST_A.TOSHPB"})
+        std::filesystem::remove(hers / name);
+    CHECK(run("yuri", 5) == "Yuri;Partner;");
+}
+
+// A list of what a fight loads ahead: a pack and a file in it for each of the names, both with the same two parts.
+std::vector<std::uint8_t> loadListOf(const std::vector<std::string>& names) {
+    std::vector<std::uint8_t> list(24);
+    const auto lead = [&list](std::size_t at) { put32(list, at, static_cast<std::uint32_t>(list.size() - at)); };
+    const auto text = [&list](std::string_view value) {
+        list.insert(list.end(), value.begin(), value.end());
+        list.push_back(0);
+    };
+    const auto align = [&list] { list.resize((list.size() + 3) / 4 * 4); };
+    const auto entries = [&](std::size_t word, std::string_view ending) {
+        align();
+        lead(word);
+        put32(list, word + 4, static_cast<std::uint32_t>(names.size()));
+        const std::size_t first = list.size();
+        list.resize(first + 16 * names.size());
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            const std::size_t at = first + 16 * i;
+            lead(at);
+            text(names[i] + std::string(ending));
+            lead(at + 4);
+            text("KIND");
+            align();
+            lead(at + 8);
+            put32(list, at + 12, 2);
+            const std::size_t parts = list.size();
+            list.resize(parts + 8);
+            lead(parts);
+            text("ONE");
+            lead(parts + 4);
+            text("TWO");
+        }
+    };
+    lead(0);
+    text("TO11FPS2");
+    entries(4, "_PACK");
+    lead(12);
+    text("a path");
+    entries(16, "");
+    align();
+    return list;
+}
+
+void loadLists() {
+    const std::vector<std::uint8_t> his = loadListOf({"GAME_1", "GAME_2", "HIS"});
+    const std::vector<std::uint8_t> hers = loadListOf({"GAME_1", "HERS_1", "GAME_2", "HERS_2"});
+    CHECK(tox2::joinLoadLists(his, his) == his);
+    CHECK(tox2::joinLoadLists(his, hers) == loadListOf({"GAME_1", "GAME_2", "HIS", "HERS_1", "HERS_2"}));
+    CHECK(tox2::joinLoadLists(his, loadListOf({})) == his);
+    // One that is cut off, one that is something else, and nothing.
+    CHECK(!tox2::joinLoadLists(his, std::span(hers).first(hers.size() / 2)));
+    CHECK(!tox2::joinLoadLists(std::span(his).first(20), his));
+    std::vector<std::uint8_t> other = his;
+    other[24] = 'X';
+    CHECK(!tox2::joinLoadLists(other, his) && !tox2::joinLoadLists(his, {}));
+    // A count that no list has.
+    other = his;
+    put32(other, 8, 0xffffffffu);
+    CHECK(!tox2::joinLoadLists(other, his));
+}
+
 // What the folder of such a guest says, who is in the program then, and the files of both.
 void twoGuests() {
     constexpr std::uint32_t kTablesNumber = 0x1a5935b0u;  // the CRC-32 of Yuri's one table
@@ -419,6 +564,7 @@ void twoGuests() {
     writePartner(kTablesNumber + 1u);
     CHECK(run("yuri") == "Yuri;" && run("partner") == "Partner;");
     writePartner(kTablesNumber);
+    roomForBoth();
 
     const std::filesystem::path theirs = kPartnerFolder;
     writeFile(theirs / "$0BADCAFE.BTLDB", 120, 'p');    // with everything of Yuri's in it
@@ -431,10 +577,43 @@ void twoGuests() {
     std::ofstream(theirs / tox2::kYuriArtes) << "4d2 1 tp=20 Theirs\n4d0 2 stun=0 Another\n"
                                              << "505 16 chase=1 Warp\n4f8 16 chase=2 Finisher\n"
                                              << "508 16 chase=3 Launch\n509 16 chase=4 Nothing\n";
-    std::ofstream(theirs / tox2::kYuriAirHits) << "c60 10 20\nc61 30 144 40\nc62 30 144 40 air\nc63 1 2 air\n";
+    std::ofstream(theirs / tox2::kYuriAirHits)
+            << "c60 10 20\nc61 30 144 40\nc62 30 144 40 air\nc63 1 2 air\nc64 1 2 standing\nc65 1 2 level=-21:15 standing\n"
+               "c66 1 2 level=30\n";
     // Without Yuri's sword the index has just room for the files of both.
     std::filesystem::remove(std::filesystem::path(tox2::kYuriFolder) / "WPN_SWO_918_RUT.CHRDAT");
     std::filesystem::remove(std::filesystem::path(tox2::kYuriFolder) / "WPN_SWO_918_RUT_L00.TOSHPS");
+
+    // What a fight loads ahead: his list alone, hers alone although she stands in for nobody, or one list for both.
+    const std::vector<std::uint8_t> his = loadListOf({"GAME", "HIS"});
+    const std::vector<std::uint8_t> hers = loadListOf({"GAME", "HERS"});
+    const auto write = [](const std::filesystem::path& folder, const std::vector<std::uint8_t>& list) {
+        std::ofstream(folder / tox2::kLoadList, std::ios::binary)
+                << std::string_view(reinterpret_cast<const char*>(list.data()), list.size());
+    };
+    write(tox2::kYuriFolder, his);
+    write(theirs, hers);
+    const auto loadedAhead = [](std::vector<tox2::GuestFighter> guests) {
+        tox2::setGuestFighters(std::move(guests));
+        tox2::forgetGuestFiles();
+        std::vector<std::uint8_t> index = makeIndex();
+        const std::vector<std::uint8_t> before = index;
+        tox2::guestFighterOnHeaderRead(0, index.data(), index.size());
+        constexpr std::uint32_t kList = 14;
+        // The game's own while none of them is picked.
+        CHECK(std::memcmp(index.data() + record(kList), before.data() + record(kList), kRecord) == 0);
+        CHECK(tox2::setYuri(true));
+        std::vector<std::uint8_t> bytes(get64(index, record(kList)));
+        CHECK(tox2::guestFighterRead(get64(index, record(kList) + 16), bytes.data(), bytes.size()) == bytes.size());
+        CHECK(tox2::setYuri(false));
+        return bytes;
+    };
+    CHECK(loadedAhead({yuri}) == his);
+    CHECK(loadedAhead({second}) == hers);
+    CHECK(loadedAhead({yuri, second}) == loadListOf({"GAME", "HIS", "HERS"}));
+    std::filesystem::remove(theirs / tox2::kLoadList);
+    std::filesystem::remove(std::filesystem::path(tox2::kYuriFolder) / tox2::kLoadList);
+
     tox2::setGuestFighters({yuri, second});
     tox2::forgetGuestFiles();
     const std::vector<tox2::YuriArte> moves = tox2::readYuriArtes(1);
@@ -485,7 +664,409 @@ void twoGuests() {
 
 }  // namespace
 
+namespace {
+
+// The list of a cut-in: what a track has between its keys, and the lines that are left out.
+void cutInList() {
+    std::istringstream file(
+            "# a note\nkey 1 0 0 10 -4 1\r\nkey 1 8 0.5 20 -8 3\nkey 1 8 1 0 0 1\nkey 1 4 1 0 0 1\nkey 64 0 1 0 0 1\n"
+            "key 2 0 1 0\nkey 3 0 1 0 0 2 -90\nkey 3 4 1 0 0 1 10\n"
+            "tint 2 1.96 0.39 0.51 5 16\ntint 3 1 1 1 0 0\ntint 4 1 1\ntint 6 1 1 1 0 16\nscene 1\n"
+            "piece 1 2 20  0 100 0 1 5 6 ffffffff  1280 100 0 1 7 8 1c80ff40  640 720 0 0 9 10 000000ff\n"
+            "piece 1 2 20  0 100 0 1 5 6 ffffffff  1280 100\n"
+            "light 3 0 47  0 0 1 0 0 0 ffffffff  0 0 0 1 0 0 ffffffff  0 0 1 1 0 0 ffffffff\n"
+            "piece 64 2 20  0 0 0 0 0 0 0  0 0 0 0 0 0 0  0 0 0 0 0 0 0\n");
+    const tox2::CutIn list = tox2::readCutIn(file);
+    CHECK(list.pieces.size() == 2 && list.tracks[1].size() == 2 && list.tracks[2].empty());
+    if (list.pieces.size() != 2 || list.tracks[1].size() != 2) return;
+    CHECK(list.pieces[1].light && !list.pieces[0].light && list.at(3, 2.0f).turn == -40.0f &&
+          list.at(1, 2.0f).turn == 0.0f);
+    // The looks of the glyphs, and those that say too little or are for no element.
+    CHECK(list.glyphs[2] && list.glyphs[2]->tint[0] == 1.96f && list.glyphs[2]->arrow == 5u &&
+          list.glyphs[2]->loop == 16.0f);
+    CHECK(std::ranges::count_if(list.glyphs, [](const auto& look) { return look.has_value(); }) == 1);
+    const tox2::CutInPiece& piece = list.pieces[0];
+    CHECK(piece.scene == 1 && piece.track == 1 && piece.from == 2.0f && piece.until == 20.0f);
+    CHECK(piece.corners[1].colour == 0x1c80ff40u && piece.corners[2].x == 640.0f);
+    CHECK(piece.corners[1].x == 1280.0f && piece.corners[1].spread_y == 1.0f && piece.corners[2].v == 10.0f);
+    const tox2::CutInKey half = list.at(1, 4.0f);
+    CHECK(half.alpha == 0.25f && half.slide_u == 15.0f && half.slide_v == -6.0f && half.spread == 2.0f);
+    CHECK(list.at(1, -1.0f).alpha == 0.0f && list.at(1, 8.0f).alpha == 0.5f && list.at(1, 90.0f).spread == 3.0f);
+    CHECK(list.at(2, 5.0f).alpha == 0.0f);
+}
+
+// The lines a guest speaks by the motions of their attacks.
+void ownLines() {
+    std::istringstream file(
+            "# a note\n505 122 8 VB01_1201 1/2\r\n505 122 1 VB01_1202 2/2\n0 50 0 VB01_0101\n4d1 102 20\n"
+            "4d1 102 6 VB01_WITH_A_LONG_NAME\n4d1 102 6 VB01_1102 4/3\n4d1 102 6 VB01_1102 0/3\n"
+            "4d1 102 6 VB01_1102 1\n5f0 124 75 VB01_1103\n5f0 124 0 VB01_1216\n");
+    const std::vector<tox2::VoiceLine> lines = tox2::readVoiceLines(file);
+    CHECK(lines.size() == 5);
+    if (lines.size() != 5) return;
+    CHECK(lines[0].attack == 0x505 && lines[0].motion == 122 && lines[0].frame == 8);
+    CHECK(lines[0].pick == 1 && lines[0].of == 2 && lines[1].pick == 2);
+    CHECK(std::string_view(lines[0].name.data()) == "VB01_1201");
+    CHECK(lines[2].attack == 0 && lines[2].pick == 1 && lines[2].of == 1);
+
+    tox2::Speech speech;
+    const auto says = [&](std::uint32_t attack, std::uint32_t motion, float time, std::uint32_t draw = 0) {
+        const auto line = speech.frame(lines, attack, motion, time, draw);
+        return line ? std::string(line->name.data()) : std::string();
+    };
+    // The number of the first frame chooses, and each line comes once, also when its frame falls between two.
+    CHECK(says(0x505, 122, 0.0f, 4).empty() && says(0x505, 122, 7.5f, 1).empty());
+    CHECK(says(0x505, 122, 8.5f, 1) == "VB01_1201" && says(0x505, 122, 8.5f, 1).empty());
+    CHECK(says(0x505, 122, 9.5f, 1).empty());
+    // The same motion once more, and now the other one is chosen.
+    CHECK(says(0x505, 122, 0.0f, 5).empty() && says(0x505, 122, 1.0f) == "VB01_1202");
+    CHECK(says(0x505, 122, 20.0f).empty());
+    // A line in the first frame, for every attack with that motion; another attack with the first motion has none.
+    CHECK(says(0x583, 50, 0.0f) == "VB01_0101" && says(0x583, 50, 0.0f).empty() && says(0x583, 50, 1.0f).empty());
+    CHECK(says(0x4d0, 122, 0.0f).empty() && says(0x4d0, 122, 30.0f).empty());
+    // What a motion has not come to stays unsaid when another one takes its place.
+    CHECK(says(0x5f0, 124, 0.0f) == "VB01_1216" && says(0x5f0, 124, 60.0f).empty() && says(0x5f0, 154, 80.0f).empty());
+
+    // Each of three is chosen about as often, and the players do not choose together.
+    std::array<int, 3> chosen{};
+    int alike = 0;
+    for (std::uint32_t frame = 0; frame < 3000; ++frame) {
+        ++chosen[tox2::voiceDraw(frame, 0) % 3];
+        alike += tox2::voiceDraw(frame, 0) % 3 == tox2::voiceDraw(frame, 1) % 3 ? 1 : 0;
+    }
+    for (const int times : chosen) CHECK(times > 900 && times < 1100);
+    CHECK(alike > 900 && alike < 1100);
+}
+
+// How the picture looks during a mystic arte.
+void sceneLook() {
+    std::istringstream file(
+            "# a note\nglow 2 1 1 1 0.25\r\nglow 5 0.5 0.75 1 1\nglow 9 1 1 1 1\nglow 3 1 1\nat 10 10 again 0.6 20\n"
+            "at 10 0 glow 1 0\nat 10 0 size 1.25 0\nat 11 30 size 1.75 4\nat 11 30 again 0.8 0\nat 11 60 again 0\n"
+            "at 11 9 other 1 1\n");
+    const tox2::SceneLookList list = tox2::readSceneLook(file);
+    CHECK(list.orders.size() == 5 && list.glows[0].width == 2.0f && list.glows[1].width == 5.0f);
+    tox2::SceneLook look;
+    const auto near = [](float a, float b) { return std::fabs(a - b) < 0.001f; };
+    tox2::PictureLook now = look.frame(list, 10, 0.0f);
+    CHECK(near(now.glows[0].strength, 0.25f) && near(now.glows[1].color[1], 0.75f) && now.again == 0.0f);
+    CHECK(near(now.size, 1.25f) && now.shows());
+    for (float frame = 1.0f; frame <= 20.0f; frame += 1.0f) now = look.frame(list, 10, frame);
+    CHECK(near(now.again, 0.3f));
+    for (float frame = 21.0f; frame <= 200.0f; frame += 1.0f) now = look.frame(list, 10, frame);
+    CHECK(near(now.again, 0.6f));
+    // The next motion goes on with it.
+    now = look.frame(list, 11, 0.0f);
+    CHECK(near(now.again, 0.6f) && near(now.size, 1.25f) && near(now.glows[0].strength, 0.25f));
+    now = look.frame(list, 11, 30.0f);
+    CHECK(near(now.again, 0.8f) && near(now.size, 1.25f));
+    now = look.frame(list, 11, 32.0f);
+    CHECK(near(now.size, 1.5f));
+    now = look.frame(list, 11, 40.0f);
+    CHECK(near(now.size, 1.75f));
+    CHECK(!tox2::SceneLook{}.frame(list, 9, 5.0f).shows() && !tox2::SceneLook{}.frame({}, 10, 5.0f).shows());
+    // The map gets dark within ten frames and is as always twenty after.
+    tox2::DarkField field;
+    field.frame(false);
+    CHECK(!field.shown() && field.color() == (std::array{1.0f, 1.0f, 1.0f}));
+    for (int i = 0; i < 12; ++i) field.frame(true);
+    CHECK(field.shown() && field.color()[0] < 0.2f && field.color()[2] > field.color()[1] && field.color()[2] < 0.4f);
+    for (int i = 0; i < 18; ++i) field.frame(false);
+    CHECK(field.shown() && field.color()[0] > 0.8f);
+    for (int i = 0; i < 4; ++i) field.frame(false);
+    CHECK(!field.shown() && field.color() == (std::array{1.0f, 1.0f, 1.0f}));
+    // That of the cast's mystic artes comes and goes softly, and there is nothing of it before and after.
+    tox2::CastLook cast;
+    CHECK(!cast.frame(false).shows());
+    float before = 0.0f;
+    for (int i = 0; i < 30; ++i) {
+        const tox2::PictureLook shown = cast.frame(true);
+        CHECK(shown.shows() && shown.again == 0.0f && shown.glows[1].strength >= before);
+        before = shown.glows[1].strength;
+    }
+    CHECK(before == cast.frame(true).glows[1].strength);
+    for (int i = 0; i < 39; ++i) CHECK(cast.frame(false).shows());
+    for (int i = 0; i < 2; ++i) cast.frame(false);
+    CHECK(!cast.frame(false).shows());
+}
+
+// The list of a mystic arte that is a scene of its own, and what its camera shows.
+void sceneList() {
+    std::istringstream file(
+            "# a note\nmotion 171\nmoves 40\r\nshows 80\nfalls 700\nends 730\nfades 750\nstands 60\nhit 597\nhit 589\n"
+            "cut 100\nshot 100 0 50 -500 180 0 0 30\nshot 80 -200 80 -2300 90 10 0 20\nshot 90 -300 90 -2300 100 0 2 20\n"
+            "shot 110 0 50\nother 5\nway 100 0 0 0\nway 76 1 0 -2000\nway 86 1 10 -3000\n");
+    const tox2::GuestScene scene = tox2::readGuestScene(file);
+    const auto near = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+    constexpr float kDegree = std::numbers::pi_v<float> / 180.0f;
+    CHECK(scene.there() && scene.motion == 171u && scene.moves == 40.0f && scene.shows == 80.0f &&
+          scene.falls == 700.0f);
+    CHECK(scene.ends == 730.0f && scene.fades == 750.0f && scene.stands == 60.0f && scene.shots.size() == 3u);
+    CHECK(scene.hits == (std::vector<float>{589.0f, 597.0f}) && near(scene.share(), 0.5f));
+    // Evenly between two entries, but not over a cut, and the first and the last one stay.
+    CHECK(near(scene.at(85.0f).eye[0], -250.0f) && near(scene.at(85.0f).turn, 95.0f * kDegree));
+    CHECK(near(scene.at(85.0f).tilt, 5.0f * kDegree) && near(scene.at(85.0f).roll, 1.0f * kDegree));
+    CHECK(near(scene.at(99.0f).eye[2], -2300.0f) && near(scene.at(100.0f).eye[2], -500.0f));
+    CHECK(near(scene.at(20.0f).eye[0], -200.0f) && near(scene.at(900.0f).lens, 30.0f * kDegree));
+    CHECK(!tox2::GuestScene{}.there());
+    // And the guest's place, which is the spot until the first entry.
+    CHECK(scene.placeAt(75.0f) == (std::array<float, 3>{}) && scene.placeAt(76.0f)[2] == -2000.0f);
+    CHECK(near(scene.placeAt(81.0f)[2], -2500.0f) && near(scene.placeAt(81.0f)[1], 5.0f));
+    CHECK(scene.placeAt(99.0f)[2] == -3000.0f && scene.placeAt(400.0f)[2] == 0.0f);
+    // The game's camera stands at its distance from what it looks at. Whoever looks along -z has their side along x.
+    const auto eyeOf = [](const tox2::CameraView& view) {
+        const float flat = view.distance * std::cos(view.pitch);
+        return std::array<float, 3>{view.at[0] + flat * std::sin(view.yaw),
+                                    view.at[1] - view.distance * std::sin(view.pitch),
+                                    view.at[2] + flat * std::cos(view.yaw)};
+    };
+    tox2::CameraView view = tox2::sceneView(scene.at(80.0f), {10.0f, 5.0f, 20.0f}, 0.0f);
+    std::array<float, 3> eye = eyeOf(view);
+    const auto about = [](float a, float b) { return std::fabs(a - b) < 0.1f; };  // the program has a sine of its own
+    CHECK(about(eye[0], -190.0f) && about(eye[1], 85.0f) && about(eye[2], 2320.0f));
+    CHECK(view.at[0] < eye[0] && view.at[1] > eye[1]);  // a turn by 90 looks along -x
+    // Turned by a quarter: ahead is along -x, the side along -z.
+    view = tox2::sceneView(scene.at(100.0f), {}, 90.0f * kDegree);
+    eye = eyeOf(view);
+    CHECK(about(eye[0], 500.0f) && about(eye[1], 50.0f) && about(eye[2], 0.0f) && view.at[0] > eye[0]);
+}
+
+}  // namespace
+
+namespace {
+
+// Fighter files: one with the files of Yuri's folder, one of another guest with a costume pack, and some that are not
+// to be taken.
+struct Part {
+    std::string name;
+    std::string bytes;
+    bool deflated = false;
+};
+
+void put(std::string& to, std::uint64_t value, int bytes) {
+    for (int i = 0; i < bytes; ++i) to += static_cast<char>(value >> (8 * i));
+}
+
+// Without the check sums over the single files, which the reader leaves to the number in the manifest.
+void writeZip(const std::filesystem::path& path, const std::vector<Part>& parts) {
+    std::string file;
+    std::string list;
+    for (const Part& part : parts) {
+        std::string stored = part.bytes;
+        if (part.deflated) {  // one block that is not compressed, which is a deflate stream all the same
+            stored = '\1';
+            put(stored, part.bytes.size(), 2);
+            put(stored, ~part.bytes.size(), 2);
+            stored += part.bytes;
+        }
+        std::string about;
+        put(about, 20, 2);  // the version needed
+        put(about, 0, 2);
+        put(about, part.deflated ? 8 : 0, 2);
+        put(about, 0, 8);  // time, date and check sum
+        put(about, stored.size(), 4);
+        put(about, part.bytes.size(), 4);
+        put(about, part.name.size(), 2);
+        const std::size_t at = file.size();
+        put(file, 0x04034b50, 4);
+        file += about;
+        put(file, 4, 2);  // an extra field that the list does not have
+        file += part.name + "more" + stored;
+        put(list, 0x02014b50, 4);
+        put(list, 20, 2);
+        list += about;
+        put(list, 0, 2 + 2 + 2);  // extra field, comment and disk
+        put(list, 0, 2 + 4);      // attributes
+        put(list, at, 4);
+        list += part.name;
+    }
+    const std::size_t at = file.size();
+    file += list;
+    put(file, 0x06054b50, 4);
+    put(file, 0, 4);
+    put(file, parts.size(), 2);
+    put(file, parts.size(), 2);
+    put(file, list.size(), 4);
+    put(file, at, 4);
+    put(file, 0, 2);
+    std::ofstream(path, std::ios::binary) << file;
+}
+
+std::string sha256Of(const std::string& bytes, bool digits) {
+    tox2::crypto::Sha256Digest sum{};
+    CHECK(tox2::crypto::sha256(std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()), sum));
+    if (!digits) return {sum.begin(), sum.end()};
+    std::string text;
+    for (const std::uint8_t byte : sum) text += std::format("{:02x}", byte);
+    return text;
+}
+
+std::string manifestFor(std::string_view id, std::vector<Part> parts, std::string_view game = "BLJS10188") {
+    std::ranges::sort(parts, {}, &Part::name);
+    std::string whole;
+    for (const Part& part : parts) {
+        whole += part.name + '\0';
+        put(whole, part.bytes.size(), 8);
+        whole += sha256Of(part.bytes, false);
+    }
+    return std::format(R"({{"format": 1, "fighter_id": "{}", "display_name": "Somebody", "version": "1.0",)"
+                       R"( "base_slot_id": 9, "game_id": "{}", "content_sha256": "{}"}})",
+                       id, game, sha256Of(whole, true));
+}
+
+void writeFighter(const std::filesystem::path& path, std::string_view id, std::vector<Part> parts,
+                  std::string_view game = "BLJS10188") {
+    parts.insert(parts.begin(), {.name = "manifest.json", .bytes = manifestFor(id, parts, game)});
+    writeZip(path, parts);
+}
+
+std::string textOf(const std::filesystem::path& path) {
+    const auto bytes = tox2::host::readFile(path);
+    return bytes ? std::string(bytes->begin(), bytes->end()) : "(none)";
+}
+
+void fighterFiles() {
+    namespace host = tox2::host;
+    const std::filesystem::path mods = std::filesystem::absolute("fighter files");
+    std::filesystem::remove_all(mods);
+    // Nothing there: as if there were no such thing.
+    tox2::loadFighterPackages(mods, "BLJS10188");
+    CHECK(tox2::fighterPackages().ready.empty() && tox2::fighterPackages().refused.empty());
+    CHECK(tox2::rosterId(tox2::fighterPackages().ready).empty());
+    std::filesystem::create_directories(mods);
+
+    const std::vector<Part> pack{{.name = "bin/guest.txt", .bytes = "name=Packed\r\nrun=540\r\n", .deflated = true},
+                                 {.name = "bin/artes.txt", .bytes = "505 0 Packed Arte\n"},
+                                 {.name = "hdd/191/FILEHEADER.EDAT", .bytes = "index"},
+                                 {.name = "hdd/191/TLFILE.EDAT", .bytes = "0123456789", .deflated = true}};
+    writeFighter(mods / "packed.zip", "packed", pack);
+    std::vector<Part> his;
+    for (const auto& item : std::filesystem::directory_iterator(tox2::kYuriFolder)) {
+        std::ifstream file(item.path(), std::ios::binary);
+        his.push_back({.name = "bin/" + item.path().filename().string(),
+                       .bytes = {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()}});
+    }
+    writeFighter(mods / "Yuri Copy.FIGHTER", "yuri", his);
+    // Those that stay out, each with its reason.
+    writeFighter(mods / "z twice.fighter", "yuri", pack);
+    writeFighter(mods / "z pack.fighter", "third", pack);
+    writeFighter(mods / "american.fighter", "american", pack, "BLUS31397");
+    writeFighter(mods / "name.fighter", "Other Name", pack);
+    writeFighter(mods / "outside.fighter", "outside", {{.name = "bin/../../x", .bytes = "x"}});
+    writeFighter(mods / "nothing.fighter", "nothing", {{.name = "hdd/191/FILEHEADER.EDAT", .bytes = "index"}});
+    writeFighter(mods / "number.fighter", "number",
+                 {{.name = "bin/guest.txt", .bytes = "x"}, {.name = "hdd/7/FILEHEADER.EDAT", .bytes = "index"}});
+    std::vector<Part> changed = pack;
+    changed.insert(changed.begin(), {.name = "manifest.json", .bytes = manifestFor("changed", pack)});
+    changed[2].bytes = "505 1 Packed Arte\n";
+    writeZip(mods / "changed.fighter", changed);
+    writeZip(mods / "plain.zip", {{.name = "holiday.txt", .bytes = "sun"}});
+    std::ofstream(mods / "short.fighter", std::ios::binary) << "PK";
+    std::ofstream(mods / "readme.txt") << "no fighter";
+    const std::string log = logOf([&mods] { tox2::loadFighterPackages(mods, "BLJS10188"); });
+    const tox2::FighterPackages& all = tox2::fighterPackages();
+    CHECK(all.ready.size() == 2 && all.refused.size() == 10);
+    const auto refused = [&all](std::string_view file, std::string_view why) {
+        const auto at = std::ranges::find(all.refused, file, &tox2::RefusedPackage::file);
+        return at != all.refused.end() && at->why.contains(why);
+    };
+    CHECK(refused("z twice.fighter", "Yuri Copy.FIGHTER already") && refused("z pack.fighter", "same number"));
+    CHECK(refused("american.fighter", "from the American copy, and this game is from the Japanese copy") &&
+          refused("name.fighter", "who it is"));
+    CHECK(refused("outside.fighter", "does not belong") && refused("nothing.fighter", "no files of a fighter"));
+    CHECK(refused("number.fighter", "does not belong") && refused("changed.fighter", "make it again"));
+    CHECK(refused("plain.zip", "manifest.json") && refused("short.fighter", "damaged"));
+    CHECK(!log.contains(mods.string()));  // no path of this PC in the log
+    if (all.ready.size() != 2) return;
+    const tox2::FighterPackage packed = all.ready[0];
+    CHECK(packed.id == "packed" && packed.version == "1.0" && packed.packs == std::vector<std::uint32_t>{191});
+    CHECK(all.ready[1].id == "yuri" && all.ready[1].packs.empty() && all.ready[1].content.size() == 64);
+    CHECK(tox2::fighterPacksBelongTo("BLJS10188") && !tox2::fighterPacksBelongTo("BLJS10188_INSTALL"));
+    // Eight digits, whatever the order, and others for other fighters.
+    const std::string roster = tox2::rosterId(all.ready);
+    CHECK(roster.size() == 8 && roster != tox2::rosterId(std::span(all.ready).first(1)));
+    CHECK(tox2::rosterId(std::vector<tox2::FighterPackage>{all.ready[1], all.ready[0]}) == roster);
+
+    CHECK(all.roster == roster && log.contains("VERSUS: Roster Sync ID: " + roster));
+    CHECK(tox2::rosterText(roster) == "Roster Sync ID: " + roster);
+    CHECK(tox2::rosterText(roster, "") == "Roster Sync ID: " + roster + ", theirs: none");
+    const std::vector<std::string> lines = tox2::fighterLines(all);
+    CHECK(lines.size() == 3 && lines[0] == "Your fighters: Somebody, Somebody. Roster Sync ID: " + roster);
+    CHECK(lines[1].starts_with("Left out: ") && tox2::fighterLines({}).empty());
+
+    // The files in them, as if they lay in folders; read only, and small and large letters are the same.
+    CHECK(textOf(packed.pack(191) / "TLFILE.EDAT") == "0123456789" &&
+          textOf(packed.files() / "ARTES.TXT").size() == 18);
+    CHECK(textOf(packed.files() / "nothing.txt") == "(none)" && textOf(packed.pack(190) / "TLFILE.EDAT") == "(none)");
+    for (const char* name : {"FILEHEADER.EDAT", "TLFILE.EDAT"}) {
+        auto file = host::File::open(packed.pack(191) / name, true, false, host::OpenMode::OpenExisting);
+        std::array<std::uint8_t, 8> bytes{};
+        CHECK(file && file->seek(3, 0) == std::uint64_t{3} && file->read(bytes.data(), 2) == std::uint64_t{2});
+        CHECK(bytes[0] == (name[0] == 'F' ? 'e' : '3') && bytes[1] == (name[0] == 'F' ? 'x' : '4') && bytes[2] == 0);
+        const std::uint64_t rest = name[0] == 'F' ? 0 : 5;
+        CHECK(file && file->read(bytes.data(), bytes.size()) == rest &&
+              file->read(bytes.data(), 1) == std::uint64_t{0});
+        CHECK(file && file->info() && file->info()->size == rest + 5);
+    }
+    CHECK(!host::File::open(packed.files() / "artes.txt", true, true, host::OpenMode::OpenExisting));
+    CHECK(host::pathKind(packed.pack(191)) == host::PathKind::Directory);
+    const auto listed = host::listDirectory(packed.file);
+    CHECK(listed && listed->size() == 2);
+
+    // The fighter in the file goes before the folder with the same id. Everything they have reads the same.
+    const std::vector<tox2::GuestFighter> guests = tox2::guestFighters();
+    CHECK(guests.size() >= 2 && guests[0].isYuri() && guests[0].packaged == all.ready[1].files());
+    const auto other = std::ranges::find(guests, "packed", &tox2::GuestFighter::id);
+    CHECK(other != guests.end() && other->name == "Packed" && other->run == 540.0f);
+    CHECK(tox2::startTablesNumber(guests[0]) == tox2::startTablesNumber(tox2::GuestFighter{}));
+    const auto served = [](const tox2::GuestFighter& guest) {
+        tox2::setGuestFighters({guest});
+        tox2::forgetGuestFiles();
+        std::vector<std::uint8_t> index = makeIndex();
+        tox2::guestFighterOnHeaderRead(0, index.data(), index.size());
+        CHECK(tox2::yuriAvailable() && tox2::setYuri(true));
+        std::vector<std::uint8_t> all_bytes = index;
+        for (std::uint32_t i = 0; i < kFiles; ++i) {
+            std::vector<std::uint8_t> bytes(get64(index, record(i)));
+            if (tox2::guestFighterRead(get64(index, record(i) + 16), bytes.data(), bytes.size()))
+                all_bytes.insert(all_bytes.end(), bytes.begin(), bytes.end());
+        }
+        CHECK(tox2::setYuri(false));
+        CHECK(tox2::readYuriArtes().size() == 9);
+        return all_bytes;
+    };
+    CHECK(served(guests[0]) == served(tox2::GuestFighter{}));
+    tox2::setGuestFighters({tox2::GuestFighter{}});
+    tox2::forgetGuestFiles();
+
+    // Another outfit in the costume pack, or another list of what is loaded ahead, is no other fighter; one more line
+    // in a file of their own is.
+    const auto rosterWith = [&mods](std::vector<Part> parts) {
+        const std::filesystem::path folder = mods / "one";
+        std::filesystem::create_directories(folder);
+        writeFighter(folder / "one.fighter", "one", std::move(parts));
+        tox2::loadFighterPackages(folder, "BLJS10188");
+        CHECK(tox2::fighterPackages().ready.size() == 1);
+        return tox2::fighterPackages().roster;
+    };
+    const std::string first = rosterWith(pack);
+    std::vector<Part> other_parts = pack;
+    other_parts[3].bytes += "one outfit more";
+    other_parts.push_back({.name = "bin/" + std::string(tox2::kLoadList), .bytes = "list"});
+    CHECK(first.size() == 8 && rosterWith(other_parts) == first);
+    other_parts[1].bytes += "506 1 One More\n";
+    CHECK(rosterWith(other_parts) != first);
+    tox2::loadFighterPackages(mods / "nowhere", {});
+    CHECK(textOf(packed.files() / "artes.txt") == "(none)" && tox2::guestFighters()[0].packaged.empty());
+}
+
+}  // namespace
+
 int main() {
+    ownLines();
+    cutInList();
+    sceneLook();
+    sceneList();
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash must not swallow the failures before it
     // In here and not in the user's temporary folder, where another copy of the project leaves other fighters.
     const auto folder = std::filesystem::current_path() / "guest_fighter_test_files";
@@ -499,9 +1080,16 @@ int main() {
     // Read once, at the game's start; named by its hash.
     writeFile(std::filesystem::path(tox2::kYuriFolder) / "$0BADCAFE.BTLDB", 100, 't');
     std::ofstream(std::filesystem::path(tox2::kYuriFolder) / tox2::kYuriAirHits) << "b33 160 -300\n# note\n50b 7\n";
+    // For the runtime alone, like the other lists: no file of the archive that would have to be in the index.
+    std::ofstream(std::filesystem::path(tox2::kYuriFolder) / tox2::kGuestLines) << "505 122 8 VB01_1201\n";
+    std::ofstream(std::filesystem::path(tox2::kYuriFolder) / tox2::kSceneLook) << "glow 1 1 1 1 1\n";
+    std::ofstream(std::filesystem::path(tox2::kYuriFolder) / tox2::kGuestScene) << "motion 171\n";
+    std::ofstream(std::filesystem::path(tox2::kYuriFolder) / tox2::kGuestCamera) << "cut 60\n";
     std::ofstream(std::filesystem::path(tox2::kYuriFolder) / tox2::kYuriArtes)
             << "limits opener\n505 0 First Arte\n# note\n4d2 17 No Such Slot\n5f0 2\n4d2 3 tp=12 element=0 air=1 Second Arte\n"
-               "508 12 tp=x Third\n4d1 16 Unassigned of=4d2 weapon=0 stun=0 of=508 range=150\n";
+               "508 12 tp=x Third\n4d1 16 Unassigned of=4d2 weapon=0 stun=0 of=508 range=150\n"
+               "5e6 3 burst=1 Fourth\n5e7 16 burst=5 Fifth\n5e8 16 burst=0 Sixth\n5e9 16 burst=6 Seventh\n"
+               "5ea 16 chase=1 Eighth\n";
 
     // Another guest needs a file about them, and is one only as a folder. Yuri's says nothing about him.
     for (const char* other : {"localvs-second", "localvs-nameless", "localvs-another"})
@@ -595,8 +1183,8 @@ int main() {
 
     // The arte list: lines that are not an arte are left out, and it does not count as a file of the archive.
     const std::vector<tox2::YuriArte> artes = tox2::readYuriArtes();
-    CHECK(artes.size() == 4);
-    if (artes.size() == 4) {
+    CHECK(artes.size() == 9);
+    if (artes.size() == 9) {
         CHECK(artes[0].attack == 0x505 && artes[0].slot == 0 && artes[0].name == "First Arte");
         CHECK(!artes[0].tp && !artes[0].element && !artes[0].air);
         CHECK(artes[1].attack == 0x4d2 && artes[1].slot == 3 && artes[1].name == "Second Arte");
@@ -609,21 +1197,57 @@ int main() {
         // One version for two artes; an arte without one, and the empty slot, have none.
         CHECK(tox2::alteredVersionOf(artes, 0x4d2) == &artes[3] && tox2::alteredVersionOf(artes, 0x508) == &artes[3]);
         CHECK(tox2::alteredVersionOf(artes, 0x505) == nullptr && tox2::alteredVersionOf(artes, 0) == nullptr);
+        // Bursts and altered artes are none to pick, and neither are the moves of a chase.
+        CHECK(artes[4].burst == tox2::BurstElement::Plain && artes[5].burst == tox2::BurstElement::Flood);
+        CHECK(!artes[0].burst && !artes[6].burst && !artes[7].burst);
+        for (std::size_t i = 0; i < artes.size(); ++i)
+            CHECK(tox2::isRegularArte(artes[i]) == (i < 3 || i == 6 || i == 7));
     }
 
     CHECK(!tox2::yuriAvailable());
     CHECK(!tox2::setYuri(true));
+    // Each release names its tables the same way everywhere, and gives none of its own texts away.
+    for (const tox2::Region& region : {tox2::kJapan, tox2::kNorthAmerica}) {
+        CHECK(region.guest_texts[0] == std::format("${:08X}.{}", region.arte_names, region.texts));
+        for (const char* name : region.guest_texts) CHECK(std::string_view(name).ends_with(region.texts));
+        CHECK(!std::ranges::contains(region.unread_texts, region.texts, &tox2::Region::UnreadTexts::extension));
+    }
     // Without enough texts to take the entries of, there is no room for his own files: nothing is changed.
-    std::vector<std::uint8_t> full = makeIndex();
-    for (const std::uint32_t text : {4u, 5u}) std::memcpy(full.data() + record(text) + 28, "SDBJPN", 6);
-    const std::vector<std::uint8_t> full_before = full;
-    tox2::guestFighterOnHeaderRead(0, full.data(), full.size());
-    CHECK(!tox2::yuriAvailable() && full == full_before);
+    // The texts of the other languages stay.
+    constexpr std::array<std::array<const char*, 2>, 2> kOthers{{{"SDBJPN", "SDBENG"}, {"SDBFRA", kOtherText}}};
+    for (const std::array<const char*, 2>& others : kOthers) {
+        std::vector<std::uint8_t> full = makeIndex();
+        for (std::size_t i = 0; i < others.size(); ++i)
+            std::memcpy(full.data() + record(kFirstText + i) + 28, others[i], 6);
+        const std::vector<std::uint8_t> full_before = full;
+        const std::string log = logOf([&] { tox2::guestFighterOnHeaderRead(0, full.data(), full.size()); });
+        CHECK(!tox2::yuriAvailable() && full == full_before);
+        CHECK(log.contains("Yuri: not to be picked: 5 files to add, and the game's list has room for 4"));
+    }
+    // Nor is there anything to do for a name that the game has itself.
+    {
+        std::vector<std::uint8_t> taken = makeIndex();
+        put32(taken, 40, tox2::archiveNameHash("BTL_MA_PC_YUR_A_A_02.SFB"));  // the first name in the list
+        const std::vector<std::uint8_t> taken_before = taken;
+        const std::string log = logOf([&] { tox2::guestFighterOnHeaderRead(0, taken.data(), taken.size()); });
+        CHECK(!tox2::yuriAvailable() && taken == taken_before);
+        CHECK(log.contains("the game has a file BTL_MA_PC_YUR_A_A_02.SFB already"));
+    }
+
+    // An index that ends before its file records, and one that is too short to say where they begin.
+    for (const std::size_t bytes : {kFileArray - 1, std::size_t{16}}) {
+        std::vector<std::uint8_t> part = makeIndex();
+        part.resize(bytes);
+        const std::vector<std::uint8_t> part_before = part;
+        tox2::guestFighterOnHeaderRead(0, part.data(), part.size());
+        CHECK(!tox2::yuriAvailable() && part == part_before);
+    }
 
     const std::vector<std::uint8_t> disc = makeIndex();
     std::vector<std::uint8_t> index = disc;
-    tox2::guestFighterOnHeaderRead(0, index.data(), index.size());
+    const std::string first_log = logOf([&] { tox2::guestFighterOnHeaderRead(0, index.data(), index.size()); });
     CHECK(tox2::yuriAvailable() && !tox2::yuriActive());
+    CHECK(first_log.contains("Yuri: 5 files added to the game's list, which has room for 6"));
     // The table is in place at once and stays there, whoever is picked.
     CHECK(get64(index, record(3)) == 100 && get64(index, record(3) + 8) == 100);
     // So are the sword and the files with his own names. They took the entries of five of the texts, the other files
@@ -702,6 +1326,8 @@ int main() {
     CHECK(index == reused);
 
     pictures();
+    fighterFiles();
+    loadLists();
     twoGuests();
     tables();
     oneWeapon();

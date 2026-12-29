@@ -2,16 +2,18 @@
 
 #include <algorithm>
 #include <array>
-#include <fstream>
 #include <optional>
 #include <span>
 #include <string_view>
 #include <system_error>
 
+#include "core/fighter_packages.h"
 #include "core/game_archive.h"
 #include "core/game_faces.h"
 #include "core/guest_dump.h"
 #include "core/guest_fighter.h"
+#include "core/host_file.h"
+#include "core/load_list.h"
 #include "core/log.h"
 #include "core/packed_bytes.h"
 #include "overlay/source_number.h"
@@ -44,7 +46,7 @@ private:
 
 void addFile(Hash& hash, const std::filesystem::path& path, std::string_view name) {
     hash.addText(name);
-    std::ifstream file(path, std::ios::binary);
+    auto file = host::File::open(path, true, false, host::OpenMode::OpenExisting);
     if (!file) {
         hash.add(std::uint64_t{0});
         return;
@@ -55,10 +57,11 @@ void addFile(Hash& hash, const std::filesystem::path& path, std::string_view nam
     constexpr std::size_t kBlock = 1 << 20;
     std::vector<char> buffer;
     std::uint64_t size = 0;
-    while (file) {
+    for (bool more = true; more;) {
         buffer.resize(kBlock);
-        file.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-        buffer.resize(static_cast<std::size_t>(file.gcount()));
+        const auto got = file->read(reinterpret_cast<std::uint8_t*>(buffer.data()), buffer.size());
+        more = got && *got == buffer.size();
+        buffer.resize(static_cast<std::size_t>(got.value_or(0)));
         if (is_text) std::erase(buffer, '\r');
         hash.add(std::span<const char>(buffer));
         size += buffer.size();
@@ -69,6 +72,19 @@ void addFile(Hash& hash, const std::filesystem::path& path, std::string_view nam
 std::string nameOf(const std::filesystem::path& path) {
     const std::u8string name = path.generic_u8string();
     return {name.begin(), name.end()};
+}
+
+// The files in `folder` and the folders in it, by their paths below it. A fighter file has folders too (host_file.h).
+void listFiles(const std::filesystem::path& folder, const std::string& inside, std::vector<std::string>& names) {
+    const auto entries = host::listDirectory(folder);
+    if (!entries) return;
+    for (const host::DirectoryEntry& entry : *entries) {
+        const std::filesystem::path name(std::u8string(entry.name.begin(), entry.name.end()));
+        if (entry.is_dir)
+            listFiles(folder / name, inside + entry.name + '/', names);
+        else
+            names.push_back(inside + entry.name);
+    }
 }
 
 // The tables the game works a fight out from: fighters, artes and their hits, items, growth. A game with other ones
@@ -113,19 +129,19 @@ std::uint64_t programNumber() {
 std::uint64_t hashPaths(const std::vector<std::filesystem::path>& paths) {
     Hash hash;
     for (const std::filesystem::path& path : paths) {
-        std::error_code ec;
-        if (!std::filesystem::is_directory(path, ec)) {
+        if (host::pathKind(path) != host::PathKind::Directory) {
             addFile(hash, path, nameOf(path.filename()));
             continue;
         }
         // Every system lists a folder in its own order.
-        std::vector<std::filesystem::path> files;
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(path, ec)) {
-            if (entry.is_regular_file(ec)) files.push_back(entry.path());
-        }
-        std::ranges::sort(files, {}, nameOf);
-        for (const std::filesystem::path& file : files) addFile(hash, file, nameOf(file.lexically_relative(path)));
-        hash.add(files.size());
+        std::vector<std::string> names;
+        listFiles(path, {}, names);
+        // It decides when a picture is there and nothing in the fight, and a fighter's older folder has none.
+        std::erase(names, kLoadList);
+        std::ranges::sort(names);
+        for (const std::string& name : names)
+            addFile(hash, path / std::filesystem::path(std::u8string(name.begin(), name.end())), name);
+        hash.add(names.size());
     }
     return hash.value();
 }
@@ -147,8 +163,19 @@ OnlineIdentity readOnlineIdentity(const CostumeCatalog& costumes, std::vector<st
     // Only Yuri is offered online: another guest is on one PC alone, and so is what they can wear.
     for (std::size_t guest = 1; guest < kMostGuests; ++guest)
         identity.content.costumes[guestCostumeList(guest)].clear();
-    if (yuriAvailable() && guestFighter().isYuri()) identity.content.yuri = hashPaths({kYuriFolder});
+    if (yuriAvailable() && guestFighter().isYuri()) identity.content.yuri = hashPaths({guestFighter().folder()});
     logInfo("ONLINE: Yuri's files are {:016x}", identity.content.yuri);
+    // Those of this run from a folder, and every fighter file, also one that is not in this run.
+    std::vector<OnlineContent::Fighter>& fighters = identity.content.fighters;
+    const auto add = [&fighters](const std::string& id, const std::string& name, const std::filesystem::path& files) {
+        fighters.push_back({.id = archiveNameHash(id), .name = name, .hash = hashPaths({files})});
+        logInfo("ONLINE: {}: {:016x}", name, fighters.back().hash);
+    };
+    for (const FighterPackage& fighter : fighterPackages().ready) add(fighter.id, fighter.name, fighter.files());
+    for (const GuestFighter& guest : loadedGuests()) {
+        if (yuriAvailable() && guest.packaged.empty()) add(guest.id, guest.name, guest.folder());
+    }
+    identity.content.roster = fighterPackages().roster;
     return identity;
 }
 

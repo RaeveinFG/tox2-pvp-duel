@@ -1,8 +1,8 @@
 #pragma once
 
-// What two PCs need in common to fight each other online: a program built from the same sources, and a game whose battle
-// tables are the same. Only numbers that stand for them go to the other PC, and the host's Versus build when the other
-// one has made a different one.
+// What two PCs need in common to fight each other online: a program built from the same sources, and a game whose
+// battle tables are the same. Only numbers that stand for them go to the other PC, and the host's Versus build when the
+// other one has made a different one.
 
 #include <cstdint>
 #include <filesystem>
@@ -13,8 +13,9 @@
 
 namespace tox2 {
 
-// A number that stands for the names and the contents of `paths`. A folder stands for all files in it. One that does
-// not exist counts too: the other PC may have it.
+// A number that stands for the names and the contents of `paths`. A folder stands for all files in it, but for
+// the list of what a fight loads ahead (core/load_list.h). One that does not exist counts too: the other PC may have
+// it.
 std::uint64_t hashPaths(const std::vector<std::filesystem::path>& paths);
 
 struct OnlineIdentity {

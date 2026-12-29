@@ -29,8 +29,10 @@
 #include <utility>
 #include <vector>
 
+#include "core/arte_calls.h"
 #include "core/arte_commands.h"
 #include "core/chase_link.h"
+#include "core/chase_look.h"
 #include "core/duel_camera.h"
 #include "core/fight_music.h"
 #include "core/fight_random.h"
@@ -40,20 +42,29 @@
 #include "core/guest_memory.h"
 #include "core/log.h"
 #include "core/match_rounds.h"
+#include "core/region.h"
+#include "core/fight_state.h"
 #include "core/state_hash.h"
+#include "core/mystic_arte.h"
+#include "core/savage_wolf.h"
+#include "core/super_meter.h"
 #include "core/tc_counter.h"
 #include "core/threads.h"
+#include "core/thrown_turn.h"
 #include "core/versus_rules.h"
 #include "core/voice_clock.h"
 #include "input/pad_buttons.h"
 #include "lv2/sys_sync.h"
 #include "tox2/body_push.h"
+#include "tox2/duel_camera.h"
 #include "tox2/versus_combo.h"
 #include "tox2/field_hold.h"
 #include "tox2/field_hud.h"
 #include "tox2/pvp_ai_skip.h"
 #include "tox2/second_record.h"
+#include "guest_camera_list.h"
 #include "tox2/ppu_context.h"
+#include "tox2/round_poses.h"
 
 namespace {
 
@@ -291,12 +302,31 @@ TOX2_PPU_FUNC(fn_0031ef28);
 
 // Fake of the function that makes the phone on the field ring.
 int g_phone_calls;
+constexpr std::uint32_t kGamesOwnSymbol = 0x77u;
+TOX2_PPU_FUNC(fn_00485300_generated) {
+    tox2Write32(base, static_cast<std::uint32_t>(ctx->gpr[4]), kGamesOwnSymbol);
+    ctx->gpr[3] = 1;
+}
+TOX2_PPU_FUNC(fn_0048696c_generated) {
+    tox2Write32(base, static_cast<std::uint32_t>(ctx->gpr[4]), kGamesOwnSymbol);
+    ctx->gpr[3] = 1;
+}
+TOX2_PPU_FUNC(fn_00485300);
+TOX2_PPU_FUNC(fn_0048696c);
+
 TOX2_PPU_FUNC(fn_0038a918_generated) {
     (void)ctx;
     (void)base;
     ++g_phone_calls;
 }
 TOX2_PPU_FUNC(fn_0038a918);
+int g_debt_steps = 0;
+TOX2_PPU_FUNC(fn_0038c04c_generated) {
+    (void)ctx;
+    (void)base;
+    ++g_debt_steps;
+}
+TOX2_PPU_FUNC(fn_0038c04c);
 
 // Fake of the function that puts the enemies out on the field.
 int g_enemies_put_out;
@@ -447,6 +477,23 @@ TOX2_PPU_FUNC(fn_00081c84_generated) {
 }
 TOX2_PPU_FUNC(fn_00081c84);
 
+// What puts a body where its model stands: what was placed (the box, the actor for the space of all areas, each area),
+// and the place that an area had by then.
+std::vector<std::pair<std::uint32_t, std::uint32_t>> g_placed;
+TOX2_PPU_FUNC(fn_000a5be0) {
+    (void)base;
+    g_placed.emplace_back(static_cast<std::uint32_t>(ctx->gpr[3]), 0u);
+}
+TOX2_PPU_FUNC(fn_00041fb0) {
+    (void)base;
+    g_placed.emplace_back(static_cast<std::uint32_t>(ctx->gpr[3]), 0u);
+}
+TOX2_PPU_FUNC(fn_00036054) {
+    const auto area = static_cast<std::uint32_t>(ctx->gpr[3]);
+    g_placed.emplace_back(area, tox2Read32(base, area + 0x30u));
+    ctx->gpr[3] = 0u;
+}
+
 std::uint32_t g_push_class;
 
 TOX2_PPU_FUNC(fn_000dca08) {
@@ -480,6 +527,16 @@ TOX2_PPU_FUNC(fn_000759a0_generated) {
 TOX2_PPU_FUNC(fn_000759a0);
 TOX2_PPU_FUNC(fn_000f5dac_generated) { fn_000759a0_generated(ctx, base); }
 TOX2_PPU_FUNC(fn_000f5dac);
+
+// Whether somebody who falls, or who lies on the ground, could recover the last time the game asked.
+bool g_recovers;
+TOX2_PPU_FUNC(fn_0006f860_generated) {
+    fn_0005b834(ctx, base);
+    g_recovers = ctx->gpr[3] == 0u;
+}
+TOX2_PPU_FUNC(fn_0006f860);
+TOX2_PPU_FUNC(fn_000685ac_generated) { fn_0006f860_generated(ctx, base); }
+TOX2_PPU_FUNC(fn_000685ac);
 
 TOX2_PPU_FUNC(fn_007e60c0_generated) {
     (void)ctx;
@@ -528,6 +585,12 @@ TOX2_PPU_FUNC(fn_00053eac) {
     const std::uint32_t flags = static_cast<std::uint32_t>(ctx->gpr[3]) + 0x190u;
     tox2Write32(base, flags, tox2Read32(base, flags) | (1u << ctx->gpr[4]));
 }
+// Grants the wish to change into the Chromatus form, as the game does it: with an attack of its own.
+TOX2_PPU_FUNC(fn_0008bb38_generated) {
+    const auto actor = static_cast<std::uint32_t>(ctx->gpr[3]);
+    if ((tox2Read32(base, actor + 0x1a0u) & 4u) != 0u) tox2Write32(base, actor + 0x330u, 0x500u);
+}
+TOX2_PPU_FUNC(fn_0008bb38);
 TOX2_PPU_FUNC(fn_00255158_generated) {
     ++g_records_prepared;
     g_prepared_with = {static_cast<std::uint32_t>(ctx->gpr[4]), static_cast<std::uint32_t>(ctx->gpr[5])};
@@ -626,6 +689,14 @@ TOX2_PPU_FUNC(fn_0002bfc8) {
 TOX2_PPU_FUNC(fn_00049ecc) {
     (void)base;
     if (ctx->fpr[1].f64 == 0.0 && ctx->fpr[2].f64 == 0.0) g_never_fade.insert(static_cast<std::uint32_t>(ctx->gpr[3]));
+}
+double g_motion_frame = 0.0;
+TOX2_PPU_FUNC(fn_0004511c) {
+    (void)base;
+    ctx->fpr[1].f64 = g_motion_frame;
+    ctx->gpr[2] = 0;
+    ctx->gpr[3] = 0;
+    ctx->lr = 0;
 }
 // Both steps, then the scene; the game has what fn_0002ab18 does in here once more.
 TOX2_PPU_FUNC(fn_0002ff74_generated) {
@@ -739,7 +810,16 @@ int g_combo_rule_calls;
     }                                       \
     TOX2_PPU_FUNC(fn_##entry)
 
-COMBO_RULE_FAKE(00072ea4);
+// The game's check before an attack. With g_asks_for_ac it wants an AC, or the actor's mark for an attack without one.
+bool g_asks_for_ac = false;
+TOX2_PPU_FUNC(fn_00072ea4_generated) {
+    ++g_combo_rule_calls;
+    const auto actor = static_cast<std::uint32_t>(ctx->gpr[3]);
+    ctx->gpr[3] = !g_asks_for_ac || (tox2Read32(base, actor + 0x19cu) & 0x100000u) != 0u ||
+                  tox2Read32(base, tox2Read32(base, actor + 0x4cu) + 0x18u) != 0u;
+    ctx->gpr[4] = 0x5555u;
+}
+TOX2_PPU_FUNC(fn_00072ea4);
 
 // Whether a hit makes no one flinch: the game's own answer is always that it does not.
 int g_stances_asked;
@@ -804,8 +884,15 @@ TOX2_PPU_FUNC(fn_000391e4) {
     ctx->gpr[3] = ctx->gpr[4] = 0;
 }
 std::uint32_t g_attack_started;
+std::pair<std::uint32_t, std::uint32_t> g_mystic_started;  // whose mystic arte, and which
 TOX2_PPU_FUNC(fn_00083958) {
     const auto actor = static_cast<std::uint32_t>(ctx->gpr[3]);
+    if (ctx->gpr[4] == 5u) {
+        CHECK(tox2Read32(base, actor + 0x350u) == 3u);
+        g_mystic_started = {actor, tox2Read32(base, actor + 0x358u)};
+        ctx->gpr[3] = ctx->gpr[4] = 0;
+        return;
+    }
     CHECK(ctx->gpr[4] == 2u && tox2Read32(base, actor + 0x350u) == 3u &&
           tox2Read32(base, actor + 0x1cu) == 0xffffffffu);
     g_attack_started = tox2Read32(base, actor + 0x358u);
@@ -857,7 +944,11 @@ TOX2_PPU_FUNC(fn_0023b7b4);
 TOX2_PPU_FUNC(fn_000465a8_generated) { fn_0023b7b4_generated(ctx, base); }
 TOX2_PPU_FUNC(fn_000465a8);
 std::string g_spoken_line;  // what a fighter said with the game's own voice
-TOX2_PPU_FUNC(fn_0023b994_generated) { g_spoken_line = reinterpret_cast<const char*>(base) + ctx->gpr[4]; }
+std::uint64_t g_spoken_rank = 0;
+TOX2_PPU_FUNC(fn_0023b994_generated) {
+    g_spoken_line = reinterpret_cast<const char*>(base) + ctx->gpr[4];
+    g_spoken_rank = ctx->gpr[5];
+}
 TOX2_PPU_FUNC(fn_0023b994);
 TOX2_PPU_FUNC(fn_00052ac0_generated) { fn_0023b994(ctx, base); }
 TOX2_PPU_FUNC(fn_00052ac0);
@@ -872,6 +963,12 @@ TOX2_PPU_FUNC(fn_00118158_generated) {
     g_spark_colour = ctx->gpr[7];
 }
 TOX2_PPU_FUNC(fn_00118158);
+bool g_has_ailment = false;  // as the effect of an ailment was asked for last
+TOX2_PPU_FUNC(fn_0005d7fc_generated) {
+    (void)base;
+    g_has_ailment = ctx->gpr[5] != 0u;
+}
+TOX2_PPU_FUNC(fn_0005d7fc);
 TOX2_PPU_FUNC(fn_0011fe48_generated) {
     ctx->gpr[4] = ctx->gpr[1] + kLabelOnStack;
     fn_0023b7b4(ctx, base);
@@ -954,15 +1051,48 @@ struct ReadArtes {
 ReadArtes g_read_artes;
 bool g_r2_held;
 bool g_guard_pressed = false;
-bool g_l2_held;
+bool g_arte_held = false;
 std::uint32_t g_pressed_arte;  // the arte a press in this frame, or one that still waits, asks for
 TOX2_PPU_FUNC(fn_00060224) {
     (void)base;
-    const bool held = (g_r2_held && ctx->gpr[5] == 0x14u) || (g_l2_held && ctx->gpr[5] == 0x11u);
+    const bool held = g_r2_held && ctx->gpr[5] == 0x14u;
     const bool pressed = g_guard_pressed && ctx->gpr[5] == 0x21u;
-    ctx->gpr[3] = (held && ctx->gpr[4] == 0u) || (pressed && ctx->gpr[4] == 1u) ? 1u : 0u;
+    const bool arte = g_arte_held && ctx->gpr[5] == 0x20u;
+    ctx->gpr[3] = ((held || arte) && ctx->gpr[4] == 0u) || (pressed && ctx->gpr[4] == 1u) ? 1u : 0u;
     ctx->gpr[4] = 0x5555u;
 }
+// What a script asks the game about a fighter, and who its number for one of them is.
+constexpr std::uint32_t kScriptAnswer = 0x1234u;
+std::pair<std::uint32_t, std::uint32_t> g_script_actor;
+TOX2_PPU_FUNC(fn_000bf228_generated) {
+    (void)base;
+    ctx->gpr[3] = kScriptAnswer;
+}
+TOX2_PPU_FUNC(fn_000c63f0) {
+    (void)base;
+    ctx->gpr[3] = ctx->gpr[3] == g_script_actor.first ? g_script_actor.second : 0u;
+}
+TOX2_PPU_FUNC(fn_000bf228);
+
+bool g_can_aim = true;
+TOX2_PPU_FUNC(fn_00065ffc) {
+    (void)base;
+    ctx->gpr[3] = g_can_aim && ctx->gpr[4] != 0u ? 1u : 0u;
+    ctx->gpr[4] = 0x5555u;
+}
+std::uint32_t g_scene_ended;
+TOX2_PPU_FUNC(fn_00068e24_generated) {
+    (void)base;
+    g_scene_ended = static_cast<std::uint32_t>(ctx->gpr[3]);
+}
+TOX2_PPU_FUNC(fn_00068e24);
+bool g_cast_asked;
+TOX2_PPU_FUNC(fn_0008d04c_generated) {
+    (void)base;
+    g_cast_asked = true;
+    ctx->gpr[3] = 0;
+}
+TOX2_PPU_FUNC(fn_0008d04c);
 TOX2_PPU_FUNC(fn_0008d52c_generated) {
     const std::uint32_t record = tox2Read32(base, static_cast<std::uint32_t>(ctx->gpr[3]) + 0x4cu);
     for (std::uint32_t i = 0; i < 8u; ++i) g_read_artes.stick[i] = tox2Read32(base, record + 0x4658u + i * 4u);
@@ -996,6 +1126,36 @@ TOX2_PPU_FUNC(fn_00072830_generated) {
     fn_00238708(ctx, base);
 }
 TOX2_PPU_FUNC(fn_00072830);
+constexpr std::uint32_t kGamePrice = 77u;
+TOX2_PPU_FUNC(fn_00072ab4_generated) {
+    (void)base;
+    ctx->gpr[3] = kGamePrice;
+}
+TOX2_PPU_FUNC(fn_00072ab4);
+std::uint32_t g_arte_pages = 0;  // the game's own arte page was asked for
+std::array<std::uint32_t, 4> g_menu_state{};
+TOX2_PPU_FUNC(fn_0016cf00_generated) {
+    (void)ctx;
+    (void)base;
+    ++g_arte_pages;
+}
+TOX2_PPU_FUNC(fn_0001635c) {
+    (void)base;
+    for (std::size_t i = 0; i < g_menu_state.size(); ++i) g_menu_state[i] = static_cast<std::uint32_t>(ctx->gpr[3 + i]);
+}
+TOX2_PPU_FUNC(fn_0016cf00);
+TOX2_PPU_FUNC(fn_0005bb94_generated) {
+    const std::uint32_t tp = tox2Read32(base, static_cast<std::uint32_t>(ctx->gpr[3]) + 0x4cu) + 0x14u;
+    tox2Write32(base, tp, tox2Read32(base, tp) + static_cast<std::uint32_t>(ctx->gpr[4]));
+}
+TOX2_PPU_FUNC(fn_0005bb94);
+// Everybody knows every attack very well.
+constexpr std::uint32_t kKnownWell = 7u;
+TOX2_PPU_FUNC(fn_00238ee0_generated) {
+    (void)base;
+    ctx->gpr[3] = kKnownWell;
+}
+TOX2_PPU_FUNC(fn_00238ee0);
 constexpr std::uint32_t kWeaponElement = 1u;
 TOX2_PPU_FUNC(fn_0004bdc0_generated) {
     (void)base;
@@ -1035,6 +1195,7 @@ void pickYuri() {
     std::filesystem::resize_file(std::filesystem::path(tox2::kYuriFolder) / kSounds, kSoundRoom);
     static std::vector<std::uint8_t> index(kFileArray + 80);
     tox2Write32(index.data(), 12, 2);
+    tox2Write32(index.data(), 16, kFileArray - 16);  // counted from this field on
     tox2Write32(index.data(), 40, tox2::archiveNameHash(kName));
     tox2Write32(index.data(), 48, tox2::archiveNameHash(kSounds));
     tox2Write32(index.data(), 52, 1);
@@ -1052,7 +1213,7 @@ constexpr std::uint32_t kYuriTables = 0x3a200000u;
 constexpr std::uint32_t kYuriRoom = kYuriTables + 0x10000u;
 constexpr std::uint32_t kLudgerRow = kYuriTables + 0x8000u;
 constexpr std::uint32_t kLudgerList = kYuriTables + 0x9000u;
-constexpr std::array<std::uint32_t, 4> kLudgerAttacks{0x505u, 0x4f8u, 0x4d0u, 0x1ccu};
+constexpr std::array<std::uint32_t, 4> kLudgerAttacks{0x505u, 0x4fau, 0x4d0u, 0x1ccu};
 void giveYuriHisRows(std::uint8_t* base, const tox2::YuriPositions& positions) {
     constexpr std::uint32_t kArteRowList = kYuriTables + 0x1000u;
     constexpr std::uint32_t kFighterRowList = kYuriTables + 0x6000u;
@@ -1076,6 +1237,59 @@ void giveYuriHisRows(std::uint8_t* base, const tox2::YuriPositions& positions) {
     for (std::uint32_t i = 0; i < kLudgerAttacks.size(); ++i) tox2Write32(base, kEntries + i * 20u, kLudgerAttacks[i]);
     tox2::setYuriTablesPlace(kYuriRoom);
     CHECK(tox2::setYuriTables(base, positions));
+}
+
+// Yuri with lines of his own: he speaks them at the frames of his motions, and the game's lines are his own too. All
+// go the way of the game's voices, by the label of the sound in his folder.
+void yuriSpeaksHisLines(std::uint8_t* base, const std::array<std::uint32_t, 2>& players, std::uint32_t stack) {
+    constexpr std::uint32_t kMotion = 0x25cu, kAttack = 0x330u, kRank = 0x20000000u;
+    const auto context = std::make_unique<Tox2PpuContext>();
+    const std::filesystem::path list = std::filesystem::path(tox2::kYuriFolder) / tox2::kGuestLines;
+    std::ofstream(list) << "505 122 8 Damage_01\n0 50 0 No_Sound\n";
+    CHECK(tox2::setYuriTables(base, {1, 0}));
+    tox2::versusComboFrame(base, players[0], players[1]);
+    // The bell of a chase may still be waiting to be heard.
+    for (const std::uint32_t actor : players) {
+        context->gpr[1] = stack;
+        context->gpr[3] = actor;
+        fn_00080720(context.get(), base);
+    }
+    const auto heard = [&](std::uint32_t actor, std::uint32_t motion, double time) {
+        const std::uint32_t before = tox2Read32(base, actor + kMotion);
+        tox2Write32(base, actor + kMotion, motion);
+        tox2Write32(base, actor + kAttack, tox2::yuriNumber(0x505u));
+        g_motion_frame = time;
+        g_spoken_line.clear();
+        g_played_label.clear();
+        context->gpr[1] = stack;
+        context->gpr[3] = actor;
+        fn_00080720(context.get(), base);
+        CHECK(context->gpr[1] == stack && g_played_label.empty());
+        tox2Write32(base, actor + kMotion, before);
+        tox2Write32(base, actor + kAttack, 0u);
+        return g_spoken_line;
+    };
+    CHECK(heard(players[0], 122u, 7.0).empty() && heard(players[1], 122u, 9.0).empty());
+    CHECK(heard(players[0], 122u, 8.0) == "SEL_YU_BTL_Damage_01" && g_spoken_rank == kRank);
+    CHECK(heard(players[0], 122u, 9.0).empty() && heard(players[0], 50u, 0.0).empty());
+    // A line that the game asks for: his where he has a sound for it, else nothing. The opponent keeps the game's.
+    const auto speaks = [&](std::uint32_t actor, const char* line) {
+        constexpr std::uint32_t kBelow = 0x4000u;
+        std::strcpy(reinterpret_cast<char*>(base) + stack - kBelow, line);
+        g_spoken_line.clear();
+        g_played_label.clear();
+        context->gpr[1] = stack;
+        context->gpr[3] = actor;
+        context->gpr[4] = stack - kBelow;
+        fn_00052ac0(context.get(), base);
+        return g_played_label + "|" + g_spoken_line;
+    };
+    CHECK(speaks(players[0], "Death_01") == "|SEL_YU_BTL_Death_01" && speaks(players[0], "Attack_01") == "|");
+    CHECK(speaks(players[1], "Death_01") == "|Death_01");
+    g_motion_frame = 0.0;
+    std::filesystem::remove(list);
+    CHECK(tox2::setYuriTables(base, {1, 0}));
+    CHECK(speaks(players[0], "Attack_01") == "|Attack_01" && speaks(players[0], "Death_01") == "SEL_YU_BTL_DEATH|");
 }
 
 // The two rules by which every fighter stands by a move (core/commitment.h), in a made-up fight.
@@ -1227,6 +1441,10 @@ void everybodyStandsByMoves(std::uint8_t* base, const std::array<std::uint32_t, 
         set(kRows + attack * 0x80u + 8u, kind);
     }
     set(kTableOfArtes + kUnknown * 4u, 0u);
+    // Both have AC for their steps.
+    const auto ac_of = [&](std::uint32_t player) { return tox2Read32(base, players[player] + 0x4cu) + 0x18u; };
+    const std::array<std::uint32_t, 2> old_ac{tox2Read32(base, ac_of(0u)), tox2Read32(base, ac_of(1u))};
+    for (const std::uint32_t player : {0u, 1u}) set(ac_of(player), 60u);
     // Whether the windows of the running attack are open for the game: its time goes through, or one before all of
     // them.
     const auto open = [&](std::uint32_t actor) {
@@ -1431,6 +1649,48 @@ void everybodyStandsByMoves(std::uint8_t* base, const std::array<std::uint32_t, 
                 }
             }
         }
+        // A step out of a basic attack costs an AC, once, whether it hits or not. No other step costs anything, and the
+        // game's own price for a step is not asked for twice.
+        const auto ac_after = [&](std::uint32_t attack, std::uint32_t action, bool hits, std::uint32_t ac,
+                                  std::uint32_t taken) {
+            attacks(player, attack, 0u, kStands);
+            attacks(player, attack, 0u, kStarts);
+            set(ac_of(player), ac);
+            if (hits) lets(player, attack, false);
+            attacks(player, attack, 15u, action);
+            set(ac_of(player), ac - taken);
+            for (std::uint32_t frame = 0; frame < 5u; ++frame) attacks(player, 0u, frame, kStep);
+            attacks(player, 0u, 0u, kStands);
+            return tox2Read32(base, ac_of(player));
+        };
+        for (const std::uint32_t index : {0u, 1u}) tox2::takeOtherAcSpent(index);
+        for (const bool hits : {true, false}) {
+            CHECK(ac_after(kNormal, kAttacks, hits, 3u, 0u) == 2u && tox2::takeOtherAcSpent(player) == 1u);
+            CHECK(ac_after(kNormal, kAttacks, hits, 1u, 0u) == 0u && tox2::takeOtherAcSpent(player) == 1u);
+            CHECK(ac_after(kNormal, kAttacks, hits, 0u, 0u) == 0u);
+            CHECK(ac_after(kNormal, kAttacks, hits, 3u, 1u) == 2u);
+            CHECK(ac_after(kNormal, kStands, hits, 3u, 0u) == 3u);
+            for (const std::uint32_t other : {kArte, kStrong, kSystem})
+                CHECK(ac_after(other, kAttacks, hits, 3u, 0u) == 3u);
+        }
+        CHECK(tox2::takeOtherAcSpent(player) == 0u && tox2::takeOtherAcSpent(1u - player) == 0u);
+        // Without AC it is only noted, and everything else comes out of the attack as before.
+        for (const bool hits : {true, false}) {
+            for (const std::uint32_t ac : {0u, 1u}) {
+                set(ac_of(player), ac);
+                attacks(player, kNormal, 0u, kStands);
+                attacks(player, kNormal, 0u, kStarts);
+                if (hits) lets(player, kNormal, false);
+                CHECK(steps() == (ac != 0u) && g_attack_windows == (hits ? kAll : Windows{0u, 0u, 8u}));
+                attacks(player, kArte, 0u, kStands);
+                attacks(player, kArte, 0u, kStarts);
+                lets(player, kArte, false);
+                CHECK(steps());
+            }
+        }
+        attacks(player, kNormal, 0u, kStands);
+        CHECK(!tox2CannotPayStep(base, actor) && !tox2CannotPayStep(base, 0u));
+        set(ac_of(player), 60u);
         // The step after that one is a step like any other.
         attacks(player, kNormal, 0u, kStarts);
         attacks(player, kNormal, 15u, kAttacks);
@@ -1486,6 +1746,7 @@ void everybodyStandsByMoves(std::uint8_t* base, const std::array<std::uint32_t, 
     CHECK(remembered(0u, kStep, kAttacks, kSystem, Touch::Blocked) == 60u);
 
     set(artes + 8u, old_table);
+    for (const std::uint32_t player : {0u, 1u}) set(ac_of(player), old_ac[player]);
     for (std::size_t i = 0; i < 2; ++i) {
         std::ranges::copy(kept[i], base + players[i]);
         set(tp[i], had[i]);
@@ -1493,13 +1754,1064 @@ void everybodyStandsByMoves(std::uint8_t* base, const std::array<std::uint32_t, 
     fight();
 }
 
-// Yuri's altered artes, with him as player 1: R2, the AC, the limits one that was paid for breaks, and his sword's
-// element.
+// While the last hit of Blaze throws up a fighter who does not turn by themselves, their model has a second matrix that
+// turns it for the picture of a frame, and their body is placed without it. `node`: that of the model of player 2.
+void blazeTurnsTheModel(std::uint8_t* base, const std::array<std::uint32_t, 2>& players, std::uint32_t node) {
+    constexpr std::uint32_t kBlaze = tox2::yuriNumber(0x4fdu), kWolf = tox2::yuriNumber(0x4d0u);
+    constexpr std::uint32_t kLaunched = 0x18u, kLies = 0x19u, kThrown = 17u, kFalls = 18u, kOther = 16u, kElize = 4u,
+                            kJude = 1u;
+    constexpr std::uint32_t kSecond = 0x40u, kMoved = 0x18u;
+    const std::filesystem::path list = std::filesystem::path(tox2::kYuriFolder) / tox2::kYuriArtes;
+    constexpr const char* kLines = "505 0 Plain\n4fa 16 of=505 Altered\n4d0 16 burst=1 Wolf\n5c8 16 mystic=1 Fury\n";
+    constexpr std::array<std::uint32_t, 5> kFields{0x14u, 0x20u, 0x25cu, 0x3fcu, 0x2cu};
+    std::array<std::array<std::uint32_t, kFields.size()>, 2> before{};
+    for (std::size_t i = 0; i < 2u; ++i)
+        for (std::size_t j = 0; j < kFields.size(); ++j) before[i][j] = tox2Read32(base, players[i] + kFields[j]);
+    const auto context = std::make_unique<Tox2PpuContext>();
+    std::vector<std::byte> own_fight;
+    tox2::saveFightValues(own_fight);
+    for (std::uint32_t at = 0; at < 0xd0u; at += 4u) tox2Write32(base, node + at, 0u);
+    const std::array<std::pair<std::uint32_t, float>, 5> model{
+            {{0x28u, -640.0f}, {0x2cu, 212.0f}, {0x30u, 35.0f}, {0x38u, -1.57f}, {0x44u, 1.0f}}};
+    for (const auto& [at, value] : model) tox2Write32(base, node + at, std::bit_cast<std::uint32_t>(value));
+    // The flags of the model as the picture of a frame has them.
+    const auto after = [&](std::uint32_t frame, std::uint32_t attack = kBlaze, std::uint32_t motion = kThrown,
+                           std::uint32_t action = kLaunched, std::uint32_t character = kElize, std::size_t who = 1u) {
+        const std::array<std::uint32_t, kFields.size()> now{action, frame, motion, attack, character};
+        for (std::size_t j = 0; j < kFields.size(); ++j) tox2Write32(base, players[who] + kFields[j], now[j]);
+        tox2Write32(base, node + 0x14u, tox2Read32(base, node + 0x14u) & ~kMoved);
+        tox2ShowThrownTurn(base);
+        return tox2Read32(base, node + 0x14u);
+    };
+    // And as they are when the bodies push each other, or, without a push, in the next step of the fight.
+    const auto in_fight = [&](bool pushes = true) {
+        tox2Write32(base, node + 0x14u, tox2Read32(base, node + 0x14u) & ~kMoved);
+        g_placed.clear();
+        context->gpr[3] = players[0];
+        if (pushes)
+            fn_00081c84(context.get(), base);
+        else
+            tox2::versusComboFrame(base, players[0], players[1]);
+        return tox2Read32(base, node + 0x14u);
+    };
+    // The box of the body and a list of two areas, each with the place it had in this frame and the one before.
+    constexpr std::uint32_t kBox = 0x3a100a00u, kList = kBox + 0x40u, kFirst = kBox + 0x100u, kNext = kBox + 0x200u;
+    const std::array<std::uint32_t, 2> body{tox2Read32(base, players[1] + 0x2a0u),
+                                            tox2Read32(base, players[1] + 0x27cu)};
+    for (std::uint32_t at = 0; at < 0x300u; at += 4u) tox2Write32(base, kBox + at, 0u);
+    const std::array<std::pair<std::uint32_t, std::uint32_t>, 10> links{{{players[1] + 0x2a0u, kBox},
+                                                                         {players[1] + 0x27cu, kList},
+                                                                         {kList + 4u, kList + 0x10u},
+                                                                         {kList + 0x34u, kList + 0x38u},
+                                                                         {kList + 0x38u, kFirst},
+                                                                         {kFirst + 4u, kFirst + 0x80u},
+                                                                         {kFirst + 0xa8u, kFirst + 0xacu},
+                                                                         {kFirst + 0xacu, kNext},
+                                                                         {kNext + 4u, kNext + 0x80u},
+                                                                         {kNext + 0x40u, 41u}}};
+    for (const auto& [at, value] : links) tox2Write32(base, at, value);
+    tox2Write32(base, kFirst + 0x30u, 90u);
+    tox2Write32(base, kFirst + 0x40u, 40u);
+    using Placed = std::vector<std::pair<std::uint32_t, std::uint32_t>>;
+    const Placed again{{kBox, 0u}, {players[1], 0u}, {kFirst, 40u}, {kNext, 41u}};
+    // Without a Blaze of its own the plain burst stands for it, and nobody turns in that one.
+    CHECK(tox2::yuriBurst(tox2::BurstElement::Blaze) == kWolf && after(5u, kWolf) == 0u);
+    std::ofstream(list) << kLines << "4fd 16 burst=2 Blaze\n";
+    CHECK(tox2::setYuriTables(base, {true, false}) && tox2::yuriBurst(tox2::BurstElement::Blaze) == kBlaze);
+    CHECK(after(5u, kWolf) == 0u && after(5u, kBlaze, kOther) == 0u && after(5u, kBlaze, kThrown, kLies) == 0u &&
+          after(5u, kBlaze, kThrown, kLaunched, kJude) == 0u && after(tox2::kThrownEnds) == 0u && after(5u, 0u) == 0u);
+    CHECK(after(5u, kBlaze, kThrown, kLaunched, kElize, 0u) == 0u);  // Yuri, thrown by another Yuri
+    for (const std::uint32_t frame : {1u, 5u, 19u, 59u}) {
+        CHECK(after(frame) == (kSecond | kMoved));
+        const tox2::GuestMatrix matrix =
+                tox2::thrownMatrix(*tox2::thrownPose(kElize), frame, {-640.0f, 212.0f, 35.0f}, -1.57f, 1.0f);
+        for (std::uint32_t i = 0; i < matrix.size(); ++i)
+            CHECK(tox2Read32(base, node + 0x50u + i * 4u) == std::bit_cast<std::uint32_t>(matrix[i]));
+        // The matrix without the turn is worked out once more, and once the body is placed by it.
+        CHECK(in_fight() == kMoved && g_placed == again && in_fight() == 0u && g_placed.empty());
+        CHECK(static_cast<std::uint32_t>(context->gpr[3]) == 0x1234u);
+        CHECK(after(frame) == (kSecond | kMoved) && in_fight(false) == kMoved && in_fight(false) == 0u);
+    }
+    CHECK(after(50u, kBlaze, kFalls) == (kSecond | kMoved) && in_fight() == kMoved);
+    // The state of a fight that is gone back to knows of it as well.
+    CHECK(after(6u) == (kSecond | kMoved));
+    std::vector<std::byte> fight;
+    tox2::saveFightValues(fight);
+    CHECK(in_fight() == kMoved);
+    tox2Write32(base, node + 0x14u, kSecond);
+    tox2::loadFightValues(fight);
+    CHECK(in_fight() == kMoved);
+    // Place, facing and size are the game's own throughout.
+    for (const auto& [at, value] : model) CHECK(tox2Read32(base, node + at) == std::bit_cast<std::uint32_t>(value));
+    // A second matrix that is not from here stays.
+    tox2Write32(base, node + 0x14u, kSecond);
+    tox2Write32(base, node + 0x50u, 7u);
+    CHECK(after(5u) == kSecond && tox2Read32(base, node + 0x50u) == 7u && in_fight() == kSecond);
+    for (std::uint32_t at = 0; at < 0xd0u; at += 4u) tox2Write32(base, node + at, 0u);
+    for (std::size_t i = 0; i < 2u; ++i)
+        for (std::size_t j = 0; j < kFields.size(); ++j) tox2Write32(base, players[i] + kFields[j], before[i][j]);
+    std::ofstream(list) << kLines;
+    CHECK(tox2::setYuriTables(base, {true, false}));
+    tox2Write32(base, players[1] + 0x2a0u, body[0]);
+    tox2Write32(base, players[1] + 0x27cu, body[1]);
+    tox2::loadFightValues(own_fight);
+}
+
+// Yuri's burst arte, with him as player 1: when it comes out, what it costs, and which artes come out of which. With
+// the rows of yuriAlteredArtes(), which calls this.
+void yuriBursts(std::uint8_t* base, const std::array<std::uint32_t, 2>& players,
+                const std::array<std::uint32_t, 2>& records, std::uint32_t hit) {
+    constexpr std::uint32_t kPlain = tox2::yuriNumber(0x505u), kAltered = tox2::yuriNumber(0x4fau);
+    constexpr std::uint32_t kBurst = tox2::yuriNumber(0x4d0u);
+    // Only their numbers count as long as they run: Cerberus Blast, Dragon Swarm and Azure Blast.
+    constexpr std::uint32_t kParent = tox2::yuriNumber(0x506u), kArcane = tox2::yuriNumber(0x5f0u);
+    constexpr std::uint32_t kNoBurst = tox2::yuriNumber(0x5ecu);
+    constexpr std::uint32_t kStands = 3u, kStarts = 0x11u, kAttacks = 0x12u, kReels = 0x17u;
+    constexpr std::uint16_t kR2 = tox2::padButtonBit(tox2::PadButton::R2);
+    std::ofstream(std::filesystem::path(tox2::kYuriFolder) / tox2::kYuriArtes)
+            << "505 0 Plain\n4fa 16 of=505 Altered\n4d0 16 burst=1 Wolf\n5c8 16 mystic=1 Fury\n";
+    const std::filesystem::path camera_list = std::filesystem::path(tox2::kYuriFolder) / tox2::kGuestCamera;
+    std::filesystem::remove(camera_list);
+    CHECK(tox2::setYuriTables(base, {true, false}) && tox2::guestCamera(0) == nullptr);
+    const auto context = std::make_unique<Tox2PpuContext>();
+    const std::array<std::uint32_t, 2> had{tox2Read32(base, hit + 0x14u), tox2Read32(base, hit + 0x2cu)};
+    const std::uint32_t hp = tox2Read32(base, records[1] + 0x10u);
+    tox2Write32(base, records[1] + 0x10u, 1000u);
+    constexpr std::uint32_t kModel = 0x3a102000u, kScene = kModel + 0x1000u, kNode = kModel + 0x3000u;
+    const std::uint32_t old_model = tox2Read32(base, players[1] + 0x50u);
+    tox2Write32(base, players[1] + 0x50u, kModel);
+    tox2Write32(base, kModel + 0x34u, kScene);
+    tox2Write32(base, kScene + 0x9c4u, kNode);
+    const auto frames = [&](std::uint32_t action, std::uint32_t attack, std::uint16_t buttons, int count = 1) {
+        for (int i = 0; i < count; ++i) {
+            tox2Write32(base, players[0] + 0x20u, action == kAttacks ? tox2Read32(base, players[0] + 0x20u) + 1u : 0u);
+            tox2Write32(base, players[0] + 0x14u, action);
+            tox2Write32(base, players[0] + 0x330u, attack);
+            tox2::notePlayedPad(0, {.buttons = buttons});
+            tox2::versusComboFrame(base, players[0], players[1]);
+        }
+    };
+    const auto lands = [&](std::uint32_t attack, bool blocked = false) {
+        tox2Write32(base, hit + 0x14u, players[0]);
+        tox2Write32(base, hit + 0x2cu, attack);
+        base[hit + 0x62u] = blocked ? 1 : 0;
+        tox2::versusComboHit(base, players[1], hit);
+        base[hit + 0x62u] = 0;
+        tox2Write32(base, players[1] + 0x14u, kReels);
+    };
+    // Long enough for the next burst as well.
+    const auto combo_ends = [&](int count = static_cast<int>(tox2::BurstRest::kFrames) + 1) {
+        tox2Write32(base, players[1] + 0x14u, kStands);
+        frames(kStands, 0u, 0, count);
+    };
+    const auto price = [&] {
+        std::uint32_t tp = 0;
+        CHECK(tox2MeterPrice(base, players[0], kBurst, &tp));
+        return tp;
+    };
+    // Two windows for the next attack, the second from 10 to 14.
+    constexpr std::uint32_t kWindows = 0x3a100e80u;
+    const std::array<std::uint32_t, 2> had_windows{tox2Read32(base, players[0] + 0x364u),
+                                                   tox2Read32(base, players[0] + 0x368u)};
+    tox2Write32(base, players[0] + 0x364u, kWindows);
+    tox2Write32(base, players[0] + 0x368u, kWindows + 0x10u);
+    for (std::uint32_t i = 0; i < 4u; ++i)
+        tox2Write32(base, kWindows + i * 4u, std::bit_cast<std::uint32_t>(std::array{3.0f, 5.0f, 10.0f, 14.0f}[i]));
+    const auto started_at = [&](double time) {
+        g_mystic_started = {};
+        context->gpr[3] = players[0];
+        context->fpr[1].f64 = time;
+        fn_0008e0c8(context.get(), base);
+        CHECK(g_mystic_started.second == 0u || g_mystic_started.first == players[0]);
+        return g_mystic_started.second;
+    };
+    // Runs `arte` with R2 as it was at the start, lets it hit, and then holds R2 or not. The attack that has started.
+    const auto runs = [&](std::uint32_t arte, std::uint16_t first, std::uint16_t then, bool hits = true,
+                          bool blocked = false) {
+        combo_ends();
+        frames(kStarts, arte, first);
+        frames(kAttacks, arte, first, 5);
+        if (hits) lands(arte, blocked);
+        frames(kAttacks, arte, first == kR2 && then == kR2 ? kR2 : std::uint16_t{0}, 3);
+        frames(kAttacks, arte, then);
+        if (first != kR2 || then != kR2) frames(kAttacks, arte, 0);  // a tap
+        return started_at(12.0);
+    };
+    CHECK(runs(kParent, kR2, kR2) == 0u);  // still held: only the altered arte
+    // From the hit that lets the burst follow, and before any press for it, the opponent cannot recover.
+    combo_ends();
+    frames(kStarts, kParent, 0);
+    frames(kAttacks, kParent, 0, 5);
+    CHECK(!tox2FallsForGood(base, players[1]));
+    lands(kParent, true);
+    CHECK(!tox2FallsForGood(base, players[1]));
+    lands(kParent);
+    CHECK(tox2FallsForGood(base, players[1]) && !tox2FallsForGood(base, players[0]));
+    frames(kAttacks, kParent, 0, 5);
+    CHECK(tox2FallsForGood(base, players[1]));
+    for (const std::uint32_t arte : {kParent, kArcane}) {
+        for (const std::uint16_t first : {std::uint16_t{0}, kR2}) {
+            CHECK(runs(arte, first, 0) == 0u);
+            if (first == 0u) CHECK(runs(arte, first, kR2) == kBurst);
+        }
+        CHECK(runs(arte, 0, kR2, false) == 0u && runs(arte, 0, kR2, true, true) == 0u);  // a miss, a block
+    }
+    combo_ends();
+    frames(kStarts, kParent, kR2);
+    frames(kAttacks, kParent, kR2, 5);
+    lands(kParent);
+    frames(kAttacks, kParent, kR2, 3);
+    CHECK(tox2BurstDue(base, players[0], 12.0) == 0u);
+    frames(kAttacks, kParent, 0);
+    frames(kAttacks, kParent, kR2);
+    CHECK(tox2BurstDue(base, players[0], 12.0) == 0u);  // it can still become an altered arte
+    frames(kAttacks, kParent, 0);
+    CHECK(tox2BurstDue(base, players[0], 12.0) == kBurst && tox2BurstDue(base, players[1], 12.0) == 0u);
+    // From that press on the opponent cannot recover, and falls on if they were at it.
+    constexpr std::uint32_t kRecovers = 0x1cu, kThrown = 0x18u;
+    CHECK(tox2FallsForGood(base, players[1]) && !tox2FallsForGood(base, players[0]));
+    tox2Write32(base, players[1] + 0x14u, kRecovers);
+    frames(kAttacks, kParent, 0);
+    CHECK(tox2Read32(base, players[1] + 0x1cu) == kThrown);
+    tox2Write32(base, players[1] + 0x1cu, 0xffffffffu);
+    tox2Write32(base, players[1] + 0x14u, kReels);
+    CHECK(tox2BurstDue(base, 0u, 12.0) == 0u);
+    CHECK(runs(kPlain, 0, kR2) == 0u && runs(kNoBurst, 0, kR2) == 0u);
+    CHECK(runs(kArcane, 0, kR2) == kBurst);
+    CHECK(tox2BurstDue(base, players[0], 12.0) == 0u &&
+          tox2GoesBack(base, players[0], kBurst));  // the press is used up
+    // A press before the window waits for it, however long that takes. One after the last window brings nothing.
+    const auto pressed = [&] {
+        combo_ends();
+        frames(kStarts, kArcane, 0);
+        frames(kAttacks, kArcane, 0, 5);
+        lands(kArcane);
+        CHECK(started_at(7.0) == 0u);
+        frames(kAttacks, kArcane, kR2);
+        frames(kAttacks, kArcane, 0);
+    };
+    // With the arte button it is the altered arte that the player asks for.
+    combo_ends();
+    frames(kStarts, kArcane, 0);
+    frames(kAttacks, kArcane, 0, 5);
+    lands(kArcane);
+    frames(kAttacks, kArcane, kR2, 5);
+    frames(kAttacks, kArcane, kR2 | tox2::padButtonBit(tox2::PadButton::Cross), 5);
+    frames(kAttacks, kArcane, 0);
+    CHECK(started_at(12.0) == 0u);
+    for (const double time : {-1.0, 2.9, 5.1, 9.9, 14.1}) {
+        pressed();
+        for (int i = 0; i < 30; ++i) {
+            CHECK((started_at(time) == kBurst) == (tox2::kBurstStart == tox2::BurstStart::AtThePress));
+            if (tox2::kBurstStart == tox2::BurstStart::AtThePress) break;
+            frames(kAttacks, kArcane, 0);
+        }
+    }
+    for (const double time : {3.0, 5.0, 10.0, 14.0}) {
+        pressed();
+        CHECK(started_at(time) == kBurst);
+    }
+    pressed();
+    for (int i = 0; i < 30; ++i) frames(kAttacks, kArcane, 0);
+    CHECK(started_at(12.0) == kBurst || tox2::kBurstStart == tox2::BurstStart::AtThePress);
+    // Its level goes by his HP at that moment, and only his script gets it.
+    constexpr std::uint32_t kAsks = 0x3a100e00u, kSelf = 0x7fffffffu, kLevel = 0x7f01u;
+    const auto asks = [&](std::uint32_t actor, std::uint32_t what) {
+        g_script_actor = {kSelf, actor};
+        tox2Write32(base, kAsks + 0xcu, kAsks + 0x10u);
+        tox2Write32(base, kAsks + 0x10u, kSelf);
+        tox2Write32(base, kAsks + 0x14u, what);
+        context->gpr[3] = kAsks;
+        fn_000bf228(context.get(), base);
+        return static_cast<std::uint32_t>(context->gpr[3]);
+    };
+    const std::uint32_t own_hp = tox2Read32(base, records[0] + 0x10u),
+                        own_full = tox2Read32(base, records[0] + 0x6ef4u);
+    tox2Write32(base, records[0] + 0x6ef4u, 1000u);
+    for (const auto& [left, level] : {std::pair{1000u, 1u}, {501u, 1u}, {500u, 2u}, {301u, 2u}, {300u, 3u}, {1u, 3u}}) {
+        tox2Write32(base, records[0] + 0x10u, left);
+        CHECK(runs(kArcane, 0, kR2) == kBurst && asks(players[0], kLevel) == level);
+        tox2Write32(base, records[0] + 0x10u, 1000u);  // it stays what it was when the burst started
+        CHECK(asks(players[0], kLevel) == level && asks(players[1], kLevel) == 0u && asks(0u, kLevel) == 0u);
+    }
+    // In a match that is set to less HP a full bar is level 1. In Training that setting is how to see the others.
+    const bool trained = tox2::pvpTraining();
+    const std::uint32_t was_set = tox2::pvpHpPercent();
+    tox2::setPvpHpPercent(25u);
+    tox2::setTrainingHpPercent(0, 25u);
+    tox2Write32(base, records[0] + 0x10u, 250u);
+    for (const bool trains : {false, true}) {
+        tox2::setPvpTraining(trains, tox2::kTrainingStand);
+        CHECK(runs(kArcane, 0, kR2) == kBurst && asks(players[0], kLevel) == (trains ? 3u : 1u));
+    }
+    tox2::setPvpTraining(trained, tox2::kTrainingStand);
+    tox2::setTrainingHpPercent(0, 100u);
+    tox2::setPvpHpPercent(was_set);
+    CHECK(asks(players[0], 0x1006u) == kScriptAnswer && asks(players[0], 0x7f05u) == kScriptAnswer &&
+          asks(players[0], 0x7f00u) == kScriptAnswer);
+    CHECK(asks(players[0], kTox2AsksExtraJabs) == 0u && asks(0u, kTox2AsksExtraJabs) == 0u);
+    // How far away the opponent is, whatever the heights are.
+    constexpr std::uint32_t kDistance = 0x7f03u;
+    std::array<std::array<std::uint32_t, 3>, 2> places{};
+    for (std::uint32_t i = 0; i < 2u; ++i)
+        for (std::uint32_t k = 0; k < 3u; ++k) places[i][k] = tox2Read32(base, players[i] + 0xe8u + k * 4u);
+    const auto stands_at = [&](std::uint32_t i, std::array<float, 3> place) {
+        for (std::uint32_t k = 0; k < 3u; ++k)
+            tox2Write32(base, players[i] + 0xe8u + k * 4u, std::bit_cast<std::uint32_t>(place[k]));
+    };
+    stands_at(0, {-100.0f, 0.0f, 50.0f});
+    stands_at(1, {200.0f, 340.0f, -350.5f});
+    CHECK(asks(players[0], kDistance) == 500u && asks(players[1], kDistance) == 500u && asks(0u, kDistance) == 0u);
+    for (std::uint32_t i = 0; i < 2u; ++i)
+        for (std::uint32_t k = 0; k < 3u; ++k) tox2Write32(base, players[i] + 0xe8u + k * 4u, places[i][k]);
+    // Whether his running attack has not hit: true after a block and a miss, and only for as long as it runs.
+    constexpr std::uint32_t kNoHit = 0x7f02u;
+    const auto after = [&](bool hits, bool blocked) {
+        combo_ends();
+        frames(kStarts, kParent, 0);
+        frames(kAttacks, kParent, 0, 5);
+        CHECK(asks(players[0], kNoHit) == 1u);
+        if (hits) lands(kParent, blocked);
+        frames(kAttacks, kParent, 0);
+        return asks(players[0], kNoHit);
+    };
+    CHECK(after(true, false) == 0u && after(true, true) == 1u && after(false, false) == 1u);
+    CHECK(after(true, false) == 0u && asks(0u, kNoHit) == 0u);
+    frames(kStarts, kParent, 0);  // the next attack has not hit yet
+    CHECK(asks(players[0], kNoHit) == 1u);
+    // The arte is over and he stands, but the opponent is still held: the press counts for the rest of 1.5 seconds.
+    const auto stands_and_presses = [&](int stands, std::uint16_t buttons, bool combo_goes_on = true) {
+        after(true, false);
+        g_attack_started = 0u;
+        if (!combo_goes_on) tox2Write32(base, players[1] + 0x14u, kStands);
+        frames(kStands, 0u, 0, stands);
+        frames(kStands, 0u, buttons);
+        frames(kStands, 0u, 0);
+        tox2Write32(base, players[0] + 0x1cu, 0xffffffffu);
+        context->gpr[1] = 0x3a101f00u;
+        context->gpr[3] = players[0];
+        fn_00080720(context.get(), base);
+        return g_attack_started;
+    };
+    CHECK(stands_and_presses(20, kR2) == kBurst && stands_and_presses(20, 0) == 0u);
+    CHECK(stands_and_presses(100, kR2) == 0u && stands_and_presses(30, kR2, false) == 0u);
+    g_attack_started = 0u;
+    // The glyph on the opponent goes with the picture while R2 would bring a burst, and only then.
+    const auto glyph = [&]() -> std::optional<tox2::BurstElement> {
+        tox2::noteChaseCamera(base, {}, 1.0f);
+        for (int i = 0; i < 8; ++i) tox2::chaseViewIsShown();  // so none of the pictures before this one is kept
+        std::optional<tox2::ChaseView> newest;
+        for (std::uint64_t picture = 1; picture < 5000u; ++picture)
+            if (const auto view = tox2::chaseViewOf(picture)) newest = view;
+        tox2::forgetChaseView();
+        if (!newest || !newest->signs[0].shown() || newest->signs[0].strength() < 1.0f) return std::nullopt;
+        CHECK(!newest->signs[1].shown());
+        return newest->signs[0].element();
+    };
+    tox2::startMeters();
+    after(true, false);
+    CHECK(glyph() == tox2::BurstElement::Plain);
+    after(true, true);
+    CHECK(!glyph());
+    after(false, false);
+    CHECK(!glyph());
+    CHECK(runs(kNoBurst, 0, 0) == 0u && !glyph());
+    // Until the first strike the opponent stays in the same moment of what they do, and is drawn in front of him, from
+    // wherever they are. Then it goes on.
+    const std::uint32_t still = players[1];
+    constexpr std::uint32_t kMotion = 0x25cu, kStrikes = 145u, kGroundHeight = 0x188u;
+    const std::array<std::uint32_t, 5> kFields{0x20u, 0x24u, 0x100u, 0x104u, 0x108u};
+    std::array<std::uint32_t, 5> held{};
+    for (std::size_t i = 0; i < kFields.size(); ++i) held[i] = tox2Read32(base, still + kFields[i]);
+    const std::uint32_t his_motion = tox2Read32(base, players[0] + kMotion);
+    const float ground = std::bit_cast<float>(tox2Read32(base, still + kGroundHeight));
+    // How far away and how high they are after one more frame; nothing once they are let go.
+    const auto drawn = [&](std::uint32_t motion) -> std::optional<std::array<float, 2>> {
+        for (const std::uint32_t field : {0xe8u, 0xecu, 0xf0u, 0x104u, 0x20u, 0x24u})
+            tox2Write32(base, still + field, 0x40a00000u);
+        tox2Write32(base, players[0] + kMotion, motion);
+        frames(kAttacks, kBurst, 0);
+        if (tox2Read32(base, still + 0x20u) == 0x40a00000u) return std::nullopt;
+        CHECK(tox2Read32(base, still + 0x20u) == held[0] && tox2Read32(base, still + 0x24u) == held[1]);
+        for (const std::uint32_t speed : {0x100u, 0x104u, 0x108u}) CHECK(tox2Read32(base, still + speed) == 0u);
+        const auto at = [&](std::uint32_t actor, std::uint32_t field) {
+            return std::bit_cast<float>(tox2Read32(base, actor + field));
+        };
+        return std::array{
+                std::hypot(at(still, 0xe8u) - at(players[0], 0xe8u), at(still, 0xf0u) - at(players[0], 0xf0u)),
+                at(still, 0xecu) - ground};
+    };
+    using Pull = tox2::BurstPull;
+    // Far away in the air, close by on the ground, and with him in the air: then he hangs, and they wait for him.
+    for (const auto& [x, height, hangs] : {std::tuple{400.0f, 250.0f, 0}, {-50.0f, 0.0f, 0}, {1200.0f, 0.0f, 60}}) {
+        combo_ends();
+        stands_at(0, {10.0f, 0.0f, 20.0f});
+        stands_at(1, {10.0f + x, ground + height, 20.0f});
+        CHECK(runs(kArcane, 0, kR2) == kBurst);
+        stands_at(1, {10.0f + x, ground + height, 20.0f});
+        for (std::size_t i = 0; i < 2u; ++i) tox2Write32(base, still + kFields[i], held[i]);
+        tox2BurstStarts(base, players[0]);
+        const int poses = 30 + hangs;
+        float before = std::abs(x);
+        for (int i = 1; i <= poses; ++i) {
+            const auto place = drawn(hangs != 0 ? Pull::kHangs : Pull::kPose);
+            CHECK(place && (*place)[0] <= before + 0.01f);
+            if (place) before = (*place)[0];
+        }
+        for (std::uint32_t i = 1; i <= Pull::kThenStrikes; ++i) {
+            const auto place = drawn(kStrikes);
+            CHECK(place.has_value());
+            if (!place || poses + i < tox2::kPoseFrames) continue;
+            CHECK(std::abs((*place)[0] - std::min(std::abs(x), Pull::kAhead)) < 0.01f);
+            CHECK(std::abs((*place)[1] - std::min(height, Pull::kHeight)) < 0.01f);
+        }
+        CHECK(!drawn(kStrikes));
+    }
+    for (std::uint32_t i = 0; i < 2u; ++i)
+        for (std::uint32_t k = 0; k < 3u; ++k) tox2Write32(base, players[i] + 0xe8u + k * 4u, places[i][k]);
+    tox2Write32(base, players[0] + kMotion, his_motion);
+    for (std::size_t i = 0; i < kFields.size(); ++i) tox2Write32(base, still + kFields[i], held[i]);
+    CHECK(runs(kArcane, 0, kR2) == kBurst);
+    tox2Write32(base, records[0] + 0x10u, own_hp);
+    tox2Write32(base, records[0] + 0x6ef4u, own_full);
+    // Once in a combo, and none on somebody who is out.
+    lands(kBurst);
+    frames(kAttacks, kArcane, 0);
+    frames(kAttacks, kArcane, kR2);
+    frames(kAttacks, kArcane, 0);
+    CHECK(tox2BurstDue(base, players[0], 12.0) == 0u);
+    CHECK(runs(kArcane, 0, kR2) == kBurst);
+    frames(kAttacks, kArcane, 0);
+    frames(kAttacks, kArcane, kR2);
+    frames(kAttacks, kArcane, 0);
+    CHECK(tox2BurstDue(base, players[0], 12.0) == 0u);  // and only ten seconds after the last one, in no combo sooner
+    pressed();
+    tox2Write32(base, records[1] + 0x10u, 0u);
+    CHECK(tox2BurstDue(base, players[0], 12.0) == 0u);
+    tox2Write32(base, records[1] + 0x10u, 1000u);
+    CHECK(tox2BurstDue(base, players[0], 12.0) == kBurst);
+    CHECK(started_at(12.0) == kBurst);
+    const auto rest = tox2::versusBurstRest(players[0]);
+    CHECK(rest && rest->last() == tox2::BurstElement::Plain && rest->left() == tox2::BurstRest::kFrames &&
+          !tox2::versusBurstRest(players[1]) && !tox2::versusBurstRest(0u));
+    for (const auto& [count, comes] : {std::pair{400, false}, {601, true}}) {
+        combo_ends(count);
+        frames(kStarts, kArcane, 0);
+        frames(kAttacks, kArcane, 0, 5);
+        lands(kArcane);
+        frames(kAttacks, kArcane, 0);
+        CHECK(glyph().has_value() == comes);
+        // While its arte lets a burst follow, no arte is locked out, with the glyph or while they rest.
+        CHECK(!tox2GoesBack(base, players[0], kPlain) && !tox2GoesBack(base, players[0], kParent));
+        frames(kAttacks, kArcane, kR2);
+        frames(kAttacks, kArcane, 0);
+        CHECK((started_at(12.0) == kBurst) == comes);
+    }
+    // A new round starts without one.
+    CHECK(tox2::versusBurstRest(players[0]));
+    std::vector<std::byte> fight;
+    tox2::saveFightValues(fight);
+    tox2::resetChaseLinks();
+    CHECK(!tox2::versusBurstRest(players[0]));
+    tox2::loadFightValues(fight);  // what comes below goes on with this one
+    CHECK(tox2::versusBurstRest(players[0]));
+    blazeTurnsTheModel(base, players, kNode);
+
+    // Somebody whom the burst itself has put into a hard knockdown is still reached by its other cuts, and by nothing
+    // else. With one that was there before, or that another arte has brought, it is as with every attack.
+    const auto reaches = [&](std::uint32_t attack) {
+        constexpr std::uint32_t kObject = 0x3a100900u;
+        tox2Write32(base, kObject + 0x14u, players[0]);
+        tox2Write32(base, kObject + 0x80u, attack);
+        tox2Write32(base, kObject + 0x8cu, 0u);
+        g_combo_rule_calls = 0;
+        context->gpr[3] = players[1];
+        context->gpr[4] = kObject;
+        fn_000718fc(context.get(), base);
+        return g_combo_rule_calls == 1;
+    };
+    for (const std::uint32_t last : {kArcane, kBurst}) {
+        constexpr std::uint32_t kLies = 0x19u;
+        const auto falls = [&](std::uint32_t attack) {
+            lands(attack);
+            frames(kAttacks, attack, 0, 2);
+            tox2Write32(base, players[1] + 0x14u, kLies);
+            frames(kAttacks, attack, 0, 2);
+        };
+        combo_ends();
+        falls(kArcane);
+        CHECK(!tox2HardKnockdown(players[1]) && reaches(kArcane) && reaches(kBurst));
+        falls(last);
+        CHECK(tox2HardKnockdown(players[1]) && !reaches(kArcane) && !reaches(kPlain));
+        for (const tox2::MysticArte& arte : tox2::kMysticArtes) CHECK(reaches(arte.attack));
+        CHECK(reaches(kBurst) == (last == kBurst && tox2::kBurstReachesItsKnockdown));
+        lands(kBurst);  // up again, and down again
+        frames(kAttacks, kBurst, 0, 2);
+        CHECK(!tox2HardKnockdown(players[1]));
+        falls(kBurst);
+        CHECK(tox2HardKnockdown(players[1]) && reaches(kBurst) == tox2::kBurstReachesItsKnockdown);
+    }
+    combo_ends();
+    CHECK(!tox2HardKnockdown(players[1]));
+
+    // From behind every burst does half of what it does from the front, and his other artes what everybody's do.
+    constexpr std::uint32_t kPlainRow = 0x3a100a00u;
+    const std::uint32_t row_before = tox2Read32(base, hit + 0xacu);
+    for (std::uint32_t at = 0; at < 0x80u; at += 4u) tox2Write32(base, kPlainRow + at, 0u);
+    tox2Write32(base, hit + 0xacu, kPlainRow);
+    tox2Write32(base, players[1] + 0x14u, kStands);
+    const auto from_behind = [&](std::uint32_t attack) {
+        tox2Write32(base, hit + 0x2cu, attack);
+        base[hit + 0x61u] = 0u;
+        const auto front = static_cast<float>(tox2VersusDamage(base, players[1], 5000u, hit));
+        base[hit + 0x61u] = 1u;
+        const auto back = static_cast<float>(tox2VersusDamage(base, players[1], 6000u, hit));  // as the game has it
+        base[hit + 0x61u] = 0u;
+        return back / front;
+    };
+    for (std::uint32_t element = 1u; element <= tox2::kBurstElements; ++element) {
+        const std::uint32_t burst = tox2::yuriBurst(static_cast<tox2::BurstElement>(element));
+        CHECK(burst != 0u && std::abs(from_behind(burst) - 0.5f) < 0.01f);
+    }
+    CHECK(std::abs(from_behind(kArcane) - 0.72f) < 0.01f);
+    tox2Write32(base, hit + 0xacu, row_before);
+
+    // Between the light hits and the heavy one of Flood and Crush whoever stands in their hit stun sways, after they
+    // have reeled from the first. Nobody else does, and no other burst or arte brings it.
+    {
+        constexpr std::uint32_t kActionTable = 0x01050000u, kHitStun = 0x17u, kGuards = 0xbu, kHitMotion = 0x10u;
+        constexpr std::uint32_t kAfter = tox2::kReelsFirst, kSways = std::to_underlying(tox2::SceneMotion::Stunned);
+        constexpr std::uint32_t kFlood = tox2::yuriNumber(0x4d1u), kCrush = tox2::yuriNumber(0x4d2u);
+        const std::filesystem::path list = std::filesystem::path(tox2::kYuriFolder) / tox2::kYuriArtes;
+        constexpr const char* kLines =
+                "505 0 Plain\n4fa 16 of=505 Altered\n4d0 16 burst=1 Wolf\n5c8 16 mystic=1 Fury\n";
+        CHECK(tox2::process().memory.commit(kActionTable, 0x10000u));
+        const std::uint32_t conditions = tox2Read32(base, players[1] + 0x194u);
+        std::uint32_t runs = 80u;
+        const auto stands = [&](std::uint32_t attack, std::uint32_t since_hit, std::uint32_t motion,
+                                std::uint32_t action = kHitStun, bool on_ground = true) {
+            tox2Write32(base, players[0] + 0x14u, kAttacks);
+            tox2Write32(base, players[0] + 0x330u, attack);
+            tox2Write32(base, players[0] + 0x20u, runs);
+            tox2Write32(base, players[1] + 0x14u, action);
+            tox2Write32(base, players[1] + 0x20u, since_hit);
+            tox2Write32(base, players[1] + 0x25cu, motion);
+            tox2Write32(base, players[1] + 0x194u, on_ground ? 0x40u : 0u);
+        };
+        const auto shows = [&](std::uint32_t attack, std::uint32_t since_hit, std::uint32_t motion = kHitMotion,
+                               std::uint32_t action = kHitStun, bool on_ground = true) {
+            stands(attack, since_hit, motion, action, on_ground);
+            tox2ShowSceneMotion(context.get(), base, players[1]);
+            return tox2Read32(base, players[1] + 0x25cu);
+        };
+        // Without a Flood of its own the plain burst stands for it, and nobody sways in that one.
+        CHECK(tox2::yuriBurst(tox2::BurstElement::Flood) == kBurst && shows(kBurst, kAfter) == kHitMotion);
+        std::ofstream(list) << kLines << "4d1 16 burst=5 Flood\n4d2 16 burst=3 Crush\n";
+        CHECK(tox2::setYuriTables(base, {true, false}) && tox2::yuriBurst(tox2::BurstElement::Flood) == kFlood &&
+              tox2::yuriBurst(tox2::BurstElement::Crush) == kCrush);
+        // The game starts `motion` for them: what they show then.
+        const auto asked = [&](std::uint32_t motion) {
+            context->gpr[3] = players[1];
+            context->gpr[4] = motion;
+            context->fpr[1].f64 = 4.0;
+            fn_0006ed34(context.get(), base);
+            return tox2Read32(base, players[1] + 0x25cu);
+        };
+        // Meanwhile they have the stars of a stun, and no other ailment.
+        const auto has = [&](std::uint32_t effect, std::uint32_t own = 0u) {
+            context->gpr[3] = players[1];
+            context->gpr[5] = own;
+            context->gpr[6] = effect;
+            fn_0005d7fc(context.get(), base);
+            return g_has_ailment;
+        };
+        for (const auto& [attack, element] :
+             {std::pair{kFlood, tox2::BurstElement::Flood}, std::pair{kCrush, tox2::BurstElement::Crush}}) {
+            runs = 80u;
+            CHECK(shows(attack, kAfter) == kSways && has(0x62u) && !has(0xa8u) && shows(attack, 79u) == kSways);
+            CHECK(shows(attack, kAfter, 0u) == kSways && shows(attack, kAfter, kSways) == kSways);
+            CHECK(shows(attack, kAfter - 1u) == kHitMotion && !has(0x62u) && has(0x62u, 1u));
+            CHECK(shows(attack, 80u) == kHitMotion);
+            CHECK(shows(attack, kAfter, kHitMotion, kGuards) == kHitMotion && !has(0x62u));
+            CHECK(shows(attack, kAfter, kHitMotion, kHitStun, false) == kHitMotion && !has(0x62u));
+            // A light hit does not break in, nor the end of the reeling, but a launch does.
+            for (const std::uint32_t since_hit : {0u, 1u, kAfter, 79u}) {
+                stands(attack, since_hit, kSways);
+                CHECK(has(0x62u) && asked(0u) == kSways && asked(0xfu) == kSways && asked(0x10u) == kSways);
+                CHECK(asked(0x11u) == 0x11u);
+            }
+            stands(attack, 0u, kSways, 0x18u);
+            CHECK(asked(kHitMotion) == kHitMotion);
+            stands(attack, 0u, kHitMotion);
+            CHECK(asked(0u) == 0u);
+            // Then the heavy one comes, and nobody starts to sway after it.
+            runs = tox2::swaysUntil(element);
+            stands(attack, 50u, kSways);
+            CHECK(has(0x62u) && asked(0u) == kSways && asked(kHitMotion) == kHitMotion);
+            CHECK(shows(attack, kAfter) == kHitMotion && !has(0x62u));
+        }
+        // The hits of Crush leave the ailment meters alone, those of the other bursts and artes fill them.
+        const std::uint32_t old_attack = tox2Read32(base, hit + 0x2cu);
+        const auto fills = [&](std::uint32_t attack, std::uint32_t actor) {
+            const int calls = g_combo_rule_calls;
+            tox2Write32(base, hit + 0x2cu, attack);
+            context->gpr[3] = actor;
+            context->gpr[4] = hit;
+            fn_00087418(context.get(), base);
+            return g_combo_rule_calls != calls;
+        };
+        CHECK(!fills(kCrush, players[1]) && !fills(kCrush, players[0]) && fills(kCrush, players[0] + 0x100000u));
+        CHECK(fills(kFlood, players[1]) && fills(kBurst, players[1]) && fills(kArcane, players[1]));
+        tox2Write32(base, hit + 0x2cu, old_attack);
+        runs = 80u;
+        CHECK(shows(kBurst, kAfter) == kHitMotion && shows(kArcane, kAfter) == kHitMotion);
+        // The game speeds up the motion of a hit so that it ends with the hit stun. The swaying never gets faster than
+        // it is, and the other motions have the speed that the game gives them.
+        const auto speed = [&](float game, std::uint32_t motion) {
+            constexpr std::uint32_t kSpeed = kScene + 0x9e0u + 0x9d8u;
+            tox2Write32(base, kSpeed, std::bit_cast<std::uint32_t>(game));
+            shows(kCrush, 1u, motion);
+            return std::bit_cast<float>(tox2Read32(base, kSpeed));
+        };
+        CHECK(speed(47.5f, kSways) == 1.0f && speed(1.0f, kSways) == 1.0f && speed(0.5f, kSways) == 0.5f);
+        CHECK(speed(47.5f, kHitMotion) == 47.5f && speed(0.5f, kHitMotion) == 0.5f);
+        stands(kFlood, kAfter, kSways);
+        tox2Write32(base, players[0] + 0x14u, kStands);
+        CHECK(tox2BurstMotion(base, players[1]) == 0u && tox2BurstMotion(base, players[0]) == 0u);
+        CHECK(asked(0u) == 0u);
+        tox2Write32(base, players[1] + 0x14u, kStands);
+        tox2Write32(base, players[1] + 0x194u, conditions);
+        std::ofstream(list) << kLines;
+        CHECK(tox2::setYuriTables(base, {true, false}));
+    }
+
+    // Whoever was in the air does not stand for a hit of a burst that reaches somebody who lies, until they are free
+    // again.
+    const auto as_in_air = [&](bool reaches_lying, std::uint32_t by = kBurst) {
+        constexpr std::uint32_t kRecord = 0x3a100d00u;
+        const std::array<std::uint32_t, 2> places{hit + 0x38u, hit + 0xacu};
+        const std::array<std::uint32_t, 2> before{tox2Read32(base, places[0]), tox2Read32(base, places[1])};
+        const std::uint32_t attack = tox2Read32(base, hit + 0x2cu);
+        tox2Write32(base, hit + 0x2cu, by);
+        tox2Write32(base, places[0], 0xb33u);  // has a line in air.txt
+        tox2Write32(base, places[1], kRecord);
+        base[kRecord + 0x6cu] = reaches_lying ? 1 : 0;
+        std::uint32_t speeds[2] = {0u, 0u};
+        const bool yes = tox2YuriAirHit(base, players[1], hit, speeds);
+        CHECK(yes == (speeds[0] != 0u));
+        for (std::size_t i = 0; i < 2; ++i) tox2Write32(base, places[i], before[i]);
+        tox2Write32(base, hit + 0x2cu, attack);
+        return yes;
+    };
+    const std::uint32_t conditions = tox2Read32(base, players[1] + 0x194u);
+    for (const bool flew : {false, true}) {
+        combo_ends();
+        lands(kArcane);
+        tox2Write32(base, players[1] + 0x194u, flew ? 0u : 0x40u);
+        frames(kAttacks, kArcane, 0, 2);
+        CHECK(as_in_air(true) == flew && as_in_air(false) == flew);
+        tox2Write32(base, players[1] + 0x194u, 0x40u);  // on their feet, still in hit stun
+        frames(kAttacks, kArcane, 0, 2);
+        CHECK(as_in_air(true) == flew && !as_in_air(false) && !as_in_air(true, kArcane));
+        combo_ends();
+        CHECK(!as_in_air(true));
+    }
+    tox2Write32(base, players[1] + 0x194u, conditions);
+
+    // His mystic arte: out of an arcane arte that has hit, in its window, with the arte button held for a second, once
+    // in a combo and not in one that has had a burst. No other press brings it.
+    constexpr std::uint32_t kFury = tox2::yuriNumber(0x5c8u);
+    const std::uint32_t table = tox2Read32(base, tox2Read32(base, kArteTables) + 8u);
+    const std::uint32_t old_row = tox2Read32(base, table + kFury * 4u);
+    tox2Write32(base, table + kFury * 4u, tox2Read32(base, table + kBurst * 4u));
+    const auto fill = [&] {
+        while (tox2Read32(base, records[0] + 0x14u) < tox2::kMysticArteTp)
+            tox2::gainMeter(base, 0, tox2::MeterSource::PerfectDodge);
+    };
+    const std::uint32_t old_target = tox2Read32(base, players[0] + 0x260u);
+    tox2Write32(base, players[0] + 0x260u, players[1]);
+    g_arte_held = g_can_aim = true;
+    constexpr std::uint16_t kArte = tox2::padButtonBit(tox2::PadButton::Cross);
+    constexpr int kHold = static_cast<int>(tox2::MysticHold::kFrames);
+    // Runs `arte`, lets it hit, and then holds the arte button for `held` frames.
+    const auto holds_in = [&](std::uint32_t arte, int held, bool hits = true, bool blocked = false) {
+        frames(kStarts, arte, 0);
+        frames(kAttacks, arte, 0, 5);
+        if (hits) lands(arte, blocked);
+        frames(kAttacks, arte, kArte, held);
+    };
+    const auto comes_after = [&](std::uint32_t arte, int held, bool hits = true, bool blocked = false) {
+        combo_ends();
+        holds_in(arte, held, hits, blocked);
+        return started_at(12.0);
+    };
+    fill();
+    CHECK(comes_after(kArcane, kHold, false) == 0u &&
+          comes_after(kArcane, kHold, true, true) == 0u);                           // a miss, a block
+    CHECK(comes_after(kArcane, 1) == 0u && comes_after(kArcane, kHold - 1) == 0u);  // too short
+    CHECK(comes_after(kParent, kHold) == 0u && comes_after(kPlain, kHold) == 0u);
+    g_arte_held = false;
+    CHECK(comes_after(kArcane, kHold) == 0u);
+    g_arte_held = true;
+    // Not without the numbers of its way, and a list that lacks some of them is none.
+    CHECK(comes_after(kArcane, kHold) == 0u);
+    std::ofstream(camera_list) << "shots 4fc 145 1 120\n  distance 0 400 0.1\ncut 50\n";
+    CHECK(tox2::setYuriTables(base, {true, false}) && tox2::guestCamera(0)->shots.size() == 1u);
+    CHECK(comes_after(kArcane, kHold) == 0u);
+    std::ofstream(camera_list) << kCameraList;
+    CHECK(tox2::setYuriTables(base, {true, false}) && tox2::guestCamera(0)->wolf.there());
+    combo_ends();
+    holds_in(kArcane, kHold);
+    CHECK(started_at(7.0) == 0u && started_at(12.0) == kFury);  // between two windows, and in the second one
+    CHECK(tox2Read32(base, records[0] + 0x14u) == 0u && started_at(12.0) == 0u);
+    fill();
+    lands(kFury);
+    frames(kAttacks, kArcane, kArte, kHold);
+    CHECK(started_at(12.0) == 0u);
+    // Not out of a burst, and not later in its combo either.
+    CHECK(comes_after(kBurst, kHold) == 0u);
+    holds_in(kArcane, kHold);
+    CHECK(started_at(12.0) == 0u && comes_after(kArcane, kHold) == kFury);
+    combo_ends();
+    CHECK(tox2GoesBack(base, players[0], kFury) && tox2IsMysticArte(players[0], kFury));
+    tox2::startMeters();
+    tox2Write32(base, players[0] + 0x260u, old_target);
+    g_arte_held = false;
+    tox2Write32(base, table + kFury * 4u, old_row);
+
+    // The price: less from the sixth hit on, for a while.
+    combo_ends(tox2::Tension::kFrames + 1);
+    CHECK(price() == tox2::kBurstTp);
+    for (int i = 0; i < 5; ++i) lands(kPlain);
+    lands(kPlain, true);
+    frames(kStands, 0u, 0);
+    CHECK(price() == tox2::kBurstTp);
+    lands(kPlain);
+    frames(kStands, 0u, 0);
+    CHECK(price() == tox2::kTenseBurstTp);
+    combo_ends(static_cast<int>(tox2::Tension::kFrames) - 1);
+    CHECK(price() == tox2::kTenseBurstTp);
+    frames(kStands, 0u, 0);
+    CHECK(price() == tox2::kBurstTp);
+
+    // Forward only, while an arte runs. For the note of a press the game asks as well, and that stays.
+    const auto can_start = [&](std::uint32_t action, std::uint32_t running, std::uint32_t attack, bool noted = false) {
+        tox2Write32(base, players[0] + 0x14u, action);
+        tox2Write32(base, players[0] + 0x330u, running);
+        context->gpr[3] = players[0];
+        context->gpr[4] = attack;
+        context->gpr[5] = noted ? 1u : 0u;
+        fn_00072ea4(context.get(), base);
+        context->gpr[5] = 0u;
+        return context->gpr[3] != 0u;
+    };
+    combo_ends();
+    for (const std::uint32_t running : {kParent, kArcane, kBurst}) {
+        CHECK(!can_start(kAttacks, running, kPlain) && can_start(kAttacks, running, kPlain, true));
+        CHECK(can_start(kStands, running, kPlain) && can_start(kAttacks, running, 0x1ccu));
+    }
+    CHECK(can_start(kAttacks, tox2::yuriNumber(0x4d5u), kPlain));
+    CHECK(!can_start(kStands, 0u, kBurst) && !can_start(kAttacks, kArcane, kBurst));  // only with its press
+    CHECK(can_start(kStands, 0u, kAltered));
+    tox2Write32(base, players[0] + 0x14u, 0u);
+    tox2Write32(base, players[0] + 0x330u, 0u);
+    tox2::notePlayedPad(0, {});
+    tox2::versusComboFrame(base, players[0], players[1]);
+    for (std::uint32_t i = 0; i < 2u; ++i) tox2Write32(base, players[0] + 0x364u + i * 4u, had_windows[i]);
+    tox2Write32(base, hit + 0x14u, had[0]);
+    tox2Write32(base, hit + 0x2cu, had[1]);
+    tox2Write32(base, records[1] + 0x10u, hp);
+    tox2Write32(base, players[1] + 0x50u, old_model);
+    tox2::startMeters();
+}
+
+// The camera of his burst: the picture has its shots, by the time of his motion. The object that the sticks go by keeps
+// the duel's camera, and so does the picture as soon as he is no longer in the arte.
+void yuriBurstCamera(std::uint8_t* base, const std::array<std::uint32_t, 2>& players,
+                     const std::array<std::uint32_t, 2>& records, std::uint32_t hit) {
+    constexpr std::uint32_t kStack = 0x3a107000u, kCamera = 0x3a108000u, kBody = 0x3a109000u, kModel = 0x3a10a000u,
+                            kScene = kModel + 0x1000u, kNode = kModel + 0x3000u, kAttacks = 0x12u;
+    constexpr std::array<std::uint32_t, 10> kFields{0x14u, 0x330u, 0x25cu, 0x50u, 0x2a0u,
+                                                    0xe4u, 0xe8u,  0xecu,  0xf0u, 0x194u};
+    const auto near = [](float value, float wanted) { return std::fabs(value - wanted) < 0.1f; };
+    const auto put = [&](std::uint32_t at, float value) { tox2Write32(base, at, std::bit_cast<std::uint32_t>(value)); };
+    CHECK(tox2::process().memory.commit(0x010d0000u, 0x10000u));
+    std::array<std::array<std::uint32_t, kFields.size()>, 2> kept{};
+    for (std::size_t i = 0; i < 2u; ++i) {
+        for (std::size_t k = 0; k < kFields.size(); ++k) kept[i][k] = tox2Read32(base, players[i] + kFields[k]);
+        tox2Write32(base, players[i] + 0x2a0u, kBody);
+        tox2Write32(base, players[i] + 0x194u, 0u);
+        put(players[i] + 0xe4u, 1.0f);
+        put(players[i] + 0xe8u, i == 0u ? -150.0f : 150.0f);
+        put(players[i] + 0xecu, 0.0f);
+        put(players[i] + 0xf0u, 0.0f);
+    }
+    put(kBody + 0x50u, 45.0f);
+    put(kBody + 0x54u, 170.0f);
+    for (std::uint32_t field = 0; field < 0x200u; field += 4u) tox2Write32(base, kCamera + field, 0u);
+    put(0x010d3e8cu, 1.0f / 60.0f);
+    tox2Write32(base, kCamera + 0x14u, 6u);  // it shows the fight
+    put(kCamera + 0x88u, 0.7854f);
+    put(kCamera + 0xacu, 3.0f);
+    tox2Write32(base, players[0] + 0x50u, kModel);
+    tox2Write32(base, kModel + 0x34u, kScene);
+    tox2Write32(base, kScene + 0x9c4u, kNode);
+    put(kNode + 0x38u, -1.5708f);  // he looks at the opponent
+    const auto context = std::make_unique<Tox2PpuContext>();
+    const auto pictures = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            context->gpr[1] = kStack;
+            context->gpr[2] = 0x1234u;
+            context->gpr[3] = kCamera;
+            context->lr = 0x5678u;
+            fn_0002ff74(context.get(), base);
+            CHECK(context->gpr[1] == kStack && context->gpr[2] == 0x1234u && context->lr == 0x5678u);
+        }
+    };
+    const auto shows_the_duel = [&] { return g_scene == GameView::inObject(base, kCamera); };
+    const auto attacks = [&](std::uint32_t attack, std::uint32_t motion, double frame) {
+        tox2Write32(base, players[0] + 0x14u, kAttacks);
+        tox2Write32(base, players[0] + 0x330u, attack);
+        tox2Write32(base, players[0] + 0x25cu, motion);
+        g_motion_frame = frame;
+    };
+    constexpr std::uint32_t kWolf = tox2::yuriNumber(0x4fcu);
+    tox2::versusComboFrame(base, players[0], players[1]);
+    tox2::startDuelCamera();
+    attacks(kWolf, 147u, 20.0);  // the pose has no shots
+    pictures(60);
+    CHECK(shows_the_duel() && tox2BurstCameraActor(base) == 0u);
+    const GameView duel = GameView::inObject(base, kCamera);
+    attacks(tox2::yuriNumber(0x502u), 145u, 20.0);
+    pictures(2);
+    CHECK(shows_the_duel());
+    attacks(kWolf, 145u, 0.0);
+    CHECK(tox2BurstCameraActor(base) == players[0]);
+    pictures(1);
+    CHECK(!shows_the_duel() && GameView::inObject(base, kCamera) == duel);
+    CHECK(g_scene.distance < duel.distance && g_scene.distance > duel.distance - 60.0f);
+    g_motion_frame = 60.0;
+    pictures(80);
+    CHECK(near(g_scene.distance, 400.0f) && std::fabs(g_scene.pitch + 0.1745f) < 0.001f &&
+          near(g_scene.at[0], -110.0f));
+    CHECK(std::fabs(std::fabs(std::remainder(g_scene.yaw + 1.5708f, 6.28319f)) - 1.0472f) < 0.01f);
+    CHECK(GameView::inObject(base, kCamera) == duel);
+    // The end of the round takes the picture at once.
+    tox2Write32(base, kCamera + 0x14u, 9u);
+    pictures(1);
+    CHECK(shows_the_duel());
+    tox2Write32(base, kCamera + 0x14u, 6u);
+    pictures(90);
+    CHECK(near(g_scene.distance, 400.0f));
+    // Hit out of it: on the way back without a cut, then the duel's own.
+    tox2Write32(base, players[0] + 0x14u, 0x17u);
+    pictures(1);
+    CHECK(!shows_the_duel() && g_scene.distance < 470.0f);
+    pictures(150);
+    CHECK(shows_the_duel() && g_scene.distance > 500.0f);
+    // His mystic arte: from a frame of its motion on, the fight is in the middle of the field. The opponent stays
+    // there, and he is wherever the arte puts him. The bars are away.
+    constexpr std::uint32_t kFury = tox2::yuriNumber(0x5c8u);
+    for (const std::uint32_t player : players) tox2Write32(base, player + 0x50u, kModel);
+    const auto fury = [&](std::uint32_t motion, double frame) {
+        attacks(kFury, motion, frame);
+        tox2::versusComboFrame(base, players[0], players[1]);
+        context->gpr[1] = kStack;
+        context->gpr[3] = players[0];
+        context->fpr[1].f64 = frame;
+        fn_0008e0c8(context.get(), base);
+    };
+    const auto place = [&](std::size_t player) {
+        return std::array<float, 2>{std::bit_cast<float>(tox2Read32(base, players[player] + 0xe8u)),
+                                    std::bit_cast<float>(tox2Read32(base, players[player] + 0xf0u))};
+    };
+    put(kNode + 0x38u, -1.5708f);
+    fury(tox2::kWolfStrikes, 49.0);
+    CHECK(tox2GuestMysticRuns(base) && tox2MysticSceneRuns(base) && tox2::mysticSceneShown());
+    std::array<float, 3> place_color{};
+    CHECK(tox2DarkField(place_color.data()) && place_color[0] < 1.0f && place_color[0] < place_color[2]);
+    CHECK(place(0)[0] == -150.0f && place(1)[0] == 150.0f && tox2::cutInFrame() < 0.0f);
+    fury(tox2::kWolfStrikes, 50.0);
+    CHECK(near(place(0)[0], -600.0f) && place(1) == (std::array<float, 2>{0.0f, 0.0f}));
+    fury(tox2::kWolfStrikes, 60.0);
+    CHECK(near(place(0)[0], -120.0f) && near(std::fabs(place(0)[1]), 60.0f) && place(1)[0] == 0.0f);
+    fury(tox2::kWolfFinish, 26.0);
+    CHECK(near(place(0)[0], 600.0f) && tox2::cutInFrame() == 6.0f &&
+          tox2ScriptAnswer(base, players[0], kTox2AsksWolfTaps) == 0u);
+    // Whoever has no HP left falls near its end, and not when the finish lands.
+    const std::uint32_t hp = records[1] + 0x10u, full = records[1] + 0x6ef4u;
+    const std::array<std::uint32_t, 4> had{tox2Read32(base, hp), tox2Read32(base, full), tox2Read32(base, hit + 0x14u),
+                                           tox2Read32(base, hit + 0x2cu)};
+    tox2Write32(base, hit + 0x14u, players[0]);
+    tox2Write32(base, hit + 0x2cu, kFury);
+    tox2Write32(base, full, 1000u);
+    for (const std::uint32_t left : {381u, 380u, 1u}) {
+        tox2Write32(base, players[0] + 0x14u, 3u);
+        tox2::versusComboFrame(base, players[0], players[1]);
+        tox2Write32(base, hp, left);
+        fury(tox2::kWolfStrikes, 60.0);
+        fury(tox2::kWolfFinish, 30.0);
+        const std::uint32_t damage = tox2VersusDamage(base, players[1], 5000u, hit);
+        CHECK(damage == std::min(380u, left - 1u));
+        tox2Write32(base, hp, left - damage);
+        g_scene_ended = 0u;
+        fury(tox2::kWolfFinish, 129.0);
+        CHECK(g_scene_ended == 0u);
+        fury(tox2::kWolfFinish, 131.0);
+        CHECK(g_scene_ended == (left > 380u ? 0u : players[1]) && tox2Read32(base, hp) == 1u);
+        CHECK(tox2MysticSceneRuns(base) && tox2SceneHoldsKo(base) == (left > 380u));  // the K.O. counts at once
+        g_scene_ended = 0u;
+        fury(tox2::kWolfFinish, 132.0);
+        CHECK(g_scene_ended == 0u);
+    }
+    // With a quarter of his own HP or less it has the other ending, which the script asks for. The script of older
+    // files doesn't, and goes on to the one that it has.
+    const std::uint32_t his_hp = records[0] + 0x10u, his_full = records[0] + 0x6ef4u;
+    const std::array<std::uint32_t, 2> his{tox2Read32(base, his_hp), tox2Read32(base, his_full)};
+    tox2Write32(base, his_full, 1000u);
+    for (const auto& [left, finish] :
+         {std::pair{251u, tox2::kWolfFinish}, {250u, tox2::kWolfLowFinish}, {250u, tox2::kWolfFinish}}) {
+        const bool low = finish == tox2::kWolfLowFinish;
+        tox2Write32(base, players[0] + 0x14u, 3u);
+        tox2::versusComboFrame(base, players[0], players[1]);
+        tox2Write32(base, his_hp, left);
+        tox2Write32(base, hp, 300u);
+        fury(tox2::kWolfStrikes, 60.0);
+        CHECK(tox2ScriptAnswer(base, players[0], kTox2AsksWolfLow) == (left == 250u ? 1u : 0u));
+        fury(finish, 26.0);
+        CHECK(tox2::cutInFrame() == 6.0f && tox2::cutInScene() == (low ? 1u : 0u));
+        if (low) {
+            // From before the end of the stagger until the shot comes, the opponent is held in the same moment.
+            const std::uint32_t moment = players[1] + 0x20u, was = tox2Read32(base, moment);
+            for (double frame = 61.0; frame < 101.0; frame += 1.0) fury(finish, frame);
+            const std::uint32_t kept_moment = tox2Read32(base, moment);
+            std::uint32_t held = 0;
+            for (double frame = 101.0; frame < 155.0; frame += 1.0) {
+                tox2Write32(base, moment, 900u);
+                fury(finish, frame);
+                if (tox2Read32(base, moment) == kept_moment) ++held;
+            }
+            CHECK(held == 50u);
+            tox2Write32(base, moment, was);
+            fury(finish, 155.0);  // the shot
+            CHECK(tox2VersusDamage(base, players[1], 5000u, hit) == 76u);
+            tox2Write32(base, hp, 300u - 76u);
+        }
+        fury(finish, low ? 175.0 : 100.0);
+        CHECK(tox2VersusDamage(base, players[1], 5000u, hit) == (low ? 223u : 299u) && place(1)[0] == 0.0f);
+        tox2Write32(base, hp, 1u);
+        g_scene_ended = 0u;
+        fury(finish, low ? 199.0 : 129.0);
+        CHECK(g_scene_ended == 0u && tox2SceneHoldsKo(base));
+        fury(finish, low ? 201.0 : 131.0);
+        CHECK(g_scene_ended == players[1] && !tox2SceneHoldsKo(base));
+    }
+    tox2Write32(base, his_hp, his[0]);
+    tox2Write32(base, his_full, his[1]);
+    for (const auto& [at, value] :
+         {std::pair{hp, had[0]}, {full, had[1]}, {hit + 0x14u, had[2]}, {hit + 0x2cu, had[3]}})
+        tox2Write32(base, at, value);
+    // Then both are back around the spot where they fought, 500 apart.
+    tox2Write32(base, players[0] + 0x14u, 3u);
+    tox2Write32(base, players[0] + 0x330u, 0u);
+    tox2::versusComboFrame(base, players[0], players[1]);
+    CHECK(!tox2GuestMysticRuns(base) && !tox2MysticSceneRuns(base) && tox2::cutInFrame() < 0.0f);
+    for (int i = 0; i < 20; ++i) tox2::versusComboFrame(base, players[0], players[1]);
+    CHECK(!tox2DarkField(place_color.data()));  // the map is as always again
+    CHECK(near(place(0)[0], tox2::kSavageWolfEndsApart ? -250.0f : 690.0f));
+    CHECK(near(place(1)[0], tox2::kSavageWolfEndsApart ? 250.0f : 0.0f));
+
+    // The same arte with a scene of its own: both are in the middle, the picture has the camera of the list, and the
+    // place is away.
+    const std::filesystem::path scene = std::filesystem::path(tox2::kYuriFolder) / tox2::kGuestScene;
+    std::ofstream(scene)
+            << "motion 171\nmoves 40\nshows 80\nfalls 700\nends 730\nfades 750\nstands 60\nhit 589\nhit 597\n"
+               "way 76 0 0 -2350\nshot 80 0 80 -2300 180 0 1 20\n";
+    CHECK(tox2::setYuriTables(base, {true, false}) && tox2::guestScene(0) != nullptr);
+    constexpr std::uint32_t kPlaceObject = 0x3a10e000u, kHiddenFlag = 8u, kOther = 0x40u;
+    // The object, the lists' links and two models with a scene object each; only the first one is shown.
+    const std::uint32_t link = kPlaceObject + 0x100u, models = kPlaceObject + 0x200u, objects = kPlaceObject + 0x400u;
+    tox2Write32(base, kPlaceObject + 0x58u, link);
+    tox2Write32(base, link + 4u, link + 0x10u);
+    tox2Write32(base, link + 0x34u, link + 0x40u);
+    tox2Write32(base, link + 0x40u, models);
+    for (std::uint32_t i = 0; i < 2u; ++i) {
+        const std::uint32_t model = models + i * 0x100u, node = model + 0x40u, object = objects + i * 0x1000u;
+        tox2Write32(base, model + 0x34u, object);
+        tox2Write32(base, model + 4u, node);
+        tox2Write32(base, node + 0x28u, i == 0u ? node + 0x30u : 0u);
+        tox2Write32(base, node + 0x30u, models + 0x100u);
+        tox2Write32(base, object + 0x954u, i == 0u ? kOther : kHiddenFlag | kOther);
+    }
+    const auto place_flags = [&](std::uint32_t i) { return tox2Read32(base, objects + i * 0x1000u + 0x954u); };
+    const auto draws_place = [&] { tox2ShowPlace(base, kPlaceObject); };
+    put(kNode + 0x38u, 0.0f);
+    fury(171u, 20.0);
+    pictures(1);
+    draws_place();
+    CHECK(tox2GuestMysticRuns(base) && tox2::cutInFrame() == 20.0f && tox2::cutInGuest() == 0u && !tox2SceneFarAway());
+    CHECK(place_flags(0) == kOther && place(1)[0] == 250.0f);
+    fury(171u, 60.0);
+    CHECK(place(0) == (std::array<float, 2>{0.0f, 0.0f}) && near(place(1)[0], 0.0f) && near(place(1)[1], -60.0f));
+    fury(171u, 90.0);
+    const int kept_inside = g_eyes_kept_inside;
+    pictures(1);
+    draws_place();
+    CHECK(tox2SceneFarAway() && tox2BurstCameraActor(base) == players[0] && g_eyes_kept_inside == kept_inside);
+    CHECK(place_flags(0) == (kHiddenFlag | kOther) && place_flags(1) == (kHiddenFlag | kOther));
+    CHECK(near(g_scene.distance, 100.0f) && !tox2DarkField(place_color.data()) && tox2::pictureLookNow().below_ground);
+    // The guest counts in the middle, and is seen where the scene has them.
+    CHECK(place(0) == (std::array<float, 2>{0.0f, 0.0f}) &&
+          near(std::bit_cast<float>(tox2Read32(base, kNode + 0x30u)), 2350.0f));
+    CHECK(near(g_scene.at[2], 2400.0f) &&
+          near(g_scene.at[1], 80.0f + std::bit_cast<float>(tox2Read32(base, players[0] + 0x188u))));
+    // Every hit has the same part, and what is left goes near the end.
+    tox2Write32(base, hit + 0x14u, players[0]);
+    tox2Write32(base, hit + 0x2cu, kFury);
+    tox2Write32(base, hp, 5000u);
+    tox2Write32(base, full, 1000u);
+    fury(171u, 589.0);
+    CHECK(tox2VersusDamage(base, players[1], 5000u, hit) == 190u);
+    fury(171u, 699.0);
+    CHECK(tox2Read32(base, hp) == 5000u);
+    fury(171u, 700.0);
+    CHECK(tox2Read32(base, hp) == 5000u - 190u);
+    for (const auto& [at, value] :
+         {std::pair{hp, had[0]}, {full, had[1]}, {hit + 0x14u, had[2]}, {hit + 0x2cu, had[3]}})
+        tox2Write32(base, at, value);
+    fury(171u, 729.0);
+    // Over: the place is back, and what fades goes on over the fight for as long as the list says.
+    tox2Write32(base, players[0] + 0x14u, 3u);
+    tox2Write32(base, players[0] + 0x330u, 0u);
+    tox2::versusComboFrame(base, players[0], players[1]);
+    pictures(1);
+    draws_place();
+    CHECK(!tox2::pictureLookNow().below_ground);
+    CHECK(!tox2SceneFarAway() && place_flags(0) == kOther && place_flags(1) == (kHiddenFlag | kOther));
+    CHECK(tox2::cutInFrame() == 730.0f && near(std::fabs(place(0)[0]), 250.0f));
+    for (int i = 0; i < 19; ++i) tox2::versusComboFrame(base, players[0], players[1]);
+    CHECK(tox2::cutInFrame() == 749.0f);
+    tox2::versusComboFrame(base, players[0], players[1]);
+    CHECK(tox2::cutInFrame() < 0.0f);
+    std::filesystem::remove(scene);
+    CHECK(tox2::setYuriTables(base, {true, false}) && tox2::guestScene(0) == nullptr);
+    for (std::uint32_t field = 0; field < 0x1a00u; field += 4u) tox2Write32(base, kPlaceObject + field, 0u);
+    for (std::size_t i = 0; i < 2u; ++i)
+        for (std::size_t k = 0; k < kFields.size(); ++k) tox2Write32(base, players[i] + kFields[k], kept[i][k]);
+    CHECK(g_eyes_kept_inside > 0 && g_never_fade.size() == 2u);
+    g_eyes_kept_inside = 0;
+    g_never_fade.clear();
+    g_motion_frame = 0.0;
+    tox2::startDuelCamera();
+    tox2::versusComboFrame(base, players[0], players[1]);
+}
+
+// Yuri's altered artes, with him as player 1: R2, the AC and his sword's element, and his extra pickup.
 void yuriAlteredArtes(std::uint8_t* base, const std::array<std::uint32_t, 2>& players,
                       const std::array<std::uint32_t, 2>& records, std::uint32_t hit) {
     // The list goes by Ludger's numbers, the fight by his own.
     constexpr std::uint32_t kPlain = tox2::yuriNumber(0x505u);
-    constexpr std::uint32_t kAltered = tox2::yuriNumber(0x4f8u);
+    constexpr std::uint32_t kAltered = tox2::yuriNumber(0x4fau);
     constexpr std::uint32_t kNoVersion = tox2::yuriNumber(0x4d0u);
     constexpr std::uint32_t kOther = 0x456u;  // not an arte of his
     constexpr std::uint32_t kAc = 0x18u;
@@ -1508,12 +2820,12 @@ void yuriAlteredArtes(std::uint8_t* base, const std::array<std::uint32_t, 2>& pl
     CHECK(tox2::process().memory.commit(kRows, 0x10000u));
     const auto context = std::make_unique<Tox2PpuContext>();
     constexpr const char* kArteList =
-            "505 0 Plain\n4f8 16 tp=14 of=505 weapon=0 stun=0 range=150 Altered\n4d0 1 No Version\n";
+            "505 0 Plain\n4fa 16 tp=26 of=505 weapon=0 stun=0 range=150 Altered\n4d0 1 No Version\n";
     std::ofstream(std::filesystem::path(tox2::kYuriFolder) / tox2::kYuriArtes) << kArteList;
-    for (const char* name : {"$009A5B1D.SDBJPN", "$F09228E2.SDBJPN", "$FAB9B332.SDBJPN"})
+    for (const char* name : tox2::kRegion.guest_texts)
         std::ofstream(std::filesystem::path(tox2::kYuriFolder) / name) << "texts";
     std::ofstream(std::filesystem::path(tox2::kYuriFolder) / tox2::kYuriAirHits)
-            << "b33 160 -300\nb34 160 144 40\nb35 30 144 40 air\n";
+            << "b33 160 -300\nb34 160 144 40\nb35 30 144 40 air\nb36 160 -300 standing\n";
     // Their rows in the game's arte table: each needs its own number and three texts.
     const std::uint32_t rows = tox2Read32(base, tox2Read32(base, 0x010aeb54u) + 8u);
     const auto rowOf = [&](std::uint32_t attack) { return tox2Read32(base, rows + attack * 4u); };
@@ -1606,7 +2918,8 @@ void yuriAlteredArtes(std::uint8_t* base, const std::array<std::uint32_t, 2>& pl
     using Speeds = std::array<std::uint32_t, 2>;
     constexpr Speeds kGround{0x43480000u, 0x43fa0000u};  // 200, 500
     constexpr Speeds kAir{0x43200000u, 0xc3960000u};     // 160, -300
-    const auto speeds = [&](std::uint32_t attacker, std::uint32_t number, bool on_ground, bool blocked) {
+    const auto speeds = [&](std::uint32_t attacker, std::uint32_t number, bool on_ground, bool blocked,
+                            std::uint32_t action = 0x18u, bool reaches_lying = false) {
         constexpr std::uint32_t kHitRecord = kRows + 0xd00u;
         const std::array<std::uint32_t, 6> places{hit + 0x14u, hit + 0x38u,         hit + 0xacu,
                                                   hit + 0x60u, players[1] + 0x194u, players[1] + 0x14u};
@@ -1619,7 +2932,8 @@ void yuriAlteredArtes(std::uint8_t* base, const std::array<std::uint32_t, 2>& pl
         tox2Write32(base, hit + 0xacu, kHitRecord);
         base[hit + 0x62u] = blocked ? 1u : 0u;
         tox2Write32(base, players[1] + 0x194u, on_ground ? 0x40u : 0u);
-        tox2Write32(base, players[1] + 0x14u, 0x18u);
+        tox2Write32(base, players[1] + 0x14u, action);
+        base[kHitRecord + 0x6cu] = reaches_lying ? 1u : 0u;
         context->gpr[3] = players[1];
         context->gpr[4] = hit;
         context->gpr[5] = 0;
@@ -1631,7 +2945,14 @@ void yuriAlteredArtes(std::uint8_t* base, const std::array<std::uint32_t, 2>& pl
     CHECK(speeds(players[0], 0xb33u, false, false) == kAir);
     CHECK(speeds(players[0], 0xb33u, true, false) == kGround);
     CHECK(speeds(players[0], 0xb33u, false, true) == kGround);
-    CHECK(speeds(players[0], 0x777u, false, false) == kGround);  // one of the game's own records
+    // Somebody who lies or gets up counts as in the air, for a hit that reaches them there.
+    for (const std::uint32_t action : {0x19u, 0x1au, 0x1bu}) {
+        CHECK(speeds(players[0], 0xb33u, true, false, action, true) == kAir);
+        CHECK(speeds(players[0], 0xb33u, true, false, action, false) == kGround);
+        CHECK(speeds(players[0], 0xb33u, true, true, action, true) == kGround);
+    }
+    CHECK(speeds(players[0], 0xb33u, true, false, 0x17u, true) == kGround);  // stands
+    CHECK(speeds(players[0], 0x777u, false, false) == kGround);              // one of the game's own records
     CHECK(speeds(players[1], 0xb33u, false, false) == kGround);
     // One that draws the opponent up: 60 below the attacker makes 100 to go, and half of that until the next hit.
     const std::array<std::uint32_t, 2> heights{tox2Read32(base, players[0] + 0xecu),
@@ -1658,10 +2979,19 @@ void yuriAlteredArtes(std::uint8_t* base, const std::array<std::uint32_t, 2>& pl
         tox2Write32(base, record + kAc, 5u);
     }
     const std::uint32_t old_tp = tox2Read32(base, records[0] + 0x14u);
-    tox2Write32(base, records[0] + 0x14u, 14u);
-    const auto press = [&](std::uint32_t player, bool r2, bool l2 = false, std::uint32_t arte = 0u) {
+    const std::uint32_t price = tox2::priceOfArte(kAltered, true, 0u);
+    // Gives him the TP for the altered arte, or one hit less than that. He begins with nothing here.
+    const auto fill = [&](bool enough = true) {
+        tox2::startMeters();
+        constexpr std::uint32_t kStarts = 0x000649e4u;  // where the game takes the TP for an attack
+        CHECK(!tox2MeterRefuses(base, players[0], -static_cast<std::int32_t>(tox2::kStartTp), kStarts, 0u));
+        std::uint32_t hits = 0;
+        while (hits * tox2::kMeterIncome.hit < price) ++hits;
+        for (std::uint32_t i = enough ? 0u : 1u; i < hits; ++i) tox2::gainMeter(base, 0u, tox2::MeterSource::Hit);
+    };
+    fill();
+    const auto press = [&](std::uint32_t player, bool r2, std::uint32_t arte = 0u) {
         g_r2_held = r2;
-        g_l2_held = l2;
         g_pressed_arte = arte;
         context->gpr[3] = players[player];
         context->gpr[4] = 7u;
@@ -1685,7 +3015,6 @@ void yuriAlteredArtes(std::uint8_t* base, const std::array<std::uint32_t, 2>& pl
     CHECK(!read.switches_weapons);
     read = press(1u, true);  // the opponent is not Yuri
     CHECK(read.button == on_buttons && read.stick == all_plain && read.switches_weapons);
-    CHECK(press(0u, false, true).button == on_buttons);  // L2 alone changes nothing
     // A guest with more artes than places: the motion of one of the others puts eight of them onto the arte button for
     // as long as the game looks up that press, also with R2 held. Every other press finds the record as it is.
     tox2::FightControls more{.dpad = true};
@@ -1703,12 +3032,12 @@ void yuriAlteredArtes(std::uint8_t* base, const std::array<std::uint32_t, 2>& pl
     tox2::setFightControls(0, {});
     tox2::notePlayedPad(0, {});
     tox2Write32(base, records[0] + kAc, 1u);  // the last AC is enough
-    CHECK(press(0u, true).button == kAlteredButtons && press(0u, true, true).button == kAlteredButtons);
-    tox2Write32(base, records[0] + 0x14u, 13u);  // not enough TP: the arte itself
-    CHECK(press(0u, true).button == on_buttons);
-    tox2Write32(base, records[0] + 0x14u, 14u);
+    CHECK(press(0u, true).button == kAlteredButtons);
+    fill(false);  // not enough TP: the arte itself
+    CHECK(price == 0u || press(0u, true).button == on_buttons);
+    fill();
 
-    // The AC an attack takes.
+    // The AC an attack takes. The button of the extra pickup costs nothing by itself.
     const auto ac_after = [&](std::uint32_t player, std::uint32_t attack, std::uint32_t ac) {
         tox2Write32(base, records[player] + kAc, ac);
         tox2Write32(base, players[player] + 0x330u, attack);
@@ -1717,20 +3046,19 @@ void yuriAlteredArtes(std::uint8_t* base, const std::array<std::uint32_t, 2>& pl
         tox2Write32(base, players[player] + 0x330u, 0u);
         return tox2Read32(base, records[player] + kAc);
     };
-    CHECK(tox2::yuriLimitBreak() == tox2::LimitBreak::BothTriggers);
-    press(0u, true, false, kAltered);
-    CHECK(ac_after(0u, kPlain, 5u) == 4u && ac_after(0u, kAltered, 5u) == 4u);
-    press(0u, true, true, kAltered);
-    CHECK(ac_after(0u, kPlain, 5u) == 4u && ac_after(0u, kAltered, 5u) == 3u && ac_after(0u, kAltered, 1u) == 0u);
-    CHECK(ac_after(1u, kAltered, 5u) == 4u);
-    g_free_attack = true;
-    CHECK(ac_after(0u, kAltered, 5u) == 5u);
-    g_free_attack = false;
-    press(0u, true, false, kAltered);  // pressed with both, waits for the attack before it, L2 let go
-    CHECK(ac_after(0u, kAltered, 5u) == 3u);
-    press(0u, false, false, kPlain);  // another press took its place
-    press(0u, true, false, kAltered);
-    CHECK(ac_after(0u, kAltered, 5u) == 4u);
+    constexpr std::uint16_t kR1 = tox2::padButtonBit(tox2::PadButton::R1);
+    tox2::setFightControls(0, {.extra_pickup = true});
+    for (const std::uint16_t held : {std::uint16_t{0}, kR1}) {
+        tox2::notePlayedPad(0, {.buttons = held});
+        press(0u, true, kAltered);
+        CHECK(ac_after(0u, kPlain, 5u) == 4u && ac_after(0u, kAltered, 5u) == 4u && ac_after(0u, kAltered, 1u) == 0u);
+        CHECK(ac_after(1u, kAltered, 5u) == 4u);
+        g_free_attack = true;
+        CHECK(ac_after(0u, kAltered, 5u) == 5u);
+        g_free_attack = false;
+    }
+    tox2::notePlayedPad(0, {});
+    press(0u, false);
 
     // The element: none for his sword, but an arte's own and one from a buff stay.
     const auto element = [&](std::uint32_t player, std::uint32_t attack) {
@@ -1747,44 +3075,79 @@ void yuriAlteredArtes(std::uint8_t* base, const std::array<std::uint32_t, 2>& pl
     CHECK(element(0u, kPlain) == kWeaponElement);
     tox2Write32(base, players[0] + 0x3b8u, 0u);
 
-    // Hits on a fighter off their feet: an altered arte that was paid for and staggers picks them up, as often as he
-    // pays for one, and it reaches a fighter in a hard knockdown. Without that it is an arte like any other.
+    // Hits on a fighter off their feet. With R1 any attack of his that staggers picks them up, also out of a hard
+    // knockdown, once per combo and for one AC. Without it an arte is one like any other.
+    constexpr std::uint32_t kUp = tox2::yuriNumber(0x4d6u);  // lifts them by itself
     constexpr std::uint32_t kData = kRows + 0x800u;
+    constexpr std::uint32_t kLies = 0x19u, kGetsUp = 0x1au, kFlies = 0x18u, kFlinches = 0x17u;
     const std::uint32_t old_data = tox2Read32(base, hit + 0xacu);
     const std::uint32_t old_attack = tox2Read32(base, hit + 0x2cu);
     const std::uint32_t old_hp = tox2Read32(base, records[1] + 0x10u);
+    const std::uint32_t old_frame = tox2Read32(base, players[0] + 0x20u);
     tox2Write32(base, records[1] + 0x10u, 1000u);
     tox2Write32(base, hit + 0xacu, kData);
     tox2Write32(base, hit + 0x14u, players[0]);
-    tox2Write32(base, kData + 0x20u, 1u);  // stagger
-    const auto picks_up = [&](std::uint32_t attack, std::uint32_t action) {
-        tox2Write32(base, hit + 0x2cu, attack);
-        tox2Write32(base, players[1] + 0x14u, action);
-        const bool up = tox2HitKeepsStanding(base, players[1], hit);
-        return up && tox2TakeStandingHitStun(players[1]) == tox2::kStandingHitStun;
+    const auto reacts = [&](std::uint32_t reaction) { tox2Write32(base, kData + 0x20u, reaction); };
+    constexpr std::uint32_t kStaggers = 1u, kBlowsAway = 3u, kKnocksDown = 4u;
+    reacts(kStaggers);
+    const auto ac = [&](std::optional<std::uint32_t> set = std::nullopt) {
+        if (set) tox2Write32(base, records[0] + kAc, *set);
+        return tox2Read32(base, records[0] + kAc);
     };
-    const auto start = [&](std::uint32_t attack, bool l2, std::uint32_t ac = 5u) {
-        press(0u, true, l2, attack);
-        const std::uint32_t left = ac_after(0u, attack, ac);
-        press(0u, false);
-        return ac - left;
-    };
-    CHECK(start(kAltered, false) == 1u && !picks_up(kAltered, 0x19u));
-    CHECK(start(kAltered, true, 1u) == 1u && !picks_up(kAltered, 0x19u));  // no AC left to pay for it
-    CHECK(start(kAltered, true) == 2u);
-    CHECK(picks_up(kAltered, 0x19u) && picks_up(kAltered, 0x1au) && !picks_up(kPlain, 0x19u));
-    CHECK(!picks_up(kAltered, 3u) && !picks_up(kAltered, 0x18u));
-    CHECK(start(kPlain, true) == 1u && picks_up(kAltered, 0x19u));  // still on its way while he starts something else
-    tox2Write32(base, kData + 0x20u, 3u);                           // blows away: the game's own launch
-    CHECK(!picks_up(kAltered, 0x19u));
-    tox2Write32(base, kData + 0x20u, 1u);
     const auto frames = [&](std::uint32_t action, int count) {
         tox2Write32(base, players[1] + 0x14u, action);
         for (int i = 0; i < count; ++i) tox2::versusComboFrame(base, players[0], players[1]);
     };
+    const auto he_does = [&](std::uint32_t action, std::uint32_t attack, std::uint32_t frame) {
+        tox2Write32(base, players[0] + 0x14u, action);
+        tox2Write32(base, players[0] + 0x330u, attack);
+        tox2Write32(base, players[0] + 0x20u, frame);
+        tox2::versusComboFrame(base, players[0], players[1]);
+    };
+    // One attack of his from its first frame on, out of standing; the opponent stays as they are.
+    const auto start = [&](std::uint32_t attack, bool r1) {
+        tox2::notePlayedPad(0, {.buttons = r1 ? kR1 : std::uint16_t{0}});
+        he_does(kStands, 0u, 0u);
+        he_does(0x11u, attack, 0u);
+        tox2::notePlayedPad(0, {});
+        for (std::uint32_t frame = 0; frame < 10u; ++frame) he_does(kInAttack, attack, frame);
+    };
+    const auto combo_ends = [&] {
+        he_does(kStands, 0u, 0u);
+        frames(3u, 10);
+        CHECK(!tox2HardKnockdown(players[1]));
+    };
+    const auto picks_up = [&](std::uint32_t attack, std::uint32_t action) {
+        const std::uint32_t before = tox2Read32(base, players[1] + 0x14u);
+        tox2Write32(base, hit + 0x2cu, attack);
+        tox2Write32(base, players[1] + 0x14u, action);
+        const bool up = tox2HitKeepsStanding(base, players[1], hit);
+        const bool stands = up && tox2TakeStandingHitStun(players[1]) == tox2::kStandingHitStun;
+        tox2Write32(base, players[1] + 0x14u, before);
+        return stands;
+    };
     const auto land = [&](std::uint32_t attack) {
         tox2Write32(base, hit + 0x2cu, attack);
         tox2::versusComboHit(base, players[1], hit);
+    };
+    // What a hit takes off somebody in the action they are in: a fifth, or all of it with the extra pickup.
+    const auto full_damage = [&](std::uint32_t attack) {
+        const std::array<std::uint32_t, 2> marks{tox2Read32(base, kData + 0x64u), tox2Read32(base, kData + 0x6cu)};
+        tox2Write32(base, kData + 0x64u, 0u);
+        tox2Write32(base, kData + 0x6cu, 0u);
+        tox2Write32(base, hit + 0x2cu, attack);
+        const std::uint32_t some = tox2VersusDamage(base, players[1], 100u, hit);
+        const std::uint32_t standing = [&] {
+            const std::uint32_t before = tox2Read32(base, players[1] + 0x14u);
+            tox2Write32(base, players[1] + 0x14u, 3u);
+            const std::uint32_t damage = tox2VersusDamage(base, players[1], 100u, hit);
+            tox2Write32(base, players[1] + 0x14u, before);
+            return damage;
+        }();
+        tox2Write32(base, kData + 0x64u, marks[0]);
+        tox2Write32(base, kData + 0x6cu, marks[1]);
+        CHECK(some == standing || some == standing * 5u);
+        return some != standing;
     };
     const auto reaches = [&](std::uint32_t attack, std::uint32_t record = 0u) {
         constexpr std::uint32_t kObject = kRows + 0x900u;
@@ -1797,7 +3160,29 @@ void yuriAlteredArtes(std::uint8_t* base, const std::array<std::uint32_t, 2>& pl
         fn_000718fc(context.get(), base);
         return g_combo_rule_calls == 1;
     };
-    frames(3u, 10);
+    combo_ends();
+    ac(5u);
+    tox2::takeOtherAcSpent(0u);
+    start(kPlain, false);
+    CHECK(!picks_up(kPlain, kLies) && picks_up(kUp, kLies));
+    start(kPlain, true);
+    CHECK(picks_up(kPlain, kLies) && picks_up(kPlain, kGetsUp) && !picks_up(kAltered, kLies));
+    CHECK(!picks_up(kPlain, 3u) && !picks_up(kPlain, kFlies) && !picks_up(kPlain, kFlinches));
+    reacts(kKnocksDown);
+    CHECK(picks_up(kPlain, kLies));
+    reacts(kBlowsAway);
+    CHECK(!picks_up(kPlain, kLies));  // the game's own launch
+    reacts(kStaggers);
+    base[hit + 0x62u] = 1;
+    CHECK(!picks_up(kPlain, kLies));
+    base[hit + 0x62u] = 0;
+    CHECK(ac() == 5u && ac(0u) == 0u && !picks_up(kPlain, kLies));  // none left to pay with
+    ac(5u);
+    start(kAltered, false);  // the other one is still on its way
+    CHECK(picks_up(kPlain, kLies) && !picks_up(kAltered, kLies));
+    start(kPlain, false);
+    CHECK(!picks_up(kPlain, kLies));
+    combo_ends();
     // One with "air" in its line passes over whoever touches the ground, and only that one.
     const std::uint32_t touches = tox2Read32(base, players[1] + 0x194u);
     for (const std::uint32_t ground : {0x40u, 0u}) {
@@ -1806,51 +3191,228 @@ void yuriAlteredArtes(std::uint8_t* base, const std::array<std::uint32_t, 2>& pl
         CHECK(reaches(kPlain, 0xb33u) && reaches(kPlain, 0xb34u) && reaches(kPlain, 0x777u) && reaches(kPlain));
     }
     tox2Write32(base, players[1] + 0x194u, touches);
-    land(kPlain);
-    for (int i = 0; i < 3; ++i) {  // down, and up again with the altered arte: no limit
-        frames(0x19u, 2);
-        land(kAltered);
-        frames(0x17u, 2);
+    // One with "standing" passes over whoever lies, but not when it is the extra pickup.
+    const std::uint32_t does = tox2Read32(base, players[1] + 0x14u);
+    for (const std::uint32_t action : {3u, kFlinches, kFlies, kLies, kGetsUp}) {
+        tox2Write32(base, players[1] + 0x14u, action);
+        start(kPlain, false);
+        CHECK(reaches(kPlain, 0xb36u) == (action != kLies && action != kGetsUp) && reaches(kPlain, 0xb33u));
+        start(kPlain, true);
+        CHECK(reaches(kPlain, 0xb36u) && reaches(kPlain, 0xb33u));
     }
-    frames(0x19u, 30);
-    CHECK(!tox2HardKnockdown(players[1]) && reaches(kPlain));
-    land(kPlain);  // the one pickup of the combo
-    frames(0x17u, 2);
-    frames(0x19u, 2);
-    CHECK(tox2HardKnockdown(players[1]) && !reaches(kPlain) && reaches(kAltered));
-    CHECK(start(kAltered, false) == 1u && !reaches(kAltered));
-    // An altered arte that hit in this combo does not come out again; the arte itself does.
-    tox2Write32(base, records[0] + kAc, 5u);
-    CHECK(tox2AlteredArte(base, players[0], kPlain) == 0u);
-    frames(3u, 10);
-    tox2Write32(base, records[0] + 0x14u, 14u);
-    CHECK(tox2AlteredArte(base, players[0], kPlain) == kAltered && !tox2HardKnockdown(players[1]));
-    tox2::takeVersusBonusAc(0u);
+    tox2Write32(base, players[1] + 0x14u, does);
+    start(kPlain, false);
 
-    // The other rule: what opens the combo decides, not L2.
-    std::ofstream(std::filesystem::path(tox2::kYuriFolder) / tox2::kYuriArtes) << "limits opener\n" << kArteList;
-    CHECK(tox2::setYuriTables(base, {true, false}));
-    CHECK(tox2::yuriLimitBreak() == tox2::LimitBreak::Opener && tox2::yuriAlteredArte(kPlain) == kAltered);
-    CHECK(start(kAltered, true) == 1u);  // nothing hit yet
-    land(kAltered);
-    CHECK(start(kAltered, true) == 1u);
-    land(kPlain);
-    CHECK(start(kAltered, true) == 1u);  // the altered arte came first
-    frames(3u, 10);
-    base[hit + 0x62u] = 1;  // a blocked arte opens no combo
-    land(kPlain);
+    // The script of Raging Blast asks after the first strike whether it goes on: only if that has hit.
+    constexpr std::uint32_t kAsks = kRows + 0xb00u, kSelf = 0x7fffffffu, kBreaksOff = 0x7f02u;
+    const auto asks = [&](std::uint32_t actor, std::uint32_t what) {
+        g_script_actor = {kSelf, actor};
+        tox2Write32(base, kAsks + 0xcu, kAsks + 0x10u);
+        tox2Write32(base, kAsks + 0x10u, kSelf);
+        tox2Write32(base, kAsks + 0x14u, what);
+        context->gpr[3] = kAsks;
+        fn_000bf228(context.get(), base);
+        return static_cast<std::uint32_t>(context->gpr[3]);
+    };
+    CHECK(asks(players[0], kBreaksOff) == 1u && asks(players[0], 0x5001u) == kScriptAnswer);
+    base[hit + 0x62u] = 1;
+    land(kPlain);  // blocked
+    CHECK(asks(players[0], kBreaksOff) == 1u);
     base[hit + 0x62u] = 0;
-    CHECK(start(kAltered, false) == 1u);
-    frames(3u, 10);
     land(kPlain);
-    CHECK(start(kAltered, false) == 2u && picks_up(kAltered, 0x19u));
-    frames(3u, 10);
+    CHECK(asks(players[0], kBreaksOff) == 0u);
+    CHECK(asks(0u, kBreaksOff) == 0u);  // nobody
+    combo_ends();
+
+    // The extra one before the combo's own: it takes its AC with its first hit, and the combo's own is still there.
+    land(kOther);
+    frames(kLies, 2);
+    start(kPlain, true);
+    CHECK(full_damage(kPlain) && !full_damage(kAltered) && ac() == 5u);
+    base[hit + 0x62u] = 1;
+    land(kPlain);  // blocked at the last moment
+    base[hit + 0x62u] = 0;
+    CHECK(ac() == 5u && !tox2HardKnockdown(players[1]));
+    land(kPlain);
+    CHECK(ac() == 4u && tox2::takeOtherAcSpent(0u) == 1u && tox2::takeOtherAcSpent(1u) == 0u);
+    CHECK(full_damage(kPlain) && picks_up(kPlain, kLies));
+    land(kPlain);  // the rest of its hits belong to it
+    CHECK(ac() == 4u && tox2::takeOtherAcSpent(0u) == 0u);
+    frames(kFlinches, 2);
+    frames(kLies, 30);
+    CHECK(!tox2HardKnockdown(players[1]) && reaches(kAltered));
+    start(kAltered, true);  // once per combo
+    CHECK(!picks_up(kAltered, kLies) && !full_damage(kAltered));
+    land(kAltered);  // the combo's own
+    CHECK(ac() == 4u);
+    frames(kFlinches, 2);
+    frames(kLies, 2);
+    CHECK(tox2HardKnockdown(players[1]) && !reaches(kAltered));
+    start(kNoVersion, true);
+    CHECK(!reaches(kNoVersion));
+    // An altered arte that hit in this combo does not come out again; the arte itself does.
+    CHECK(tox2AlteredArte(base, players[0], kPlain) == 0u);
+    combo_ends();
+    fill();
+    CHECK(tox2AlteredArte(base, players[0], kPlain) == kAltered);
+
+    // After the combo's own, out of a hard knockdown.
+    ac(5u);
+    land(kOther);
+    frames(kLies, 2);
+    land(kOther);
+    frames(kFlinches, 2);
+    frames(kLies, 2);
+    CHECK(tox2HardKnockdown(players[1]) && !reaches(kPlain));
+    start(kPlain, true);
+    CHECK(reaches(kPlain) && !reaches(kAltered) && picks_up(kPlain, kLies) && full_damage(kPlain));
+    CHECK(ac(0u) == 0u && !reaches(kPlain));
+    ac(1u);
+    land(kPlain);
+    CHECK(ac() == 0u && picks_up(kPlain, kLies) && reaches(kPlain));  // its next hits still count
+    ac(5u);
+    frames(kFlinches, 2);
+    CHECK(!tox2HardKnockdown(players[1]));
+    frames(kLies, 2);
+    CHECK(tox2HardKnockdown(players[1]));
+    start(kAltered, true);
+    CHECK(!reaches(kAltered) && !picks_up(kAltered, kLies));
+    combo_ends();
+
+    // An attack that lifts them by itself does it with the combo's own pickup while there is one.
+    ac(5u);
+    land(kOther);
+    frames(kLies, 2);
+    start(kUp, true);
+    land(kUp);
+    CHECK(ac() == 5u && picks_up(kUp, kLies));
+    frames(kFlinches, 2);
+    frames(kLies, 2);
+    CHECK(tox2HardKnockdown(players[1]));
+    start(kUp, true);
+    CHECK(reaches(kUp));
+    land(kUp);
+    CHECK(ac() == 4u);
+    combo_ends();
+    reacts(kBlowsAway);
+    land(kOther);
+    frames(kLies, 2);
+    start(kPlain, true);
+    CHECK(!full_damage(kPlain));
+    land(kPlain);
+    CHECK(ac() == 4u);
+    frames(kFlies, 2);
+    frames(kLies, 2);
+    CHECK(tox2HardKnockdown(players[1]));
+    start(kAltered, true);
+    CHECK(reaches(kAltered) && full_damage(kAltered) && !picks_up(kAltered, kLies));
+    land(kAltered);
+    CHECK(ac() == 3u);
+    reacts(kStaggers);
+    combo_ends();
+
+    // A step out of a basic attack that has just paid for the pickup costs its own AC all the same.
+    constexpr std::uint32_t kBasic = tox2::yuriNumber(0x4d5u), kBasicRow = kRows + 0x400u, kStep = 0xfu;
+    const std::uint32_t old_row = rowOf(kBasic);
+    for (std::uint32_t word = 0; word < 28u; ++word) tox2Write32(base, kBasicRow + word * 4u, 0u);
+    tox2Write32(base, rows + kBasic * 4u, kBasicRow);
+    ac(5u);
+    land(kOther);
+    frames(kLies, 2);
+    start(kBasic, true);
+    land(kBasic);
+    CHECK(ac() == 4u);
+    he_does(kStep, kBasic, 0u);
+    CHECK(ac() == 3u && tox2::takeOtherAcSpent(0u) != 0u);
+    combo_ends();
+
+    // After a hit he stands again from the time on at which he may guard. The rest of the motion is shown meanwhile:
+    // the stance waits, and whatever else he does starts at once.
+    ac(5u);
+    constexpr std::uint32_t kRequest = 0x1cu, kGuardTimes = 0x374u, kMotion = 0x25cu, kFooting = 0x194u, kCircle = 50u,
+                            kRuns = 3u, kStandsAgain = 3u;
+    constexpr std::uint32_t kTimes = kRows + 0x480u, kNothing = 0xffffffffu;
+    const std::uint32_t old_model = tox2Read32(base, players[0] + 0x50u),
+                        old_motion = tox2Read32(base, players[0] + kMotion),
+                        old_ground = tox2Read32(base, players[0] + kFooting);
+    const auto runs = std::make_unique<Tox2PpuContext>();
+    const auto asks_at = [&](double time) {
+        tox2Write32(base, kTimes, std::bit_cast<std::uint32_t>(41.0f));
+        tox2Write32(base, players[0] + kGuardTimes, kTimes);
+        tox2Write32(base, players[0] + kGuardTimes + 4u, kTimes + 4u);
+        tox2Write32(base, players[0] + kRequest, kNothing);
+        runs->gpr[1] = kRows - 0x1000u;
+        runs->gpr[3] = players[0];
+        runs->fpr[1].f64 = time;
+        g_attack_asks.reset();
+        fn_0008e0c8(runs.get(), base);
+        return tox2Read32(base, players[0] + kRequest);
+    };
+    const auto starts = [&](std::uint32_t motion) {
+        const std::size_t before = g_motion_starts.size();
+        runs->gpr[3] = players[0];
+        runs->gpr[4] = motion;
+        runs->gpr[6] = 0;
+        runs->fpr[1].f64 = 4.0;
+        fn_0006ed34(runs.get(), base);
+        return g_motion_starts.size() != before;
+    };
+    for (const std::uint32_t next : {kRuns, 0u}) {
+        land(kOther);
+        frames(kLies, 2);
+        start(kBasic, true);
+        land(kBasic);
+        tox2Write32(base, players[0] + kMotion, kCircle);
+        tox2Write32(base, players[0] + kFooting, old_ground | 0x40u);
+        CHECK(asks_at(40.0) == kNothing && !tox2MotionPlaysOut(players[0]));
+        CHECK(asks_at(41.0) == kStandsAgain && !tox2MotionPlaysOut(players[0]));
+        CHECK(!starts(0u) && tox2MotionPlaysOut(players[0]) && tox2Read32(base, players[0] + kMotion) == kCircle);
+        // The lists of the attack's times are empty all the same.
+        CHECK(tox2Read32(base, players[0] + kGuardTimes) == tox2Read32(base, players[0] + kGuardTimes + 4u));
+        double blend = 0.0;
+        CHECK(!tox2MotionIsOver(base, players[0], 20u, &blend) && tox2MotionIsOver(base, players[0], 1u, &blend));
+        CHECK(blend == 4.0 && starts(next) && !tox2MotionPlaysOut(players[0]));
+        tox2Write32(base, players[0] + kFooting, old_ground);
+        combo_ends();
+    }
+    tox2Write32(base, players[0] + kGuardTimes, 0u);
+    tox2Write32(base, players[0] + kGuardTimes + 4u, 0u);
+    tox2Write32(base, players[0] + kRequest, kNothing);
+    tox2Write32(base, players[0] + kMotion, old_motion);
+    tox2Write32(base, players[0] + 0x50u, old_model);
+    tox2Write32(base, rows + kBasic * 4u, old_row);
+    combo_ends();
+
+    // Nobody else has it, whatever they hold.
+    tox2::setFightControls(1, {.extra_pickup = true});
+    tox2::notePlayedPad(1, {.buttons = kR1});
+    tox2Write32(base, records[0] + 0x10u, 1000u);
+    tox2Write32(base, players[0] + 0x14u, kLies);
+    tox2Write32(base, players[1] + 0x330u, kPlain);
+    tox2Write32(base, players[1] + 0x20u, 0u);
+    frames(0x11u, 1);
+    tox2Write32(base, hit + 0x14u, players[1]);
+    tox2Write32(base, hit + 0x2cu, kPlain);
+    CHECK(!tox2HitKeepsStanding(base, players[0], hit));
+    tox2Write32(base, hit + 0x14u, players[0]);
+    tox2Write32(base, players[1] + 0x330u, 0u);
+    tox2Write32(base, players[0] + 0x14u, kStands);
+    for (const std::size_t player : {0u, 1u}) {
+        tox2::setFightControls(player, {});
+        tox2::notePlayedPad(player, {});
+    }
+    combo_ends();
+    tox2Write32(base, players[0] + 0x20u, old_frame);
+    tox2::takeOtherAcSpent(0u);
     tox2::takeVersusBonusAc(0u);
 
     tox2Write32(base, records[1] + 0x10u, old_hp);
+    tox2::startMeters();
     tox2Write32(base, records[0] + 0x14u, old_tp);
     tox2Write32(base, hit + 0xacu, old_data);
     tox2Write32(base, hit + 0x2cu, old_attack);
+    yuriBursts(base, players, records, hit);
+    yuriBurstCamera(base, players, records, hit);
     CHECK(tox2::setYuriTables(base, {}) && tox2::yuriAlteredArte(kPlain) == 0u);
     CHECK(tox2Read32(base, kRows + 0x200u + 12u) == 1u);  // Ludger's own rows never changed
 }
@@ -1859,7 +3421,7 @@ void yuriAlteredArtes(std::uint8_t* base, const std::array<std::uint32_t, 2>& pl
 // the Finisher. With two of the rows from yuriAlteredArtes().
 void chaseLinkInTheFight(std::uint8_t* base, const std::array<std::uint32_t, 2>& players,
                          const std::array<std::uint32_t, 2>& records, std::uint32_t hit, std::uint32_t stack) {
-    constexpr std::uint32_t kWarp = tox2::yuriNumber(0x505u), kFinisher = tox2::yuriNumber(0x4f8u);
+    constexpr std::uint32_t kWarp = tox2::yuriNumber(0x505u), kFinisher = tox2::yuriNumber(0x4fau);
     constexpr std::uint32_t kStrong = tox2::yuriNumber(0x583u), kBreakAway = tox2::yuriNumber(0x4d7u);
     constexpr std::uint32_t kNobody = 0xffffffffu, kGuards = 0xau, kStarts = 0x11u, kAttacks = 0x12u, kReels = 0x17u;
     const std::uint32_t table = stack + 0x9000u, time = stack - 0x3000u;
@@ -1868,7 +3430,7 @@ void chaseLinkInTheFight(std::uint8_t* base, const std::array<std::uint32_t, 2>&
     constexpr std::uint32_t kHeld = 0xcu;  // friction and gravity
     const auto context = std::make_unique<Tox2PpuContext>();
     std::ofstream(std::filesystem::path(tox2::kYuriFolder) / tox2::kYuriArtes)
-            << "505 16 chase=1 Warp\n4f8 16 chase=2 Finisher\n4d0 16 chase=3 Launch\n502 1 One\n507 2 Two\n50c 3 Three\n";
+            << "505 16 chase=1 Warp\n4fa 16 chase=2 Finisher\n4d0 16 chase=3 Launch\n502 1 One\n507 2 Two\n50c 3 Three\n";
     constexpr std::uint32_t kLaunch = tox2::yuriNumber(0x4d0u);
     CHECK(tox2::setYuriTables(base, {true, false}));
     CHECK(tox2::guestChaseMove(tox2::ChaseMove::Launch) == kLaunch);
@@ -2238,6 +3800,19 @@ void chaseLinkInTheFight(std::uint8_t* base, const std::array<std::uint32_t, 2>&
     const auto tc = [&] { return tox2::versusGauge(base, players[0]).value_or(tox2::VersusGauge{}).tc.tc; };
     CHECK(tox2::versusHasGauge(base, players[0]) && !tox2::versusHasGauge(base, players[1]) && tc() == 5u);
     CHECK(!tox2::versusHasGauge(base, 0u) && !tox2::versusGauge(base, players[1]));
+    // And every arte has its price. One that follows another and is known well would be free now and then, which only
+    // the function that starts attacks asks about.
+    const auto known = [&](std::uint32_t player, std::uint32_t asked_from) {
+        context->lr = asked_from;
+        context->gpr[25] = players[player];
+        context->gpr[3] = records[player];
+        context->gpr[4] = kArtes[0];
+        fn_00238ee0(context.get(), base);
+        return static_cast<std::uint32_t>(context->gpr[3]);
+    };
+    constexpr std::uint32_t kAfterAnotherArte = 0x000a2328u, kElsewhere = 0x000a0d58u;
+    CHECK(known(0, kAfterAnotherArte) == 0u && known(1, kAfterAnotherArte) == kKnownWell);
+    CHECK(known(0, kElsewhere) == kKnownWell && known(1, kElsewhere) == kKnownWell);
     // How often in a row an attack can start. `press`: 1 for a normal, 2 for a strong attack.
     const auto starts = [&](std::uint32_t attack, std::uint32_t press, bool on_ground = true) {
         set(players[0] + 0x350u, press);
@@ -2261,11 +3836,80 @@ void chaseLinkInTheFight(std::uint8_t* base, const std::array<std::uint32_t, 2>&
     CHECK(tox2::versusMoment(0u).no_artes && tox2::versusMoment(0u).no_normals);
     // At rest everything comes back, with a chime at the end.
     set(players[0] + 0x14u, 3u);
-    frames(49);
+    frames(72 + 4 * 48 - 1);
     CHECK(tc() == 4u && !tox2TakeChime(players[0]));
-    frames(3);
+    frames(2);
     CHECK(tc() == 5u && tox2TakeChime(players[0]) && !tox2TakeChime(players[0]));
     CHECK(!tox2::versusMoment(0u).no_artes && !tox2::versusMoment(0u).no_normals);
+    // A TC comes back like an AC: quicker while going towards the opponent, but not in a combo, and what the body push
+    // does is no way. Says after how many frames.
+    const auto back_after = [&](float step, bool in_combo, bool pushed = false) {
+        for (const std::uint32_t player : players) set(player + 0x14u, 3u);
+        tox2::resetChaseLinks();
+        frames(1);
+        set(players[0] + 0x350u, 3u);
+        set(players[0] + 0x330u, kArtes[0]);
+        call(fn_00072830, players[0]);
+        set(players[0] + 0x350u, 0u);
+        CHECK(tc() == 4u);
+        if (in_combo) set(players[1] + 0x14u, kReels);
+        const float from = std::bit_cast<float>(tox2Read32(base, players[0] + 0xe8u));
+        int frame = 0;
+        while (tc() != 5u && frame < 300) {
+            ++frame;
+            if (pushed) tox2AddPlayerPush(players[0], step, 0.0f);
+            put(players[0] + 0xe8u, from + step * static_cast<float>(frame));
+            frames(1);
+        }
+        put(players[0] + 0xe8u, from);
+        return frame;
+    };
+    const bool to_the_right = std::bit_cast<float>(tox2Read32(base, players[1] + 0xe8u)) >
+                              std::bit_cast<float>(tox2Read32(base, players[0] + 0xe8u));
+    const float forward = to_the_right ? 1.0f : -1.0f;
+    CHECK(back_after(0.0f, false) == 48 && back_after(-forward, false) == 216 && back_after(forward, false) == 72);
+    CHECK(back_after(0.0f, true) == 48 && back_after(forward, true) == 216);
+    tox2SetHiddenEnemyBodies(players[0], 0u);  // the push is counted for fighters of that table
+    CHECK(back_after(forward, false, true) == 48);
+    tox2SetHiddenEnemyBodies(0u, 0u);
+    // It waits while she attacks, steps or not, and while she presses an opponent who blocks.
+    for (const std::uint32_t player : players) set(player + 0x14u, 3u);
+    tox2::resetChaseLinks();
+    set(players[0] + 0x350u, 3u);
+    set(players[0] + 0x330u, kArtes[0]);
+    call(fn_00072830, players[0]);
+    set(players[0] + 0x350u, 0u);
+    set(players[1] + 0x14u, 0xbu);
+    frames(100);
+    CHECK(tc() == 4u);
+    set(players[1] + 0x14u, 3u);
+    set(players[0] + 0x14u, kAttacks);
+    frames(100);
+    CHECK(tc() == 4u);
+
+    // A step out of a basic attack costs a TC, and without one none comes out of it.
+    const auto step_out_of = [&](std::uint32_t attack) {
+        set(players[0] + 0x330u, attack);
+        set(players[0] + 0x14u, kAttacks);
+        frames(1);
+        const bool can_pay = !tox2CannotPayStep(base, players[0]);
+        set(players[0] + 0x14u, 0xfu);
+        frames(3);
+        set(players[0] + 0x14u, 3u);
+        frames(1);
+        return can_pay;
+    };
+    const std::uint32_t old_row = tox2Read32(base, rows + kBasic * 4u), basic_row = stack - 0x5000u + 3u * 0x100u;
+    const std::uint32_t old_kind = tox2Read32(base, basic_row + 8u);
+    set(rows + kBasic * 4u, basic_row);
+    set(basic_row + 8u, 0u);  // a basic attack
+    CHECK(step_out_of(kArtes[0]) && step_out_of(kStrong) && tc() == 4u);
+    for (std::uint32_t left = 4u; left != 0u; --left) CHECK(step_out_of(kBasic) && tc() == left - 1u);
+    CHECK(!step_out_of(kBasic) && step_out_of(kStrong) && tc() == 0u && tox2::takeOtherAcSpent(0u) == 0u);
+    set(rows + kBasic * 4u, old_row);
+    set(basic_row + 8u, old_kind);
+    tox2::resetChaseLinks();
+    frames(10);
     // The attack that starts a link brings the TC back, and the warp the basic attacks and that attack.
     set(players[1] + 0x404u, 0u);
     frames(1);
@@ -2280,7 +3924,7 @@ void chaseLinkInTheFight(std::uint8_t* base, const std::array<std::uint32_t, 2>&
     CHECK(starts(kBasic, 1u) == 0 && starts(kStrong, 2u) == 0 && starts(kLaunch, 2u) == 0);
     // Pressed again while it runs, the button of the strong attack brings nothing until the warp gives it back. The
     // game tries Ludger's other weapons then: his hammer came out, hit nobody and spoiled the link (RaeveinFG,
-    // 2026-12-25: "If mashed, L1+X has a weird follow-up that does nothing").
+    // 2026-12-25).
     constexpr std::uint32_t kHammer = tox2::yuriNumber(0x587u), kPistols = tox2::yuriNumber(0x56bu);
     for (const auto& [attack, weapon] : {std::pair{kHammer, 1u}, std::pair{kPistols, 2u}}) {
         const std::uint32_t row = stack - 0x5000u + (2u + weapon) * 0x100u;
@@ -2323,7 +3967,7 @@ void chaseLinkInTheFight(std::uint8_t* base, const std::array<std::uint32_t, 2>&
         set(players[1] + 0x404u, 5u);
         set(players[1] + 0x14u, kReels);
         for (const std::uint32_t arte : kArtes) lands(arte);
-        frames(1);
+        frames(2);  // the moment is taken before the artes of its frame are counted
         return tox2::versusMoment(0u).marked;
     };
     const auto begins = [&](float height, float away) {
@@ -2433,6 +4077,13 @@ void chaseLinkInTheFight(std::uint8_t* base, const std::array<std::uint32_t, 2>&
         runs_now(kArtes[1]);
         CHECK(!tox2::versusMoment(0u).knocks && !asks(kStrong) && !asks(kLaunch));
     }
+    // Both are put at their starts while the opponent still reels from three artes, as with the restart in Training. No
+    // mark comes of these, and the next combo can bring one at once.
+    CHECK(marks());
+    tox2::resetChaseLinks();
+    set(players[1] + 0x404u, 0u);
+    frames(3);
+    CHECK(!tox2::versusMoment(0u).marked && tox2::versusGauge(base, players[0])->sign.ready && marks());
     // Under the mark both strong attacks come out of an arte although the string has had them. Without it they do not.
     marks();
     frames(1);
@@ -2525,6 +4176,65 @@ void chaseLinkInTheFight(std::uint8_t* base, const std::array<std::uint32_t, 2>&
     frames(1);
     CHECK(!tox2RecoversFromDash(players[0]) && !tox2::versusMoment(0u).recovers);
     set(players[0] + 0x14u, kStands);
+    // The name of an arte says whether its motion was the real one.
+    const auto names_motion = [&](const tox2::net::NetPad& pad) {
+        tox2::notePlayedPad(0, pad);
+        g_r2_held = false;
+        call(fn_0008d8c4, players[0], 7u);
+        set(players[0] + 0x14u, 3u);
+        frames(1);
+        set(players[0] + 0x14u, 0x11u);
+        set(players[0] + 0x20u, 0u);
+        set(players[0] + 0x330u, tox2::yuriNumber(0x502u));
+        frames(1);
+        const tox2::ArteCall begun = tox2::versusArteCall(0);
+        CHECK(begun.arte == 0x502u && begun.age == 0u);
+        set(players[0] + 0x14u, 3u);
+        set(players[0] + 0x330u, 0u);
+        frames(1);
+        return begun.by_motion;
+    };
+    tox2::setFightControls(0, {.dpad = true});
+    CHECK(names_motion(tox2::motionPad(2, true)) && !names_motion(tox2::artePlacePad(2, true)));
+    CHECK(names_motion(tox2::motionPad(2, true)));
+    tox2::setFightControls(0, {.stick = true});
+    CHECK(!names_motion(tox2::motionPad(2, true)));
+    tox2::notePlayedPad(0, {});
+    // With everybody's inputs a strong attack with L1 brings the stick to the middle. For the game that can be the
+    // flick of a step, which must not come, neither now nor later. With the D-pad controls nothing is different.
+    const auto steps_with = [&](int buttons, std::uint8_t across = 0x80u) {
+        tox2::net::NetPad held;
+        held.buttons = static_cast<std::uint16_t>(buttons);
+        held.left_x = across;
+        tox2::notePlayedPad(0, held);
+        return steps();
+    };
+    constexpr int kWithL1 = tox2::padButtonBit(tox2::PadButton::L1),
+                  kCross = tox2::padButtonBit(tox2::PadButton::Cross);
+    tox2::setFightControls(0, {.stick = true, .launches = true});
+    CHECK(steps_with(0) && steps_with(kWithL1) && steps_with(kCross) && steps_with(kWithL1 | kCross, 0xffu));
+    CHECK(!steps_with(kWithL1 | kCross) && !steps_with(kWithL1 | kCircle) && !steps_with(kWithL1, 0x7fu));
+    CHECK(tox2StrongTakesStick(players[0]) && !tox2StrongTakesStick(players[1]) && !tox2StrongTakesStick(0u));
+    tox2::setFightControls(0, {.dpad = true, .launches = true});
+    CHECK(steps_with(kWithL1 | kCross) && steps_with(kWithL1 | kCircle));
+    tox2::notePlayedPad(0, {});
+    // With everybody's inputs they step like everybody: no dash out of free run and no run out of a step, but the
+    // recovery of a step that everybody has.
+    tox2::setFightControls(0, {.stick = true});
+    CHECK(!dashes());
+    frames(1);
+    CHECK(!tox2RecoversFromDash(players[0]) && given(kRuns, 0x01u).buttons == kRuns);
+    set(players[0] + 0x194u, tox2Read32(base, players[0] + 0x194u) | 0x10u);
+    for (std::uint32_t frame = 1; frame < 20u; ++frame) CHECK(!runs_in(frame) && !tox2CanDash(base, players[0]));
+    set(players[0] + 0x194u, tox2Read32(base, players[0] + 0x194u) & ~0x10u);
+    set(players[0] + 0x14u, kStep);
+    set(players[0] + 0x20u, 14u);
+    frames(1);
+    CHECK(tox2RecoversFromStep(base, players[0]));
+    tox2::setFightControls(0, {});
+    CHECK(!tox2RecoversFromStep(base, players[0]));
+    set(players[0] + 0x14u, kStands);
+    set(players[0] + 0x20u, 0u);
     tox2::setGuestFighters({tox2::GuestFighter{}});
 
     for (const std::uint32_t player : {0u, 1u}) tox2::takeVersusBonusAc(player);
@@ -2768,6 +4478,405 @@ private:
 constexpr tox2::PpuThreadsMode kModes[] = {tox2::PpuThreadsMode::Legacy, tox2::PpuThreadsMode::Split2};
 
 // Flag 0: the bytes go straight into the ring at the current fill, under the mutex, and the count grows by n.
+// A mystic arte comes out of an arcane arte that lets one follow, for the arte button, the TP and an opponent who can
+// be aimed at. If one of them is missing, the arcane arte goes on and nothing is paid. It is the same for both players.
+void mysticArteOutOfAnArcaneArte() {
+    constexpr std::uint32_t kActors = 0x3a600000u, kSystem = kActors + 0x1c000u, kFight = kActors + 0x1d000u;
+    constexpr std::uint32_t kHit = kActors + 0xe000u, kData = kActors + 0xe800u;
+    constexpr std::uint32_t kBattleSystemGlobal = 0x010aed24u, kStarts = 0x000649e4u;
+    constexpr std::uint32_t kArteTableGlobal = 0x010aeb54u, kTables = kActors + 0x18000u;
+    constexpr std::uint32_t kMuzet = 8u, kLudger = 9u, kArcane = 0x4c0u, kMystic = 0x4c1u, kFull = 2000u;
+    CHECK(tox2::process().memory.commit(kActors, 0x20000u));
+    std::uint8_t* const base = tox2::process().memory.base();
+    const std::uint32_t old_system = tox2Read32(base, kBattleSystemGlobal);
+    tox2Write32(base, kBattleSystemGlobal, kSystem);
+    tox2Write32(base, kSystem, kSystem + 0x10u);
+    tox2Write32(base, kSystem + 0x10u + 0x38u, kFight);
+    const auto context = std::make_unique<Tox2PpuContext>();
+    const std::array<std::uint32_t, 2> actors{kActors, kActors + 0x800u};
+    const std::array<std::uint32_t, 2> records{kActors + 0x2000u, kActors + 0x10000u};
+    for (std::size_t i = 0; i < 2; ++i) {
+        tox2Write32(base, actors[i] + 0x4cu, records[i]);
+        tox2Write32(base, actors[i] + 0x260u, actors[1u - i]);
+        tox2Write32(base, records[i] + 0x08u, kMuzet);
+        tox2Write32(base, records[i] + 0x10u, kFull);
+        tox2Write32(base, records[i] + 0x28u, 250u);
+        tox2Write32(base, records[i] + 0x6ef4u, kFull);
+    }
+    const auto tp = [&](std::size_t i) { return tox2Read32(base, records[i] + 0x14u); };
+    const auto fill = [&](std::uint32_t i, std::uint32_t wanted) {
+        while (tp(i) < wanted) tox2::gainMeter(base, i, tox2::MeterSource::PerfectDodge);
+        CHECK(!tox2MeterRefuses(base, actors[i], static_cast<std::int32_t>(wanted) - static_cast<std::int32_t>(tp(i)),
+                                kStarts, 0u));
+        CHECK(tox2::holdMeter(base, i, records[i]) == wanted);
+    };
+    // Runs a frame of the arcane arte of player `i`, one that is cast or not. The mystic arte that came out, or 0.
+    const auto runs = [&](std::size_t i, bool cast = false) {
+        constexpr double kNotRun = -2.0;  // -1: it runs, but lets nothing out any more, as after a miss
+        g_mystic_started = {};
+        g_attack_time = kNotRun;
+        g_cast_asked = false;
+        context->gpr[3] = actors[i];
+        context->gpr[4] = 0x77u;
+        context->fpr[1].f64 = 12.0;
+        (cast ? fn_0008d04c : fn_0008e0c8)(context.get(), base);
+        const bool body = cast ? g_cast_asked : g_attack_time != kNotRun;
+        CHECK(body == (g_mystic_started.second == 0u) && (!cast || (context->gpr[3] & 0xffu) == (body ? 0u : 1u)));
+        CHECK(g_mystic_started.second == 0u || g_mystic_started.first == actors[i]);
+        return g_mystic_started.second;
+    };
+    // The arte button of player `i` goes down anew and stays down for so many frames.
+    const auto holds = [&](std::uint32_t i, std::uint32_t count) {
+        tox2::notePlayedPad(i, {});
+        tox2::versusComboFrame(base, actors[0], actors[1]);
+        tox2::notePlayedPad(i, {.buttons = tox2::padButtonBit(tox2::PadButton::Cross)});
+        for (std::uint32_t frame = 0; frame < count; ++frame) tox2::versusComboFrame(base, actors[0], actors[1]);
+    };
+    const auto ready = [&](std::uint32_t i) {
+        tox2Write32(base, actors[i] + 0x14u, 0x12u);
+        tox2Write32(base, actors[i] + 0x330u, kArcane);
+        tox2Write32(base, actors[i] + 0x190u, 0x80000u);
+        holds(i, tox2::MysticHold::kFrames);
+        fill(i, tox2::kMysticArteTp);
+    };
+    const bool training = tox2::pvpTraining();
+    tox2::setPvpTraining(false, tox2::kTrainingStand);
+    const std::uint32_t old_tables = tox2Read32(base, kArteTableGlobal);
+    tox2Write32(base, kArteTableGlobal, kTables);
+    tox2Write32(base, kTables + 8u, kTables + 0x100u);
+    tox2Write32(base, kTables + 0x100u + kMystic * 4u, kTables + 0x3000u);
+    tox2Write32(base, kTables + 0x3000u + 8u, 11u);
+    constexpr float kPower = 74.0f;
+    tox2Write32(base, kTables + 0x3000u + 0x34u, std::bit_cast<std::uint32_t>(kPower));
+    g_arte_held = g_can_aim = g_asks_for_ac = true;
+    tox2Write32(base, actors[0] + 0x190u, 0x80000u);
+    CHECK(runs(0) == 0u && !tox2MysticSceneRuns(base));  // outside of a duel
+
+    tox2::setPvpLocalVsDuel(true);
+    tox2::versusComboFrame(base, actors[0], actors[1]);
+    tox2::startMeters();
+    for (const std::uint32_t i : {0u, 1u}) {
+        const std::uint32_t other = 1u - i;
+        for (const bool cast : {false, true}) {
+            ready(i);
+            CHECK(runs(i, cast) == kMystic && tp(i) == 0u);
+        }
+        ready(i);
+        // A tap or a short hold brings nothing (RaeveinFG, 2026-12-27), whoever it is.
+        for (const std::uint32_t count : {0u, 1u, tox2::MysticHold::kFrames - 1u}) {
+            holds(i, count);
+            CHECK(runs(i) == 0u && runs(i, true) == 0u && tp(i) == tox2::kMysticArteTp);
+        }
+        ready(i);
+        // Everything that keeps it in, one at a time.
+        const auto kept = [&](std::uint32_t address, std::uint32_t value) {
+            const std::uint32_t before = tox2Read32(base, address);
+            tox2Write32(base, address, value);
+            const bool none = runs(i) == 0u && runs(i, true) == 0u && tp(i) == tox2::kMysticArteTp;
+            tox2Write32(base, address, before);
+            return none;
+        };
+        CHECK(kept(actors[i] + 0x190u, ~0x80000u));  // the arcane arte has not hit, or is not that far yet
+        CHECK(kept(actors[i] + 0x330u, kMystic));    // it is the mystic arte itself
+        CHECK(kept(records[i] + 0x08u, kLudger));    // he has none
+        CHECK(kept(records[other] + 0x10u, 0u));     // the opponent is out
+        CHECK(kept(kFight + 0x40u, actors[other]));  // a scene is shown
+        tox2Write32(base, actors[other] + 0x330u, kMystic);
+        CHECK(kept(actors[other] + 0x14u, 0x12u));  // the other one has just started theirs
+        for (bool* const needed : {&g_arte_held, &g_can_aim}) {
+            *needed = false;
+            CHECK(runs(i) == 0u && tp(i) == tox2::kMysticArteTp);
+            *needed = true;
+        }
+        // It needs no AC and takes none, from the two players only.
+        for (const std::uint32_t ac : {0u, 3u}) {
+            tox2Write32(base, records[i] + 0x18u, ac);
+            ready(i);
+            CHECK(runs(i) == kMystic && tox2Read32(base, records[i] + 0x18u) == ac);
+            CHECK((tox2Read32(base, actors[i] + 0x19cu) & 0x100000u) == 0u);
+            tox2Write32(base, actors[i] + 0x330u, kMystic);
+            context->gpr[3] = actors[i];
+            fn_00072830(context.get(), base);
+            CHECK(tox2Read32(base, records[i] + 0x18u) == ac && tox2IsMysticArte(actors[i], kMystic) &&
+                  !tox2IsMysticArte(actors[i], kArcane) && !tox2IsMysticArte(kActors + 0x1000u, kMystic));
+            ready(i);
+        }
+        // The TP that the arcane arte has cost do not count: the whole price has to be there.
+        CHECK(tox2::priceOfArte(kArcane, true, 0u) > 0u);
+        fill(i, tox2::kMysticArteTp - 1u);
+        CHECK(runs(i) == 0u && tp(i) == tox2::kMysticArteTp - 1u);
+        fill(i, tox2::kMysticArteTp);
+        CHECK(runs(i) == kMystic && tp(i) == 0u);
+
+        // Its hits: the same share of the bar in the end, whatever the game says and from whichever side.
+        const tox2::MysticArte& arte = *tox2::mysticArte(kMystic);
+        constexpr std::uint32_t kHits = 7u;
+        tox2Write32(base, kHit + 0x14u, actors[i]);
+        tox2Write32(base, kHit + 0x2cu, kMystic);
+        tox2Write32(base, kHit + 0x74u, std::bit_cast<std::uint32_t>(kPower));
+        tox2Write32(base, kHit + 0xacu, kData);
+        tox2Write32(base, kData + 0x24u, std::bit_cast<std::uint32_t>(1.0f / kHits));
+        const auto all_hits = [&](std::uint32_t hp) {
+            std::uint32_t left = hp;
+            for (std::uint32_t n = 1; n <= kHits; ++n) {
+                base[kHit + 0x61u] = static_cast<std::uint8_t>(n % 2u);
+                tox2Write32(base, records[other] + 0x10u, left);
+                left -= std::min(left, tox2VersusDamage(base, actors[other], 9000u, kHit));
+                CHECK(left != 0u || n == kHits);
+            }
+            tox2Write32(base, records[other] + 0x10u, kFull);
+            return left;
+        };
+        const std::uint32_t takes = kFull * arte.percent / 100u;
+        CHECK(all_hits(kFull) == kFull - takes);
+        CHECK(all_hits(kFull) == kFull);  // it has taken everything it may
+        for (const std::uint32_t hp : {takes, takes / 2u, 1u}) {
+            ready(i);
+            CHECK(runs(i) == kMystic && all_hits(hp) == 0u);
+        }
+        ready(i);
+        CHECK(runs(i) == kMystic && all_hits(takes + 1u) == 1u);
+        // Once in a combo.
+        ready(i);
+        tox2::versusComboHit(base, actors[other], kHit);
+        CHECK(tp(i) == tox2::kMysticArteTp);  // it brings its user no TP
+        CHECK(runs(i) == 0u && tp(i) == tox2::kMysticArteTp);
+        // Whoever cannot take a hit falls when the scene is over, and nobody else does, whatever the game thinks.
+        constexpr std::uint32_t kFalls = 0x1000000u, kGuard = 0x6f5cu;
+        for (const std::uint32_t mark : {0u, kFalls}) {
+            tox2Write32(base, records[other] + kGuard, 77u);
+            ready(i);
+            CHECK(runs(i) == 0u);  // still the same combo
+            tox2PayMysticArte(base, actors[i]);
+            tox2Write32(base, records[other] + kGuard, 0u);
+            const auto falls = [&](std::uint32_t damage, std::uint32_t hit) {
+                tox2Write32(base, actors[other] + 0x198u, mark | 4u);
+                tox2MysticHitLands(base, actors[other], damage, hit);
+                return tox2Read32(base, actors[other] + 0x198u) - 4u;
+            };
+            CHECK(falls(kFull, 0u) == mark && tox2Read32(base, records[other] + kGuard) == 0u);
+            CHECK(falls(kFull - 1u, kHit) == 0u && falls(kFull, kHit) == kFalls);
+            CHECK(tox2Read32(base, records[other] + kGuard) == 77u);
+            tox2Write32(base, kHit + 0x2cu, kArcane);
+            CHECK(falls(kFull, kHit) == mark);
+            tox2Write32(base, kHit + 0x2cu, kMystic);
+        }
+        tox2Write32(base, actors[other] + 0x198u, 0u);
+        tox2::resetChaseLinks();
+        tox2Write32(base, actors[i] + 0x14u, 3u);
+    }
+    // What the hits that did not reach have left is taken when the scene is over, and only once.
+    const std::uint32_t whole = kFull * tox2::mysticArte(kMystic)->percent / 100u;
+    for (const std::uint32_t i : {0u, 1u}) {
+        const std::uint32_t victim = actors[1u - i], hp = records[1u - i] + 0x10u, marks = victim + 0x198u;
+        tox2Write32(base, actors[i] + 0x330u, kMystic);
+        tox2Write32(base, kHit + 0x14u, actors[i]);
+        const auto ends = [&](std::uint32_t before, int hits) {
+            tox2PayMysticArte(base, actors[i]);
+            tox2Write32(base, hp, kFull);
+            for (int n = 0; n < hits; ++n) (void)tox2VersusDamage(base, victim, 9000u, kHit);
+            tox2Write32(base, hp, before);
+            tox2Write32(base, marks, 4u);
+            context->gpr[3] = victim;
+            g_scene_ended = 0u;
+            fn_00068e24(context.get(), base);
+            CHECK(g_scene_ended == victim);
+            return std::pair(tox2Read32(base, hp), tox2Read32(base, marks) - 4u);
+        };
+        CHECK(ends(kFull, 0) == std::pair(kFull, 0u) && ends(kFull, 7) == std::pair(kFull, 0u));
+        const auto [left, mark] = ends(kFull, 3);
+        CHECK(left < kFull && left > kFull - whole && mark == 0u);
+        CHECK(ends(kFull - left + 1u, 3) == std::pair(1u, 0u));
+        CHECK(ends(kFull - left, 3) == std::pair(kFull - left, 0x1000000u));
+        fn_00068e24(context.get(), base);
+        CHECK(tox2Read32(base, hp) == kFull - left);
+        tox2Write32(base, actors[i] + 0x330u, kArcane);
+        CHECK(ends(kFull, 0).first == kFull);
+        tox2Write32(base, marks, 0u);
+    }
+    // The scene leaves them anywhere. They are back where they fought, face to face, and the camera goes there at once.
+    const auto place = [&](std::size_t i) {
+        return std::array{std::bit_cast<float>(tox2Read32(base, actors[i] + 0xe8u)),
+                          std::bit_cast<float>(tox2Read32(base, actors[i] + 0xf0u))};
+    };
+    const auto stands_at = [&](std::size_t i, float x, float z) {
+        tox2Write32(base, actors[i] + 0xe8u, std::bit_cast<std::uint32_t>(x));
+        tox2Write32(base, actors[i] + 0xf0u, std::bit_cast<std::uint32_t>(z));
+    };
+    const std::array<std::uint32_t, 2> nodes{kActors + 0x1e000u, kActors + 0x1e800u};
+    for (std::size_t i = 0; i < 2; ++i) {
+        const std::uint32_t model = kActors + 0x1f000u + static_cast<std::uint32_t>(i) * 0x100u;
+        tox2Write32(base, actors[i] + 0x50u, model);
+        tox2Write32(base, model + 0x34u, model + 0x80u - 0x9c4u);
+        tox2Write32(base, model + 0x80u, nodes[i]);
+    }
+    for (const auto& [a, b] : {std::pair(std::array{-900.0f, 0.0f}, std::array{-1000.0f, 0.0f}),
+                               std::pair(std::array{100.0f, 200.0f}, std::array{100.0f, 400.0f}),
+                               std::pair(std::array{0.0f, 0.0f}, std::array{0.0f, 0.0f})}) {
+        stands_at(0, a[0], a[1]);
+        stands_at(1, b[0], b[1]);
+        tox2Write32(base, kFight + 0x40u, actors[0]);
+        CHECK(tox2MysticSceneRuns(base) && !tox2::mysticSceneShown());
+        tox2::versusComboFrame(base, actors[0], actors[1]);
+        CHECK(tox2::mysticSceneShown() && !tox2AfterMysticScene());
+        CHECK(tox2CritBonusUsed(base, actors[0]) && !tox2::takeVersusCrit(0u));  // no AC in the scene
+        stands_at(0, 0.0f, 0.0f);
+        stands_at(1, 0.0f, -4443.0f);
+        tox2Write32(base, kFight + 0x40u, 0u);
+        tox2::versusComboFrame(base, actors[0], actors[1]);
+        CHECK(!tox2::mysticSceneShown() && tox2AfterMysticScene());
+        const std::array<float, 2> first = place(0), second = place(1);
+        const std::array<float, 2> way{second[0] - first[0], second[1] - first[1]};
+        CHECK(std::abs(std::hypot(way[0], way[1]) - 500.0f) < 0.1f);
+        CHECK(way[0] * (b[0] - a[0]) + way[1] * (b[1] - a[1]) >= 0.0f);
+        for (std::size_t i = 0; i < 2; ++i) {
+            CHECK(std::hypot(place(i)[0], place(i)[1]) < 1000.0f);
+            CHECK(tox2Read32(base, nodes[i] + 0x28u) == tox2Read32(base, actors[i] + 0xe8u) &&
+                  tox2Read32(base, nodes[i] + 0x30u) == tox2Read32(base, actors[i] + 0xf0u) &&
+                  (tox2Read32(base, nodes[i] + 0x14u) & 0x18u) == 0x18u);
+        }
+        const auto turn = [&](std::size_t i) { return std::bit_cast<float>(tox2Read32(base, nodes[i] + 0x38u)); };
+        CHECK(std::abs(std::cos(turn(0) - turn(1)) + 1.0f) < 0.001f);
+        CHECK(std::abs(std::remainder(turn(0) - tox2::facingAlong(way[0], way[1]), 6.2831853f)) < 0.001f);
+        for (int frame = 0; frame < 3; ++frame) tox2::versusComboFrame(base, actors[0], actors[1]);
+        CHECK(!tox2AfterMysticScene() && place(0) == first);
+    }
+    // Every mystic arte ends in a hard knockdown: whoever it was for falls, unless they do already or lie there; then
+    // only the time of that begins anew. Nothing hits them until they are up, and from the start of the scene on they
+    // can't recover.
+    const auto recovers = [&](std::size_t i, auto state) {
+        context->gpr[3] = actors[i];
+        state(context.get(), base);
+        const bool could = g_recovers;
+        context->gpr[3] = actors[i];
+        fn_0005b834(context.get(), base);
+        CHECK(context->gpr[3] == 0u);  // everywhere else they are in the fight
+        return could;
+    };
+    const auto acts = [&](std::size_t i, std::uint32_t action) {
+        tox2Write32(base, actors[i] + 0x14u, action);
+        tox2Write32(base, actors[i] + 0x1cu, 0xffffffffu);
+        base[actors[i] + 0x28u] = 0u;
+        tox2::versusComboFrame(base, actors[0], actors[1]);
+    };
+    constexpr std::uint32_t kFree = 3u, kAttacks = 0x12u, kFlies = 0x18u, kLies = 0x19u, kGetsUp = 0x1au;
+    constexpr std::uint32_t kNothing = 0xffffffffu;
+    for (const std::size_t i : {0u, 1u}) {
+        const std::size_t other = 1u - i;
+        for (const std::uint32_t ends : {kFree, 0x17u, kFlies, kLies, kGetsUp}) {
+            for (const std::uint32_t hp : {kFull, 0u}) {
+                tox2::resetChaseLinks();
+                tox2Write32(base, records[other] + 0x10u, hp);
+                tox2Write32(base, actors[i] + 0x330u, kMystic);
+                tox2Write32(base, actors[other] + 0x330u, 0u);
+                tox2Write32(base, actors[i] + 0x14u, kAttacks);
+                acts(other, kFlies);
+                CHECK(recovers(other, fn_0006f860) && recovers(other, fn_000685ac));
+                // A recovery that was asked for right before the arte does not come any more.
+                tox2Write32(base, actors[other] + 0x1cu, 0x1cu);
+                tox2PayMysticArte(base, actors[i]);
+                CHECK(tox2Read32(base, actors[other] + 0x1cu) == kNothing);
+                CHECK(!recovers(other, fn_0006f860) && recovers(i, fn_0006f860));
+                // Between the press and the scene, and from the scene to the next frame of the fight.
+                for (int frame = 0; frame < 50; ++frame) acts(other, kFlies);
+                CHECK(!recovers(other, fn_0006f860));
+                tox2Write32(base, kFight + 0x40u, actors[i]);
+                for (int frame = 0; frame < 50; ++frame) acts(other, kFlies);
+                CHECK(!recovers(other, fn_0006f860) && !recovers(other, fn_000685ac));
+                CHECK(recovers(i, fn_0006f860) && !tox2HardKnockdown(actors[other]));
+                // Who lies in the scene does not get up before it is over; afterwards they do.
+                const auto gets_up = [&](std::size_t who) {
+                    tox2Write32(base, actors[who] + 0x1cu, kGetsUp);
+                    context->gpr[3] = actors[who];
+                    fn_000685ac(context.get(), base);
+                    return tox2Read32(base, actors[who] + 0x1cu) == kGetsUp;
+                };
+                CHECK(!gets_up(other) && gets_up(i));
+                tox2Write32(base, kFight + 0x40u, 0u);
+                CHECK(!recovers(other, fn_0006f860) && !recovers(other, fn_000685ac));
+                tox2Write32(base, actors[i] + 0x1cu, kNothing);
+                tox2Write32(base, actors[other] + 0x20u, 80u);
+                acts(other, ends);
+                const bool falls = hp != 0u && ends != kFlies && ends != kLies;
+                CHECK(tox2Read32(base, actors[other] + 0x20u) == (hp != 0u && ends == kLies ? 0u : 80u));
+                CHECK(tox2Read32(base, actors[other] + 0x1cu) == (falls ? kLies : kNothing));
+                CHECK(base[actors[other] + 0x28u] == (falls ? 1u : 0u));
+                CHECK(tox2Read32(base, actors[i] + 0x1cu) == kNothing && !tox2HardKnockdown(actors[i]));
+                CHECK(tox2HardKnockdown(actors[other]) == (hp != 0u));
+                CHECK(recovers(other, fn_0006f860) == (hp == 0u) && recovers(other, fn_000685ac) == (hp == 0u));
+                if (hp == 0u) continue;
+                CHECK(gets_up(other));
+                for (const std::uint32_t action : {kLies, kGetsUp}) {
+                    acts(other, action);
+                    CHECK(tox2HardKnockdown(actors[other]) && !recovers(other, fn_000685ac));
+                }
+                CHECK(tox2::takeVersusBonusAc(static_cast<std::uint32_t>(i)) == 0u);
+                acts(other, kFree);
+                CHECK(!tox2HardKnockdown(actors[other]) && recovers(other, fn_0006f860));
+            }
+        }
+        tox2Write32(base, records[other] + 0x10u, kFull);
+        // An arte that ends before its scene leaves nothing behind.
+        tox2::resetChaseLinks();
+        tox2Write32(base, actors[i] + 0x14u, kAttacks);
+        acts(other, kFlies);
+        tox2PayMysticArte(base, actors[i]);
+        for (int frame = 0; frame < 50; ++frame) acts(other, kFlies);
+        CHECK(!recovers(other, fn_0006f860));
+        tox2Write32(base, actors[i] + 0x330u, 0u);
+        tox2Write32(base, actors[i] + 0x14u, kFree);
+        for (int frame = 0; frame < 11; ++frame) acts(other, kFlies);
+        CHECK(recovers(other, fn_0006f860) && !tox2HardKnockdown(actors[other]));
+    }
+    tox2::resetChaseLinks();
+    // Whoever a mystic arte is for does not stand there in its scene. The motions of its hits stay, everybody else is
+    // left alone, and somebody who falls rises off the ground.
+    constexpr std::uint32_t kActionTable = 0x01050000u, kHitStun = 0x17u, kStanding = 3u, kHitMotion = 0xfu;
+    CHECK(tox2::process().memory.commit(kActionTable, 0x10000u));
+    const auto shows = [&](std::size_t i, std::uint32_t action, std::uint32_t motion, std::uint32_t frame = 0u) {
+        tox2Write32(base, actors[i] + 0x14u, action);
+        tox2Write32(base, actors[i] + 0x20u, frame);
+        tox2Write32(base, actors[i] + 0x25cu, motion);
+        stands_at(i, 10.0f, 20.0f);
+        tox2Write32(base, actors[i] + 0xecu, 0u);
+        tox2Write32(base, actors[i] + 0x190u, 0x101u);
+        tox2Write32(base, actors[i] + 0x194u, 0x41u);
+        context->gpr[3] = actors[i];
+        fn_00080720(context.get(), base);
+        CHECK(place(i) == (std::array{10.0f, 20.0f}));
+        return tox2Read32(base, actors[i] + 0x25cu);
+    };
+    const auto height = [&](std::size_t i) { return std::bit_cast<float>(tox2Read32(base, actors[i] + 0xecu)); };
+    for (const std::size_t i : {0u, 1u}) {
+        const std::size_t other = 1u - i;
+        tox2Write32(base, actors[other] + 0x330u, 0u);
+        for (const tox2::MysticArte& arte : tox2::kMysticArtes) {
+            const bool falls = arte.opponent == tox2::SceneMotion::Falls;
+            tox2Write32(base, actors[i] + 0x330u, arte.attack);
+            tox2Write32(base, kFight + 0x40u, 0u);
+            CHECK(shows(other, kHitStun, 0u) == 0u);
+            tox2Write32(base, kFight + 0x40u, actors[i]);
+            CHECK(shows(other, kHitStun, 0u, 30u) == std::to_underlying(arte.opponent));
+            const float low = height(other);
+            CHECK((tox2Read32(base, actors[other] + 0x190u) == 1u && tox2Read32(base, actors[other] + 0x194u) == 1u) ==
+                  falls);
+            CHECK(shows(other, kHitStun, 0x12u, 300u) == 0x12u &&
+                  (falls ? height(other) > low && low > 0.0f : height(other) == 0.0f));
+            CHECK(shows(other, kHitStun, kHitMotion) == kHitMotion && height(other) == 0.0f);
+            CHECK(shows(other, kStanding, 0u) == 0u && shows(i, kHitStun, 0u) == 0u);
+        }
+        tox2Write32(base, actors[i] + 0x14u, kStanding);
+    }
+    tox2Write32(base, kFight + 0x40u, 0u);
+    g_arte_held = g_asks_for_ac = false;
+    tox2::startMeters();
+    tox2::setPvpLocalVsDuel(false);
+    tox2::versusComboFrame(base, 0u, 0u);
+    tox2::setPvpTraining(training, tox2::kTrainingStand);
+    tox2Write32(base, kBattleSystemGlobal, old_system);
+    tox2Write32(base, kArteTableGlobal, old_tables);
+}
+
 void loaderDirectUnderLock() {
     HangGuard guard("loaderDirectUnderLock");
     for (const tox2::PpuThreadsMode mode : kModes) {
@@ -3004,32 +5113,192 @@ void heldFieldStartsNothing() {
         return g_phone_calls == 1;
     };
     CHECK(phoneRings());
+    // The call about the debt, which may not begin either but goes on once it has.
+    constexpr std::uint32_t kPhoneGlobal = 0x010b79f4u, kPhone = kEvent + 0x100u;
+    CHECK(tox2::process().memory.commit(0x010b0000u, 0x10000u));
+    const std::uint32_t phone_before = tox2Read32(base, kPhoneGlobal);
+    tox2Write32(base, kPhoneGlobal, kPhone);
+    const auto debtGoesOn = [&](bool runs) {
+        tox2Write8(base, kPhone + 1u, runs ? 1u : 0u);
+        g_debt_steps = 0;
+        fn_0038c04c(context.get(), base);
+        return g_debt_steps == 1;
+    };
+    CHECK(debtGoesOn(false) && debtGoesOn(true));
     tox2HoldField(true);
+    CHECK(!debtGoesOn(false) && debtGoesOn(true));
     CHECK(!phoneRings());
     CHECK(!reachesTheGame(kTouch));
     CHECK(reachesTheGame(1));
     CHECK(reachesTheGame(2));
     tox2HoldField(false);
     CHECK(reachesTheGame(kTouch));
-    CHECK(phoneRings());
+    CHECK(phoneRings() && debtGoesOn(false));
+    tox2Write32(base, kPhoneGlobal, phone_before);
 }
 
-// In Versus nobody is put out on the field. Vanilla has its enemies, and so has the game while no mode is picked yet.
-void versusFieldHasNoEnemies() {
-    auto context = std::make_unique<Tox2PpuContext>();
+// Versus uses the characters, the bag and the party of the story. They are kept once the save is in memory, not when it
+// has only been read, and all of it is back when Versus is left. What the characters wear is back right after a match.
+void theStoryIsKeptDuringVersus() {
+    constexpr std::uint32_t kPlace = 0x33750000u, kItems = 0x33829190u;
+    constexpr std::uint32_t kLevel = 0x0cu, kOutfit = 0x47e0u, kOwnAddress = 0x6e80u, kOwnPart = 0x53d4u;
+    constexpr std::uint32_t kNewGame = 1u, kStory = 200u, kMatch = 50u, kStoryOutfit = 0x4000009u, kGuest = 0x4000399u;
+    CHECK(tox2::process().memory.commit(kPlace, 0x100000u));
     std::uint8_t* const base = tox2::process().memory.base();
-    const auto putOut = [&] {
+    const auto everybody = [&](std::uint32_t level, std::uint32_t outfit) {
+        for (std::uint32_t c = 1; c <= 9u; ++c) {
+            const std::uint32_t record = tox2::characterRecord(c);
+            tox2Write32(base, record + 0x08u, c);
+            tox2Write32(base, record + kLevel, level);
+            tox2Write32(base, record + kOutfit, outfit);
+            tox2Write32(base, record + kOwnAddress, record + kOwnPart);
+        }
+    };
+    const auto are = [&](std::uint32_t level, std::uint32_t outfit) {
+        for (std::uint32_t c = 1; c <= 9u; ++c) {
+            const std::uint32_t record = tox2::characterRecord(c);
+            if (tox2Read32(base, record + kLevel) != level || tox2Read32(base, record + kOutfit) != outfit)
+                return false;
+        }
+        return true;
+    };
+    tox2Write32(base, kItems - 0x10u, kItems - 0x20u);
+    tox2Write32(base, kItems - 0x0cu, kItems + 0x8000u);
+    tox2Write32(base, kItems - 0x08u, 0x3970u);
+    const auto bag = [&](std::uint8_t count) { return std::exchange(base[kItems + 100u], count); };
+    for (std::uint32_t position = 0; position < 4u; ++position) CHECK(tox2::writePartyMember(position, 9u - position));
+
+    // The game reads the save while the characters of a new game are there.
+    everybody(kNewGame, 0u);
+    tox2::saveLoaded();
+    CHECK(!tox2::keepStory());
+    everybody(kStory, kStoryOutfit);
+    bag(7u);
+    tox2EnemiesMayCome("SYS_SYS_STARTUP", false);
+    CHECK(tox2::keepStory());
+    for (int match = 0; match < 2; ++match) {
+        everybody(kMatch, kGuest);
+        bag(99u);
+        CHECK(tox2::writePartyMember(0u, 1u) && tox2::keepStory());  // already kept: the match is not the story
+        tox2::putStoryLooksBack();
+        CHECK(are(kMatch, kStoryOutfit));
+    }
+    CHECK(tox2::putStoryBack());
+    CHECK(are(kStory, kStoryOutfit) && bag(7u) == 7u && tox2::readPartyList()->front() == 9u);
+    // Another save: what was kept of the first one is nothing to this one.
+    CHECK(tox2::keepStory());
+    tox2::saveLoaded();
+    everybody(kNewGame, 0u);
+    tox2::putStoryLooksBack();
+    CHECK(!tox2::keepStory() && tox2::putStoryBack() && are(kNewGame, 0u));
+}
+
+// The help lines of the game's own menus show the button that confirms and the one that goes back. The pictures of the
+// fight's buttons stay as the game has them.
+void menusShowTheButtonThatConfirms() {
+    constexpr std::uint32_t kAnswer = 0x010e0000u;
+    constexpr std::uint32_t kConfirm = 0x1fu, kBack = 0x81u, kAttack = 0x90u, kCircle = 1u, kCross = 4u;
+    tox2::GuestMemory& memory = tox2::process().memory;
+    CHECK(memory.reserve());
+    CHECK(memory.commit(kAnswer, 0x10000u));
+    std::uint8_t* const base = memory.base();
+    auto context = std::make_unique<Tox2PpuContext>();
+    for (const auto names : {&fn_00485300, &fn_0048696c}) {
+        const auto shows = [&](std::uint32_t symbol) {
+            tox2Write32(base, kAnswer, 0u);
+            context->gpr[3] = symbol;
+            context->gpr[4] = kAnswer;
+            names(context.get(), base);
+            CHECK(context->gpr[3] == 1u);
+            return tox2Read32(base, kAnswer);
+        };
+        const auto are_the_games = [&] {
+            for (const std::uint32_t symbol : {kConfirm, kBack, kCircle, kCross, kAttack})
+                CHECK(shows(symbol) == kGamesOwnSymbol);
+        };
+        tox2::detail::g_battle_frame_ns.store(0);
+        are_the_games();
+        tox2::setEnterButtonAssign(tox2::EnterButtonAssign::Cross);
+        CHECK(shows(kConfirm) == kCross && shows(kBack) == kCircle && shows(kAttack) == kGamesOwnSymbol);
+        CHECK(shows(kCircle) == kCross && shows(kCross) == kCircle);  // a text that names them itself
+        tox2::noteBattleFrame();
+        are_the_games();  // in a running fight both are buttons of the fight, and so are their pictures
+        tox2::detail::g_battle_frame_ns.store(0);
+        tox2::setEnterButtonAssign(tox2::EnterButtonAssign::Circle);
+    }
+}
+
+// Nobody is put out on the field in Versus, and the map gets its enemies when Versus is left. The story has them.
+void versusHasNoFieldEnemies() {
+    constexpr std::uint32_t kName = 0x010e2cacu;
+    constexpr int kNothing = -1;
+    constexpr int kNewMap = 0;
+    constexpr int kFromBattle = 1;
+    tox2::GuestMemory& memory = tox2::process().memory;
+    CHECK(memory.reserve());
+    CHECK(memory.commit(kName & ~0xffffu, 0x10000u));
+    std::uint8_t* const base = memory.base();
+    auto context = std::make_unique<Tox2PpuContext>();
+    const auto arrive = [&](const char* map, bool back) {
+        std::strcpy(reinterpret_cast<char*>(base + kName), map);
+        context->gpr[3] = kName;
+        context->gpr[4] = back ? 1 : 0;
         g_enemies_put_out = 0;
         fn_0028bca4(context.get(), base);
-        return g_enemies_put_out;
+        return g_enemies_put_out == 1;
     };
+    const auto pickVersus = [] { tox2::setGameMode(tox2::GameMode::Versus); };
+    const auto leaveVersus = [] { tox2::setGameMode(tox2::GameMode::Vanilla); };
     const tox2::GameMode mode = tox2::gameMode();
-    tox2::setGameMode(tox2::GameMode::Versus);
-    CHECK(putOut() == 0);
-    tox2::leaveGameModeOpen();
-    CHECK(putOut() == 1);
-    tox2::setGameMode(tox2::GameMode::Vanilla);
-    CHECK(putOut() == 1);
+    leaveVersus();
+    CHECK(arrive("A", false));
+    CHECK(tox2EnemiesLeftOut("A") == kNothing);
+
+    pickVersus();
+    CHECK(!arrive("A", false));
+    CHECK(tox2EnemiesLeftOut("A") == kNothing);  // not left yet
+    leaveVersus();
+    CHECK(tox2EnemiesLeftOut("A") == kNewMap);
+    CHECK(tox2EnemiesLeftOut("B") == kNothing);
+    CHECK(arrive("A", false));
+    CHECK(tox2EnemiesLeftOut("A") == kNothing);
+
+    // Those who stood there already are taken away and come back like after a battle.
+    pickVersus();
+    tox2EnemiesTakenAway("A");
+    CHECK(tox2EnemiesLeftOut("A") == kNothing);
+    leaveVersus();
+    CHECK(tox2EnemiesLeftOut("A") == kFromBattle);
+    CHECK(arrive("A", true));
+    CHECK(tox2EnemiesLeftOut("A") == kNothing);
+
+    // The same ones as before a match, but only where they had been picked before it.
+    pickVersus();
+    CHECK(!arrive("A", true));
+    leaveVersus();
+    CHECK(tox2EnemiesLeftOut("A") == kFromBattle);
+    pickVersus();
+    CHECK(!arrive("A", false));
+    CHECK(!arrive("A", true));
+    CHECK(!arrive("A", true));
+    leaveVersus();
+    CHECK(tox2EnemiesLeftOut("A") == kNewMap);
+    pickVersus();
+    CHECK(!arrive("B", true));
+    leaveVersus();
+    CHECK(tox2EnemiesLeftOut("A") == kNothing);
+    CHECK(tox2EnemiesLeftOut("B") == kFromBattle);
+
+    // A held field keeps nobody away, it only lets no touch count.
+    tox2HoldField(true);
+    CHECK(arrive("A", false));
+    CHECK(!tox2EnemiesMayTouch());
+    tox2HoldField(false);
+    CHECK(tox2EnemiesMayTouch());
+
+    // Those who have just come back may stand right on the party.
+    tox2ProtectParty();
+    CHECK(!tox2EnemiesMayTouch());
     tox2::setGameMode(mode);
 }
 
@@ -3109,6 +5378,252 @@ void duelsDoNotAskTheSave() {
     CHECK(asksTheSave(kField));
     tox2::setPvpLocalVsDuel(false);
     CHECK(asksTheSave(kBattle));
+}
+
+// In a duel and in Training nobody changes into the Chromatus form, neither player 1 nor player 2, however often they
+// ask. What else a fighter has been asked for stays. Outside of a duel the form is the game's.
+void duelsHaveNoChromatus() {
+    constexpr std::uint32_t kActors = 0x3a300000u;
+    constexpr std::uint32_t kWishes = 0x1a0u, kAttack = 0x330u;
+    constexpr std::uint32_t kChangesForm = 0x4u, kEveryWish = 0xffffffffu;
+    CHECK(tox2::process().memory.reserve());
+    CHECK(tox2::process().memory.commit(kActors, 0x10000u));
+    std::uint8_t* const base = tox2::process().memory.base();
+    auto context = std::make_unique<Tox2PpuContext>();
+    const bool training = tox2::pvpTraining();
+    for (const std::uint32_t side : {0u, 1u}) {
+        const std::uint32_t actor = kActors + side * 0x800u;
+        tox2Write32(base, actor + 0x34u, side);
+        const auto changes = [&](std::uint32_t wishes) {
+            tox2Write32(base, actor + kWishes, wishes);
+            tox2Write32(base, actor + kAttack, 0u);
+            context->gpr[3] = actor;
+            fn_0008bb38(context.get(), base);
+            CHECK(static_cast<std::uint32_t>(context->gpr[3]) == actor);
+            return tox2Read32(base, actor + kAttack) == 0x500u;
+        };
+        CHECK(changes(kChangesForm) && changes(kEveryWish) && !changes(kEveryWish & ~kChangesForm));
+        for (const bool trains : {false, true}) {
+            tox2::setPvpLocalVsDuel(true);
+            tox2::setPvpTraining(trains, tox2::kTrainingStand);
+            for (int frame = 0; frame < 3; ++frame) CHECK(!changes(kChangesForm));
+            CHECK(tox2Read32(base, actor + kWishes) == 0u);
+            CHECK(!changes(kEveryWish) && tox2Read32(base, actor + kWishes) == (kEveryWish & ~kChangesForm));
+            tox2::setPvpLocalVsDuel(false);
+        }
+        CHECK(changes(kChangesForm));
+    }
+    tox2::setPvpTraining(training, tox2::kTrainingStand);
+}
+
+// The super meter in the game: its prices, what the game may still do to TP in a duel, and how it goes from round to
+// round. Outside of a duel everything is the game's.
+void superMeterInADuel() {
+    constexpr std::uint32_t kActors = 0x3a400000u, kFrames = kActors + 0xf000u;
+    constexpr std::uint32_t kStarts = 0x000649e4u, kShare = 0x0005c120u, kNormalHit = 0x0008af7cu;
+    constexpr std::uint32_t kFree = 0xfffu, kStart = tox2::kStartTp;
+    CHECK(tox2::process().memory.reserve());
+    CHECK(tox2::process().memory.commit(kActors, 0x10000u));
+    std::uint8_t* const base = tox2::process().memory.base();
+    const auto context = std::make_unique<Tox2PpuContext>();
+    const std::array<std::uint32_t, 3> actors{kActors, kActors + 0x800u, kActors + 0x1000u};
+    const auto record = [&](std::uint32_t i) { return kActors + 0x2000u + i * 0x4000u; };
+    constexpr std::uint32_t kPool = 250u, kLeft = 40u;
+    for (std::uint32_t i = 0; i < 3u; ++i) {
+        const std::uint32_t at = i < 2u ? record(i) : kActors + 0x1800u;  // the third one is nobody of the duel
+        tox2Write32(base, actors[i] + 0x4cu, at);
+        tox2Write32(base, at + 0x14u, kLeft);
+        if (i < 2u) tox2Write32(base, at + 0x28u, kPool);
+    }
+    const auto tp = [&](std::uint32_t i) { return tox2Read32(base, tox2Read32(base, actors[i] + 0x4cu) + 0x14u); };
+    const auto price = [&](std::uint32_t i, std::uint32_t arte) {
+        context->gpr[3] = actors[i];
+        context->gpr[4] = arte;
+        fn_00072ab4(context.get(), base);
+        return static_cast<std::uint32_t>(context->gpr[3]);
+    };
+    const auto change = [&](std::uint32_t i, std::int32_t by, std::uint32_t from, std::uint32_t asked_from = 0u,
+                            std::uint32_t hit = 0u) {
+        context->gpr[1] = kFrames;
+        tox2Write64(base, kFrames + 0xc0u, asked_from);
+        context->gpr[3] = actors[i];
+        context->gpr[4] = static_cast<std::uint64_t>(static_cast<std::int64_t>(by));
+        context->gpr[7] = hit;
+        context->lr = from;
+        fn_0005bb94(context.get(), base);
+    };
+    const bool training = tox2::pvpTraining();
+    tox2::setPvpTraining(false, tox2::kTrainingStand);
+    const tox2::ArtePrice& heavy = tox2::kHeavyArtes.front();
+    CHECK(price(0u, heavy.arte) == kGamePrice);
+    change(0u, 5, kShare, kNormalHit);
+    CHECK(tp(0) == kLeft + 5u);
+
+    tox2::setPvpLocalVsDuel(true);
+    tox2::resetPvpScore();
+    tox2::versusComboFrame(base, actors[0], actors[1]);
+    tox2::startMeters();
+    for (const std::uint32_t i : {0u, 1u}) {
+        CHECK(price(i, heavy.arte) == heavy.tp && price(i, kFree) == 0u);
+        CHECK(tox2::holdMeter(base, i, record(i)) == kStart && tp(i) == kStart);
+    }
+    CHECK(price(2u, heavy.arte) == kGamePrice);
+    change(2u, 5, kShare, kNormalHit);
+    CHECK(tp(2) == kLeft + 5u);
+    // Neither the game's own TP for a hit nor any other gift counts, and nothing takes them away.
+    change(0u, 9, kShare, kNormalHit);
+    change(0u, 50, 0x0005cccc);
+    CHECK(tp(0) == kStart);
+    const auto fill = [&](std::uint32_t i, std::uint32_t wanted) {
+        while (tp(i) < wanted) tox2::gainMeter(base, i, tox2::MeterSource::PerfectDodge);
+    };
+    fill(0u, tox2::kMysticArteTp);
+    const std::uint32_t filled = tp(0);
+    change(0u, -9, kShare, kNormalHit);
+    CHECK(tp(0) == filled && tp(1) == kStart);
+    // What the game writes there without asking, as after a K.O., is gone a frame later.
+    tox2Write32(base, record(0) + 0x14u, kPool);
+    CHECK(tox2::holdMeter(base, 0u, record(0)) == filled && tp(0) == filled);
+    // An attack is paid for.
+    change(0u, -30, kStarts);
+    CHECK(tp(0) == filled - 30u && tox2::holdMeter(base, 0u, record(0)) == filled - 30u);
+    change(0u, 0, kStarts);
+    CHECK(tp(0) == filled - 30u);
+    // Changing sides is a dodge while the other one attacks, and for so long after it as that takes.
+    const auto dodges = [&](std::uint32_t action, int frames) {
+        tox2Write32(base, actors[1] + 0x14u, action);
+        for (int frame = 0; frame < frames; ++frame) tox2::versusComboFrame(base, actors[0], actors[1]);
+        return tox2::versusDodged(base, 0u);
+    };
+    constexpr std::uint32_t kStands = 3u, kAttacks = 0x12u;
+    CHECK(!dodges(kStands, 60) && dodges(kAttacks, 1) && dodges(kStands, 18) && !dodges(kStands, 1));
+    CHECK(!tox2::versusDodged(base, 1u));
+    // The arte that steals them, and another one with the same effect.
+    constexpr std::uint32_t kHit = kActors + 0xe000u, kByHit = 0x00088eecu, kSoulAbsorption = 0x4cbu;
+    const std::uint32_t stolen = tox2::kSoulAbsorptionSteals ? 5u : 0u;
+    tox2Write32(base, kHit + 0x2cu, kFree);
+    change(0u, -5, kShare, kByHit, kHit);
+    change(1u, 5, kShare, kByHit, kHit);
+    CHECK(tp(0) == filled - 30u && tp(1) == kStart);
+    tox2Write32(base, kHit + 0x2cu, kSoulAbsorption);
+    change(0u, -5, kShare, kByHit, kHit);
+    change(1u, 5, kShare, kByHit, kHit);
+    for (const std::uint32_t i : {0u, 1u}) CHECK(tox2::holdMeter(base, i, record(i)) == tp(i));
+    CHECK(tp(0) == filled - 30u - stolen && tp(1) == kStart + stolen);
+    const std::uint32_t left = tp(0);
+    // A copy of the fight has the meter in it.
+    std::vector<std::byte> copy;
+    tox2::saveFightValues(copy);
+    fill(0u, tox2::kMysticArteTp);
+    tox2PayMysticArte(base, actors[0]);
+    CHECK(tp(0) == 0u);
+    CHECK(tox2::holdMeter(base, 0u, record(0)) == 0u);
+    tox2::loadFightValues(copy);
+    CHECK(tox2::holdMeter(base, 0u, record(0)) == left);
+    // What is left goes into the next round, and the next match starts afresh.
+    tox2::detail::g_pvp_score[1].store(1u);
+    tox2::resetChaseLinks();
+    CHECK(tox2::holdMeter(base, 0u, record(0)) == left);
+    tox2::logMeters();
+    CHECK(tox2::holdMeter(base, 0u, record(0)) == left);
+    tox2::resetPvpScore();
+    tox2::resetChaseLinks();
+    CHECK(tox2::holdMeter(base, 0u, record(0)) == kStart);
+
+    // Training: full after every reset, always full, or as in a match.
+    tox2::setPvpTraining(true, tox2::kTrainingStand);
+    const bool starts_full = tox2::trainingStartsFull(), infinite = tox2::pvpInfiniteTp();
+    const auto after_payment = [&](bool full, bool always) {
+        tox2::setTrainingStartsFull(full);
+        tox2::setPvpInfiniteTp(always);
+        tox2::resetChaseLinks();
+        std::uint32_t before = 0;
+        for (int frame = 0; frame < 60; ++frame) before = tox2::holdMeter(base, 0u, record(0));
+        change(0u, -30, kStarts);
+        return std::pair(before, tox2::holdMeter(base, 0u, record(0)));
+    };
+    CHECK(after_payment(true, false) == std::pair(kPool, kPool - 30u));
+    CHECK(after_payment(true, true) == std::pair(kPool, kPool));
+    CHECK(after_payment(false, false) == std::pair(kStart, kStart - 30u));
+    tox2::setTrainingStartsFull(starts_full);
+    tox2::setPvpInfiniteTp(infinite);
+    tox2::startMeters();
+    tox2::setPvpTraining(training, tox2::kTrainingStand);
+    tox2::setPvpLocalVsDuel(false);
+}
+
+// The row Artes of the battle menu: in a duel its wheel stays, and the arte select of Versus is asked for. Otherwise
+// the game goes on to its own arte page.
+void battleMenuOpensOurArteSelect() {
+    constexpr std::uint32_t kMenu = 0x3a400000u, kWheel = 2u;
+    const auto context = std::make_unique<Tox2PpuContext>();
+    const auto picks_artes = [&] {
+        g_arte_pages = 0;
+        g_menu_state = {};
+        context->gpr[3] = kMenu;
+        fn_0016cf00(context.get(), tox2::process().memory.base());
+        return tox2::takePvpTrainingArtesMenu();
+    };
+    CHECK(!picks_artes() && g_arte_pages == 1 && g_menu_state == (std::array<std::uint32_t, 4>{}));
+    tox2::setPvpLocalVsDuel(true);
+    CHECK(picks_artes() && g_arte_pages == 0 && g_menu_state == (std::array<std::uint32_t, 4>{kMenu, kWheel, 0, 0}));
+    tox2::setPvpLocalVsDuel(false);
+}
+
+// Muzet's spells hit harder while she is low on HP, by the HP a round of this fight starts with, for either player.
+// Everything else she does stays the same, and so does everything outside of a duel.
+void muzetsSpellsGoByHerHp() {
+    constexpr std::uint32_t kActors = 0x3a500000u, kHit = kActors + 0xe000u, kTables = kActors + 0xa000u;
+    constexpr std::uint32_t kArteTableGlobal = 0x010aeb54u;
+    constexpr std::uint32_t kSpell = 0x20u, kWhip = 0x21u, kFull = 2000u, kDamage = 4000u;
+    CHECK(tox2::process().memory.commit(kActors, 0x20000u));
+    std::uint8_t* const base = tox2::process().memory.base();
+    const std::uint32_t old_tables = tox2Read32(base, kArteTableGlobal);
+    tox2Write32(base, kArteTableGlobal, kTables);
+    tox2Write32(base, kTables + 8u, kTables + 0x100u);
+    for (const auto& [attack, kind] : {std::pair(kSpell, 5u), std::pair(kWhip, 2u)}) {
+        const std::uint32_t row = kTables + 0x1000u + kind * 0x100u;
+        tox2Write32(base, kTables + 0x100u + attack * 4u, row);
+        tox2Write32(base, row + 8u, kind);
+    }
+    const std::array<std::uint32_t, 2> actors{kActors, kActors + 0x800u};
+    const std::array<std::uint32_t, 2> records{kActors + 0x2000u, kActors + 0x10000u};
+    for (std::size_t i = 0; i < 2; ++i) {
+        tox2Write32(base, actors[i] + 0x4cu, records[i]);
+        tox2Write32(base, records[i] + 0x08u, 8u);
+        tox2Write32(base, records[i] + 0x6ef4u, kFull);
+    }
+    const auto hit = [&](std::size_t attacker, std::uint32_t attack, std::uint32_t hp) {
+        tox2Write32(base, kHit + 0x14u, actors[attacker]);
+        tox2Write32(base, kHit + 0x2cu, attack);
+        tox2Write32(base, records[attacker] + 0x10u, hp);
+        tox2Write32(base, records[1u - attacker] + 0x10u, 9999u);
+        return tox2VersusDamage(base, actors[1u - attacker], kDamage, kHit);
+    };
+    CHECK(hit(0, kSpell, 1u) == kDamage);
+    const bool training = tox2::pvpTraining();
+    const std::uint32_t percent = tox2::pvpHpPercent(), damage = tox2::pvpDamagePercent();
+    tox2::setPvpTraining(false, tox2::kTrainingStand);
+    tox2::setPvpDamagePercent(25u);
+    tox2::setPvpLocalVsDuel(true);
+    tox2::versusComboFrame(base, actors[0], actors[1]);
+    constexpr std::uint32_t kPlain = 1000u, kBoosted = kPlain * tox2::kSpellBoost.damage / 100u;
+    constexpr std::uint32_t kLimit = kFull * tox2::kSpellBoost.up_to_hp / 100u;
+    for (const std::size_t muzet : {0u, 1u}) {
+        CHECK(hit(muzet, kSpell, kFull) == kPlain && hit(muzet, kSpell, kLimit + 1u) == kPlain);
+        CHECK(hit(muzet, kSpell, kLimit) == kBoosted && hit(muzet, kWhip, kLimit) == kPlain);
+        CHECK(hit(muzet, kSpell, kLimit + 1u) == kPlain);  // healed: it is off again
+        tox2Write32(base, records[muzet] + 0x08u, 5u);     // somebody else's spell
+        CHECK(hit(muzet, kSpell, 1u) == kPlain);
+        tox2Write32(base, records[muzet] + 0x08u, 8u);
+    }
+    tox2::setPvpHpPercent(50u);  // a fight with half the HP
+    CHECK(hit(0, kSpell, kLimit) == kPlain && hit(0, kSpell, kLimit / 2u) == kBoosted);
+    tox2::setPvpHpPercent(percent);
+    tox2::setPvpDamagePercent(damage);
+    tox2::setPvpLocalVsDuel(false);
+    tox2::setPvpTraining(training, tox2::kTrainingStand);
+    tox2Write32(base, kArteTableGlobal, old_tables);
 }
 
 // Only a hidden enemy of a Local VS duel is left out of the body push; every other actor runs the game's test.
@@ -3734,6 +6249,7 @@ void comboRulesFollowTheHits() {
     tox2Write32(base, kTable + 0x100u + kNormal * 4u, kTable + 0x1000u);
     tox2Write32(base, kTable + 0x100u + kArte * 4u, kTable + 0x1100u);
     tox2Write32(base, kTable + 0x1100u + 8u, 2u);
+    tox2Write32(base, kHit + 0xacu, kHit + 0x800u);  // a record of nothing but zeros
     const auto hit = [&](std::uint32_t attack, bool blocked) {
         tox2Write32(base, kHit + 0x14u, players[0]);
         tox2Write32(base, kHit + 0x2cu, attack);
@@ -4001,12 +6517,41 @@ void comboRulesFollowTheHits() {
     CHECK(speeds(players[0], 0x12u, 0x698u) == 6u);
     tox2::setPvpLocalVsDuel(true);
     CHECK(!refused(fn_00072ea4, players[0], kArte));
+    tox2::startMeters();
+    double brought = tox2::kStartTp + tox2::kMeterIncome.hit;
     hit(kNormal, false);
-    CHECK(tp() == 110u);
+    CHECK(tp() == static_cast<std::uint32_t>(brought));
     hit(kNormal, true);
-    CHECK(tp() == 115u);
-    hit(kArte, false);
-    CHECK(tp() == 115u);
+    CHECK(tp() == static_cast<std::uint32_t>(brought += tox2::kMeterIncome.blocked_hit));
+    for (int i = 0; i < 3; ++i) hit(kArte, false);  // its second and third hit bring nothing more
+    CHECK(tp() == static_cast<std::uint32_t>(brought += tox2::kMeterIncome.arte));
+    // A heavy arte costs TP and brings none, blocked or not. For the opponent it is a hit like any other.
+    constexpr std::uint32_t kHeavy = tox2::kHeavyArtes.front().arte;
+    const std::uint32_t heavy_row = tox2Read32(base, kTable + 0x100u + kHeavy * 4u);
+    tox2Write32(base, kTable + 0x100u + kHeavy * 4u, tox2Read32(base, kTable + 0x100u + kArte * 4u));
+    const std::uint32_t theirs = tox2Read32(base, kRecord[1] + 0x14u);
+    for (int i = 0; i < 8; ++i) hit(kHeavy, i == 0);
+    CHECK(tp() == static_cast<std::uint32_t>(brought) && tox2Read32(base, kRecord[1] + 0x14u) > theirs);
+    tox2Write32(base, kTable + 0x100u + kHeavy * 4u, heavy_row);
+    // Whoever is hit gets less with every hit of the combo, and nothing for a blocked one.
+    const auto being_hit = [&](std::size_t hits) {
+        double sum = 0.0;
+        for (std::size_t i = 0; i < hits; ++i)
+            sum += tox2::kMeterIncome.being_hit[std::min(i, tox2::kMeterIncome.being_hit.size() - 1)];
+        return static_cast<std::uint32_t>(tox2::kStartTp + sum);
+    };
+    frames(3u, 5);
+    tox2::startMeters();
+    for (std::size_t hits = 1; hits <= 8; ++hits) {
+        hit(kNormal, false);
+        CHECK(tox2Read32(base, kRecord[1] + 0x14u) == being_hit(hits));
+        hit(kNormal, true);
+        CHECK(tox2Read32(base, kRecord[1] + 0x14u) == being_hit(hits));
+    }
+    frames(3u, 5);
+    tox2::startMeters();
+    hit(kArte, false);  // the next combo starts with the first number again
+    CHECK(tox2Read32(base, kRecord[1] + 0x14u) == being_hit(1));
     CHECK(refused(fn_00072ea4, players[0], kArte) && context->gpr[3] == 0u);
     CHECK(!refused(fn_00072ea4, players[0], kNormal));
     CHECK(!refused(fn_00072ea4, players[1], kArte));  // the other player's arte
@@ -4523,6 +7068,12 @@ void comboRulesFollowTheHits() {
     }
     CHECK(!tox2CanDash(base, players[0]) && tox2CanDash(base, players[1]));
     CHECK(!tox2StandsForAttack(base, players[0]) && !tox2RunsFromStep(base, players[0]));
+    // Their body stays the same with everybody's inputs: still no walk backwards.
+    tox2::setFightControls(1, {.stick = true});
+    CHECK(!tox2CanDash(base, players[1]) && walks(players[1], 1u) == kNobody);
+    CHECK(lands(players[1], 9u, 0x10u) == 142u);
+    for (const std::uint32_t actor : {players[0], players[1]}) tox2Write32(base, actor + 0x14u, 4u);
+    tox2::setFightControls(1, {});
     for (const std::uint32_t actor : {players[0], players[1]}) tox2Write32(base, actor + 0x194u, 0u);
     // And the way that a strong attack of those normals goes.
     const auto steps = [&](std::uint32_t actor, std::uint32_t numbers) {
@@ -4554,6 +7105,7 @@ void comboRulesFollowTheHits() {
     for (std::size_t i = 0; i < 2; ++i) tox2Write32(base, players[i] + 0x44u, fighter_rows[i]);
     yuriAlteredArtes(base, {players[0], players[1]}, {kRecord[0], kRecord[1]}, kHit);
     chaseLinkInTheFight(base, {players[0], players[1]}, {kRecord[0], kRecord[1]}, kHit, kStack);
+    yuriSpeaksHisLines(base, {players[0], players[1]}, kStack);
     // Outside a hit of his the two functions leave everything alone.
     std::strcpy(reinterpret_cast<char*>(base) + kStack + kLabelOnStack, "SEL_11_BTL_SLASH_HIT01");
     context->gpr[4] = kStack + kLabelOnStack;
@@ -4575,11 +7127,12 @@ void comboRulesFollowTheHits() {
     frames(0x19u, 5);
     CHECK(!refused(fn_000718fc, players[1], kHit));
     hit(kArte, false);
+    tox2::startMeters();
     frames(0x18u, 5);
     frames(0x19u, 1);
     CHECK(refused(fn_000718fc, players[1], kHit));
     CHECK(!refused(fn_000718fc, players[0], kHit));
-    CHECK(tp() == 125u);
+    CHECK(tp() == static_cast<std::uint32_t>(tox2::kStartTp + tox2::kMeterIncome.hard_knockdown));
     CHECK(tox2::takeVersusBonusAc(0u) == 1u && tox2::takeVersusBonusAc(0u) == 0u);
     tox2::setPvpLocalVsDuel(false);
     CHECK(!refused(fn_000718fc, players[1], kHit) && !refused(fn_00072ea4, players[0], kArte));
@@ -4587,6 +7140,18 @@ void comboRulesFollowTheHits() {
     tox2::setPvpLocalVsDuel(true);
     frames(3u, 5);
     CHECK(!refused(fn_000718fc, players[1], kHit) && !refused(fn_00072ea4, players[0], kArte));
+    // The same by a heavy arte brings the AC but no TP.
+    tox2Write32(base, kTable + 0x100u + kHeavy * 4u, tox2Read32(base, kTable + 0x100u + kArte * 4u));
+    frames(0x19u, 5);
+    hit(kHeavy, false);
+    tox2::startMeters();
+    frames(0x18u, 5);
+    frames(0x19u, 1);
+    CHECK(refused(fn_000718fc, players[1], kHit));
+    CHECK(tox2::holdMeter(base, 0u, kRecord[0]) == tox2::kStartTp);
+    CHECK(tox2::takeVersusBonusAc(0u) == 1u);
+    frames(3u, 5);
+    tox2Write32(base, kTable + 0x100u + kHeavy * 4u, heavy_row);
 
     constexpr std::uint32_t kStrong = 0x3f6u;
     // Milla's wind ball catches a launched fighter and holds one in hit stun.
@@ -4632,6 +7197,31 @@ void comboRulesFollowTheHits() {
     CHECK(reaction_to(0x41fu, 4u, 3u, true));  // Muzet's
     CHECK(!reaction_to(kBindingSphere, 4u, 0x18u, false));
     CHECK(!reaction_to(kBindingSphere, 4u, 0x19u, true));
+    // The last hit of Muzet's Soul Absorption holds longer than the game says, for either player. The three before it
+    // do not, and neither does a blocked one or another attack.
+    const auto held = [&](std::uint32_t attack, std::uint32_t frame, bool blocked, std::uint32_t target = 1u) {
+        const std::uint32_t old_frame = tox2Read32(base, players[1u - target] + 0x20u);
+        tox2Write32(base, players[1u - target] + 0x20u, frame);
+        tox2Write32(base, kHit + 0x14u, players[1u - target]);
+        tox2Write32(base, kHit + 0x2cu, attack);
+        base[kHit + 0x62u] = blocked ? 1 : 0;
+        context->gpr[3] = players[target];
+        context->gpr[4] = kHit;
+        fn_00062b88(context.get(), base);
+        tox2Write32(base, players[1u - target] + 0x20u, old_frame);
+        tox2Write32(base, kHit + 0x14u, players[0]);
+        base[kHit + 0x62u] = 0;
+        return std::bit_cast<float>(tox2Read32(base, players[target] + 0x3e8u)) - 30.0f;
+    };
+    constexpr std::uint32_t kSoulAbsorption = 0x4cbu, kLastHit = 153u;
+    const float more = tox2::moreHitStun(kSoulAbsorption, kLastHit);
+    CHECK(more > 0.0f && held(kSoulAbsorption, kLastHit, false) == more);
+    CHECK(held(kSoulAbsorption, kLastHit, false, 0u) == more);
+    for (const std::uint32_t earlier : {72u, 99u, 126u}) CHECK(held(kSoulAbsorption, earlier, false) == 0.0f);
+    CHECK(held(kSoulAbsorption, kLastHit, true) == 0.0f && held(kStrong, kLastHit, false) == 0.0f);
+    tox2::setPvpLocalVsDuel(false);
+    CHECK(held(kSoulAbsorption, kLastHit, false) == 0.0f);  // the story
+    tox2::setPvpLocalVsDuel(true);
     base[kHit + 0x62u] = 1;
     CHECK(!reaction_to(kBindingSphere, 4u, 3u, true));
     CHECK(!reaction_to(kWindBall, 1u, 0x18u, false));  // blocked
@@ -4828,6 +7418,76 @@ void comboRulesFollowTheHits() {
     CHECK(no_flinch(100.0f, players[0]) && g_stances_asked == 1 && marks(false, false));
     for (const std::uint32_t player : players) tox2Write32(base, player + kFlags, 0u);
     tox2Write32(base, kHit + 0xacu, old_data);
+
+    // The names of the artes: from the first frame, without the attacks that are none.
+    tox2::setPvpLocalVsDuel(true);
+    {
+        const auto plays = [&](std::uint32_t player, std::uint32_t action, std::uint32_t attack, std::uint32_t frame) {
+            tox2Write32(base, players[player] + 0x14u, action);
+            tox2Write32(base, players[player] + 0x20u, frame);
+            tox2Write32(base, players[player] + 0x330u, attack);
+            tox2::versusComboFrame(base, players[0], players[1]);
+            return tox2::versusArteCall(player);
+        };
+        const tox2::ArteCall none{}, begun{.arte = kArte};
+        CHECK(plays(0, 0x11u, kNormal, 0u) == none && plays(0, 0x12u, kNormal, 3u) == none);
+        CHECK(plays(0, 0x11u, kArte, 0u) == begun);
+        CHECK(plays(0, 0x12u, kArte, 1u).age == 1u && plays(0, 0x12u, kArte, 2u).over == 0u);
+        CHECK(tox2::versusArteCall(0).age == 2u && tox2::versusArteCall(0).arte == kArte);
+        // The same one again, out of itself.
+        CHECK(plays(0, 0x12u, kArte, 0u) == begun);
+        // A normal attack out of it has no name, so the arte's stays for its moment.
+        CHECK(plays(0, 0x11u, kNormal, 0u).over == 1u && plays(0, 0x12u, kNormal, 3u).over == 2u);
+        CHECK(tox2::versusArteCall(0).arte == kArte);
+        // A spell counts from its cast on, also out of a normal attack, and until it is released.
+        CHECK(plays(0, 0x13u, kArte, 0u) == begun);
+        CHECK(plays(0, 0x15u, kArte, 0u).age == 1u && tox2::versusArteCall(0).over == 0u);
+        CHECK(plays(0, 3u, 0u, 0u).over == 1u);
+        CHECK(tox2::versusArteCall(1) == none && tox2::versusArteCall(2) == none);
+        // What every fighter can do has no name to show.
+        tox2Write32(base, kTable + 0x1100u + 8u, 13u);
+        CHECK(plays(0, 0x11u, kArte, 0u).over == 2u);
+        tox2Write32(base, kTable + 0x1100u + 8u, 2u);
+        for (std::uint32_t i = 0; i < tox2::ArteCall::kStays + tox2::ArteCall::kFades; ++i) plays(0, 3u, 0u, 0u);
+        CHECK(tox2::versusArteCall(0) == none);
+        // Each player has their own, gone with the duel and with a restart in training.
+        CHECK(plays(1, 0x11u, kArte, 0u) == begun && tox2::versusArteCall(0) == none);
+        tox2::setPvpLocalVsDuel(false);
+        CHECK(tox2::versusArteCall(1) == none);
+        tox2::setPvpLocalVsDuel(true);
+        CHECK(tox2::versusArteCall(1) == begun);
+        tox2::resetChaseLinks();
+        CHECK(tox2::versusArteCall(1) == none);
+        for (const std::uint32_t player : {0u, 1u}) plays(player, 3u, 0u, 0u);
+    }
+    // Who does not recover from one hit of an arte does not recover from the ones after it in the same use either.
+    {
+        constexpr std::uint32_t kRecordOfHit = kHit + 0x800u, kBlownAway = 3u, kKnockedDown = 4u;
+        const auto uses = [&](std::uint32_t frame) {
+            tox2Write32(base, players[0] + 0x14u, 0x12u);
+            tox2Write32(base, players[0] + 0x20u, frame);
+            tox2Write32(base, players[0] + 0x330u, kArte);
+            frames(0x18u, 1);
+        };
+        const auto falls = [&](std::uint32_t attack, std::uint32_t reaction, float push, float lift) {
+            tox2Write32(base, kRecordOfHit + 0x20u, reaction);
+            tox2Write32(base, kRecordOfHit + 0x10u, std::bit_cast<std::uint32_t>(push));
+            tox2Write32(base, kRecordOfHit + 0x14u, std::bit_cast<std::uint32_t>(lift));
+            hit(attack, false);
+            return tox2FallsForGood(base, players[1]);
+        };
+        uses(1u);
+        CHECK(!falls(kArte, kBlownAway, 400.0f, 300.0f) && falls(kArte, kKnockedDown, 200.0f, 0.0f));
+        uses(2u);
+        CHECK(falls(kArte, kBlownAway, 400.0f, 300.0f));
+        uses(0u);  // once more
+        CHECK(!falls(kArte, kBlownAway, 400.0f, 300.0f) && falls(kArte, kBlownAway, 100.0f, 800.0f));
+        CHECK(!falls(kNormal, kKnockedDown, 200.0f, 0.0f));  // not an arte
+        for (std::uint32_t i = 0; i < 0x28u; i += 4u) tox2Write32(base, kRecordOfHit + i, 0u);
+        tox2Write32(base, players[0] + 0x14u, 3u);
+        frames(3u, 10);
+    }
+    tox2::setPvpLocalVsDuel(false);
 }
 
 // Between two rounds a standing fighter shows a pose instead of the stance, and takes the stance again afterwards.
@@ -5308,10 +7968,17 @@ int main() {
     posesTakeThePlaceOfTheStance();
     fieldHudTasksFollowTheToggle();
     heldFieldStartsNothing();
-    versusFieldHasNoEnemies();
+    theStoryIsKeptDuringVersus();
+    menusShowTheButtonThatConfirms();
+    versusHasNoFieldEnemies();
     duelBeginsWithoutLeftovers();
     moreCostumePacksThanSixteen();
     duelsDoNotAskTheSave();
+    duelsHaveNoChromatus();
+    superMeterInADuel();
+    battleMenuOpensOurArteSelect();
+    muzetsSpellsGoByHerHp();
+    mysticArteOutOfAnArcaneArte();
     loaderDirectUnderLock();
     loaderStagingPath();
     decoderSetDataUnderLock();

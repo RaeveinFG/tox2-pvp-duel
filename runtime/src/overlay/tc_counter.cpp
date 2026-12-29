@@ -2,13 +2,12 @@
 
 #include <cmath>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <numbers>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "core/host_file.h"
 #include "core/log.h"
 
 namespace tox2 {
@@ -77,9 +76,8 @@ void drawSweptSign(ImDrawList* draw, const TcPictures& pictures, ImVec2 middle, 
 }  // namespace
 
 std::optional<RgbaImage> readTcPictures(const std::filesystem::path& folder) {
-    std::ifstream file(folder / kTcCounterPictures, std::ios::binary);
-    if (const std::vector<std::uint8_t> png{std::istreambuf_iterator<char>(file), {}}; !png.empty()) {
-        if (std::optional<RgbaImage> own = decodePngRgba8(png, kMaxSide); own && isSheet(*own)) return own;
+    if (const auto png = host::readFile(folder / kTcCounterPictures); png && !png->empty()) {
+        if (std::optional<RgbaImage> own = decodePngRgba8(*png, kMaxSide); own && isSheet(*own)) return own;
         logWarn("VERSUS: {} is no sheet of {} by {} parts, the drawing of the program takes its place",
                 kTcCounterPictures, kTcSheetWidth, kTcSheetHeight);
     }

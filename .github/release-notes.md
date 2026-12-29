@@ -1,54 +1,43 @@
-# Xillia 2 Versus v1.5.2
+# Xillia 2 Versus v1.6.0
 
-**Happy holidays, everybody!** Thank you for playing, for testing and for every bit of feedback. This is our present for you: a camera made for duels, the same fighter on both sides, and different music in every match. Everything from the versions before is in here too, and listed further down.
+**Easier to get in.** One copy of the game is enough now, North American or Japanese, and the launcher does the rest.
 
-## New in v1.5.2
+## New in v1.6.0
 
-- **Every move is a commitment now,** for every fighter and for the CPU too. If it hits, everything can follow, as before. If it gets blocked, your next attack or arte still comes, but no step, jump or guard. If it touches nobody, it runs to its end; only out of a missed normal attack you can step. And a step only chains into another one in the same direction: to turn around, you recover first. The table is further down, under **Rules of a duel**.
-- **A camera made for duels,** modelled on the battle camera of Tales of Hearts R. It stands beside the fight and always keeps both fighters in the picture, instead of following player 1. It turns calmly, does not zoom in close combat, and holds its direction while somebody runs freely. Every round starts with player 1 on the left.
-- **The same fighter on both sides.** Jude against Jude, Ludger against Ludger, each with their own HP, artes, costume and weapon skin. Ludger and Yuri can meet now as well.
-- **Different music in every match.** Each match picks one of 22 battle songs of Xillia 1 and 2, and online both players hear the same one. If you own the Tales costume packs that bring a song with them, those songs join in.
-- **A last word at every K.O.** The fighter who goes down says a line, on top of the cry the game already had.
-- **Milla and Leia move 15 % faster.** They have the skill Dash now, like Jude and Ludger. Yuri runs as fast as Jude, no longer as fast as Ludger.
-- **The Artes page has the new look:** portrait, loadout, weapon picture, and the element and TP of every arte.
-- **No more enemies in the way.** In Versus the field behind the menus is free of them. The only one left is a chicken, well hidden in the arena: without an enemy the game would end the fight at once. For the story, pick **Vanilla**. There everybody is still in their place.
-- **More room for every fight.** The game now clears out the files it no longer needs before a fight loads. In Ludger against Milla, 24 MB stay free instead of 3.
-- **More costume packs.** With more than 16 of them the game didn't start. Now it does, tried with 24.
-- **No swimsuits in Versus,** for any fighter. Your story mode keeps every costume you own.
-- **Our gear is the icon** of the game and its shortcut.
-- **Yuri has his own K.O. cry.** Make him again with the new **fighter-maker.zip** below.
-- **Online, both players need v1.5.2.** It does not play against v1.5.1, because the fight itself has changed.
+- **The North American copy works** (BLUS31397), in English from the start. You don't need a Japanese copy or a text patch any more. The Japanese copy (BLJS10188) works as before.
+- **Pick your copy, press Play.** The launcher looks for your copy by itself, asks one question and builds the game. It also gets the PS3 system software it needs, straight from Sony's own update server.
+- **No save needed.** New to the game? Open **Versus** on the title and fight. If you have a save, it is used as before.
+- **Super meter.** TP is your meter in a duel. You start a match with 50, and your hits fill it. Light artes are free, strong ones cost TP.
+- **Mystic artes** for Jude, Milla, Alvin, Elize, Rowen, Leia, Gaius and Muzet. They cost 200 TP: keep Cross held while an arcane arte hits.
+- **Knocked down means down.** Nobody recovers any more after a mystic arte, or after an arte that knocks you down or launches you straight up. See **Recovering** under **Rules of a duel**.
+- **Arcane artes can be picked** on the Artes page, for every fighter. They are the way into a mystic arte.
+- **Going forward pays.** While you walk or run towards your opponent, AC come back three times as fast as in any other direction. A step out of a normal attack costs 1 AC now.
+- **One start for story and Versus.** The game starts as the normal story game, with every enemy in its place. **Versus** on the title opens the 1v1 modes.
+- **A `mods` folder.** A fighter that comes in one file (`.fighter`) goes into the folder `mods` in your game folder, and is there at the next start. Take the file out, and the fighter is gone again. Online both players need the same fighter files; the **Roster Sync ID** on the title shows whether they are.
+- **Costume DLC in both games.** The launcher takes your own decrypted Japanese DLC for the North American game too, with English names by Raven.
+- **The CPU uses its artes** with every fighter. Before, only Ludger did.
+- **Arte names on the screen:** the arte each player uses is shown next to their life bar. You can switch it off in Training.
+- **Every Versus page has the look of the game's own menus** now, the online pages and the training setup too.
+- **Cross confirms and Circle goes back** everywhere outside of a fight, in the story too.
+- **Fixed:** player 2 could not turn around before an attack, a call from Nova could block a match, and Ludger could change into his other form in a duel.
+- **Online, both players need v1.6.0 and the same kind of copy,** both North American or both Japanese. It does not play against v1.5.2, because the fight itself has changed.
 
-**How to get it:** if you have v1.5.1, start Versus from its shortcut and say **Yes** to the update. Everybody else follows the steps under Install.
+**How to get it:** if you have v1.5.1 or v1.5.2, start Versus from its shortcut and say **Yes** to the update. Everybody else downloads **tox2-pvp-launcher.exe** below.
 
-## Play as Yuri (optional)
+### From the versions before
 
-![Yuri's wolf hits Jude in Training](https://raw.githubusercontent.com/RaeveinFG/tox2-pvp-duel/main/images/yuri-wolf.png)
+- **Every move is a commitment,** and steps only chain in the same direction. The tables are further down, under **Rules of a duel**.
+- **A camera made for duels,** modelled on the battle camera of Tales of Hearts R. It keeps both fighters in the picture.
+- **The same fighter on both sides,** each with their own HP, artes, costume and weapon skin.
+- **Different music in every match,** out of 22 battle songs of Xillia 1 and 2. Online both players hear the same one.
 
-Yuri Lowell can join Versus, made on your own PC from your own copy of Tales of Vesperia:
+## Yuri and Ines
 
-1. Download **fighter-maker.zip** below and unzip it.
-2. Close the game and double-click **make-yuri.cmd**. Wait a few minutes.
-3. Start Versus and pick Yuri.
+Both have been worked on a lot since v1.5.2. The new Fighter Maker for them is still being finished and comes as an update. It will make them on your own PC, from your own copies of their games, and no game files will be in it. All other fighters work without them.
 
-**You need** your own *Tales of Vesperia: Definitive Edition* installed in Steam, and your Xillia 2 DLC with Jude's Yuri costume (pack 111). The tool finds both games by itself and only reads them.
+The files it makes go into the `mods` folder, which is there already. **Please never share the files it makes** (they end in `.fighter`). They are made from your own games and stay on your own PC. Everybody makes their own.
 
-**No game files are in the tool.** The Yuri it makes comes from your copies, so keep him on your own PC: please don't upload or share the finished folder.
-
-**Online,** he can be picked when both players have made him with the same version of the tool. All other fighters work without him.
-
-**What is in the ZIP:** small text files that anybody can open and read first, and no .exe. The first time, it gets a small Python (29 MB) from python.org and pypi.org into its own folder and checks each file before using it. It sends nothing, and it doesn't touch a Python you already have. Because it comes from the internet, Windows may ask before it starts it. SHA-256 of the ZIP: `d0b4abcc14fc84874c90e8e7c2082c0c92acfdfd55c627b82465316faa91e48e`
-
-## Ines joins v1.5.2 (optional)
-
-![Ines starts her water tornado next to Yuri in Training](https://raw.githubusercontent.com/RaeveinFG/tox2-pvp-duel/main/images/ines-tornado.png)
-
-**Ines Lorenzen from Tales of Hearts R** is the new guest fighter of this version, with 20 artes of her own, her own water and ice effects, and the Chase Link.
-
-- **v1.5.2 is ready for her.** The Fighter Maker that builds her is still being finished. It will appear on this page, and you won't need another game update for her.
-- **You make her on your own PC,** from your own copy of Tales of Hearts R, like Yuri. No game files will be in the tool.
-- **Want to be ready?** With [Tales of Hearts R Recomp by joao-rab](https://github.com/joao-rab/tales-of-hearts-r-recomp) you can play your own copy on PC until then. It comes without game files, too.
-- **She is optional.** All other fighters work without her.
+If you have made Yuri with v1.5.2 and play the Japanese copy, he still works, the way he was then.
 
 ---
 
@@ -56,29 +45,24 @@ Yuri Lowell can join Versus, made on your own PC from your own copy of Tales of 
 
 **Play online, train properly, and fight on even ground.** Matches over the internet, a training mode with recordings and a frame meter, the same fighters for everybody no matter what your save looks like, and new pages in the look of the game's own menus.
 
-**No game files, game text or game art are included.** You need your own copy of the game. Names, menu pieces and weapon pictures are read from it while you play. Pick **Vanilla** at the start for the normal game, or **Versus** for the 1v1 modes.
+**No game files, game text or game art are included.** You need your own copy of the game. Names, menu pieces and weapon pictures are read from it while you play. The game starts as the normal story game, and **Versus** on the title opens the 1v1 modes.
 
 ## Install
 
-1. Download **tox2-pvp-launcher.exe** below and double-click it.
-2. Pick your own copy of the game, the same files as for the versions before. The launcher builds the game from them. If you had one of those, it offers to use the same files again.
-3. The game goes to a separate `tox2-pvp` folder, with its own saves in `%LOCALAPPDATA%\tox2-pvp`. Your normal install and saves are not touched; on the first run the saves start as a copy of your normal ones.
-4. **Updates come by themselves:** the desktop shortcut looks for a newer version before it starts the game and asks you first. **No** just starts the game. Nothing about you or your PC is sent.
+**You need** your own copy of Tales of Xillia 2 for the PS3, North American (BLUS31397) **or** Japanese (BLJS10188), decrypted, as a folder or an `.iso`. A game folder that runs in RPCS3 is fine. The launcher can't decrypt a copy. You also need 64-bit Windows 10 or 11, a graphics card with Vulkan 1.3, and about 10 GB of free space while it builds.
 
-Check the download against `SHA256SUMS.txt`.
+1. Download **tox2-pvp-launcher.exe** below and double-click it. Windows doesn't know it yet: click **More info**, then **Run anyway**.
+2. If it doesn't find your copy by itself, pick it: open its folder, or choose the `.iso`.
+3. Press **Accept and build**. It downloads between 1 and 1.4 GB the first time and then builds the game. If Windows asks for permission in between, that is for your controller.
+4. Press **Play**, and pick **Versus** on the title.
 
-### New to the game? Make one save first
+Next time, use the shortcut on your desktop. Leave your copy of the game where it is, because the game reads from it.
 
-Versus starts its fights from a save of the story. Any save will do, and you only have to make one once. The first place to save is about six minutes in:
-
-1. Pick **New Game**. On the settings page press **Start** and say yes.
-2. Run up to Julius, hit him a few times and let him beat you. The story needs you to lose this one.
-3. Skip the scenes with **Start** (second entry, yes). At a choice press **L1** or **R1**; it does not matter which.
-4. Say no to the tutorial and beat the two birds.
-5. Walk to the glowing save point right next to you, close its explanation and save there with Cross.
-6. Return to the title with **Start** (last entry, yes) and open **Versus**.
-
-In every yes/no question the upper entry is yes. The Versus menu shows these steps too while there is no save. To go on with the story later, pick **Vanilla** at the start: it uses the same saves.
+- The game goes to a separate folder next to your copy, `tox2-pvp`, or `tox2-pvp-usa` for the North American one. Your saves for it are in a folder of the same name in `%LOCALAPPDATA%`. Your normal install and saves are not touched. If you already play the Japanese game with TOX2-recomp, a copy of those saves comes along.
+- **Which copy?** The North American game is in English at once. The Japanese one has Japanese text, and only if you own both copies the launcher puts the English text of your North American one into it, as before. That takes about 3 GB more. If it finds both, it proposes the Japanese one; **Use another copy** takes the other.
+- **Your own costume DLC:** drop its decrypted folder on the launcher, together with your copy. Both games take it.
+- **Updates come by themselves:** the desktop shortcut looks for a newer version before it starts the game and asks you first. **No** just starts the game. Nothing about you or your PC is sent.
+- Check the download against `SHA256SUMS.txt`.
 
 ---
 
@@ -89,7 +73,7 @@ In every yes/no question the upper entry is yes. The Versus menu shows these ste
 - **Train while you wait:** practise alone and get asked in the middle of it.
 - **Nobody sees an address.** Players meet through a relay, or directly in the same home network. No address is shown on any page or written to any log.
 - The game picks the input delay by itself and shows ping and delay at the bottom of the screen.
-- Everybody needs **this same version** of Versus and an unmodified copy of the game. The lobby says what differs.
+- Everybody needs **this same version** of Versus, the **same kind of copy** (both North American or both Japanese) and an unmodified game. Somebody with another version or the other kind of copy shows up as "other version".
 - The relay is free and shared by everybody, enough for about four hours of matches a day in total. It starts afresh at 00:00 UTC. Matches in the same home network do not count.
 - Online play has no rollback yet: when a button arrives too late, the fight waits for it for a moment.
 
@@ -99,9 +83,9 @@ In every yes/no question the upper entry is yes. The Versus menu shows these ste
 - Pick **level 50 or 100**. The gear follows from the fighter and the level.
 - **Weapons are looks only:** choose any of the fighter's weapons as a skin. Costumes too, with your own DLC.
 
-## New look
+## Look and sound
 
-- The **Versus menu** and the **fighter select** now look like the game's own menus.
+- The Versus pages look like the game's own menus.
 - Each fighter is shown with a **picture of their weapon**, which changes with the skin you pick.
 - New match HUD and round ribbon.
 - After every K.O. the winner plays a victory pose, the loser gets up, and both start the next round from their places.
@@ -112,15 +96,16 @@ Hold **Select** (keyboard: **F2**) in Training to open the settings. **L3 + R3**
 
 - **The dummy** stands or jumps, guards (always, after the first hit, or at random), steps back and recovers in the air.
 - **Record moves:** play something in as the dummy, in three slots. It repeats it, or uses it as an answer after a hit, after a guard or when it gets up.
-- **Frame meter**, **attack data** and **input history**, each on its own switch.
+- **Frame meter**, **attack data**, **input history** and **arte names**, each on its own switch.
 - **Online Delay** lets your buttons arrive late, as over a connection.
+- **Super Meter:** full after a reset, always full, or as in a match.
 - HP, damage, TP and AC settings, and **Change fighters** without leaving Training.
 
 ---
 
 ## Rules of a duel
 
-**Hit, blocked or missed** (new in v1.5.2)
+**Hit, blocked or missed**
 
 What can come out of your move before it is over. **Yes** means at the usual moment, as before.
 
@@ -134,26 +119,70 @@ What can come out of your move before it is over. **Yes** means at the usual mom
 - A strong attack is Circle with L1. Circle with a direction is a normal attack.
 - One real hit is enough, also when the opponent blocks the rest of the move.
 - A wave or a ball counts when it reaches the opponent, not when it leaves your hand.
+- A step out of a normal attack costs 1 AC, whether the attack hit or not. Without AC there is no step (new in v1.6.0).
 - After the step out of a missed normal attack, your next attack or arte has to wait for 12 frames. Press it earlier, and it comes right after them.
 - An attack or arte you press in the middle of a missed move is forgotten. Press again when it is over.
 
-**Steps** (new in v1.5.2)
+**Steps**
 - A step goes straight into the next one in the same direction, forward or back.
 - To go the other way, you recover for 12 frames after the step, or after the landing of a step back. Only an attack or an arte gets you out of that sooner.
 
 **AC**
 - It starts at 6 and grows by 2 for each round you have lost.
-- A point comes back in 0.8 s standing and in 3.6 s moving; a little slower from 0. It does not come back during your own attacks, while the opponent blocks them, or while you block in the air.
+- A point comes back in 0.8 s standing, in 1.2 s walking or running towards the opponent (new in v1.6.0) and in 3.6 s moving any other way; a little slower from 0. While your attacks hold the opponent, going towards them counts as any other way. It does not come back during your own attacks, while the opponent blocks them, or while you block in the air.
 - A critical hit gives +1 AC, once per combo.
+- Strong artes cost the same 1 AC as every other arte.
 
-**TP**
-- 250 at level 50 and 400 at level 100. Elize, Rowen and Muzet have 20 % more.
-- Every round starts with full TP. It does not come back by waiting: normal attacks and perfect dodges give it.
+**TP, your super meter** (new in v1.6.0)
+- You start a match with 50 TP and keep what is left from round to round. The bar holds 250 at level 50 and 400 at level 100, 20 % more for Elize, Rowen and Muzet.
+- It does not fill by waiting. These fill it:
+
+| What you do | TP |
+| --- | --- |
+| each hit of a normal or strong attack | 4 (blocked 2) |
+| a free arte that hits, once per combo | 6 (blocked 3) |
+| a hard knockdown, once per combo | 7.5 |
+| a perfect dodge: getting past the opponent while they attack | 14 |
+| getting hit | 2 for the first hit of a combo, less for each later one |
+
+- Light artes are free. Strong ones cost 25, 30, 40 or 50 TP, and the Artes page shows the price. They don't fill the bar.
+
+**Mystic artes** (new in v1.6.0)
+- They cost 200 TP and empty the bar. The price of the arcane arte before it counts as a part of the 200.
+- Use an arcane arte and keep **Cross** held for at least a second while it hits. It then goes over into the mystic arte. With a spell, tap Cross first, and hold it again once the spell is out.
+- Once per combo. If the arcane arte is blocked, nothing comes and the 200 TP stay.
+- Every one does the same damage: 38 % of the opponent's full HP.
+- No AC come back while it is shown, for either of you. Afterwards both stand as at the start of a round.
+- Jude, Milla, Alvin, Elize, Rowen, Leia, Gaius and Muzet have one. Ludger has none, and the CPU never uses one.
+
+| Fighter | Arcane artes, with their TP |
+| --- | --- |
+| Jude | Maxwell 30, Recumbent Wolf 40, Rampaging Dragon 50, Shattering Demon Fist 50 |
+| Milla | Cloud Pierce 40, Overdrive 40, Luminous Chamber 50 (a spell) |
+| Alvin | Hell Fryer 50, Legacy 50 |
+| Elize | Ignite Terror 50 (a spell) |
+| Rowen | Tidal Wave 50 (a spell) |
+| Leia | Eagle's Rage 40, Soulstoke Spin 50 |
+| Gaius | Blade of Heaven 50, Dragon's Maw 50 |
+| Muzet | Elemental Hymn 40, Gravity Well free (a spell) |
 
 **Combos**
 - Each arte can be used once per combo.
-- The second knockdown of a combo is a hard one: nothing hits until the fighter is up again.
+- The second knockdown of a combo is a hard one: nothing but a mystic arte hits until the fighter is up again.
 - No damage counts between two rounds.
+
+**Recovering** (new in v1.6.0, the same for every fighter)
+
+| The arte | Can you recover, in the air or on the ground? |
+| --- | --- |
+| only pushes you away | yes |
+| launches you up and away | yes |
+| launches you straight up, like Swallow Fury, Sun Spark or Cyclone | no |
+| knocks you to the ground, or slams you down out of the air | no |
+| is a mystic arte | no, it ends in a hard knockdown |
+
+- Once one hit of an arte has done that, it counts until the end of that arte, whatever its last hit does.
+- Normal and strong attacks let you recover as before.
 
 **Hits, healing and ailments**
 - Hits from behind do less damage than before.
@@ -166,11 +195,13 @@ What can come out of your move before it is over. **Yes** means at the usual mom
 
 - **Everybody:** both players push each other equally, and a fighter who attacks holds their ground.
 - **Jude, Milla, Rowen, Leia, Muzet:** their first normal attack comes out faster.
+- **Milla and Leia** have the skill Dash and move 15 % faster, like Jude and Ludger.
 - **Milla:** her homing wind ball catches a launched opponent. Charged Splash pulls the opponent in.
 - **Alvin:** his charge is faster and can be cancelled with a step. It comes out of every arte, also out of one that missed; after a miss or a block, the step out of it waits until that arte would have been over. He stores two charges at level 50 and three at level 100. Demon Inferno, Cross Cleave and Boilermaker do half damage.
 - **Gaius:** both strong attacks can be cancelled with a step once they hit, the one to the side also before it hits, as a feint. Swallow Fury locks Demonic Wrath out of the same combo. Divine Ascension takes three hits without a flinch; the fourth, or a strong attack to the side, breaks it. He does 5 % less damage, Incineration Wave 9 % less on top. Damage Reflect is off.
 - **Ludger:** the second artes work, by holding the button.
 - **Leia:** Tempest Spiral no longer slides her to the side.
+- **Muzet** (new in v1.6.0): with 35 % of her HP or less, her spells do 25 % more damage. Soul Absorption takes TP from the opponent and gives them to her, and its last hit holds the opponent long enough for her to act first.
 - **Binding Sphere** always staggers instead of sometimes knocking down.
 - **Rowen and Leia** have their own artes again on the arte page; their lists were swapped.
 - Healing and support artes always go to the one who uses them.
@@ -179,31 +210,35 @@ What can come out of your move before it is over. **Yes** means at the usual mom
 
 - **16 places for every fighter:** 8 plain and 8 with L1. Ludger has 8 per weapon.
 - Artes on the **right stick** work for every fighter, not only for Ludger.
-- **Cross** confirms and **Circle** goes back in all Versus menus.
+- **Cross** confirms and **Circle** goes back in all menus.
 - **Forfeit:** hold L3 + R3 for 2 s in a match.
-- Hold **Select** in the field to open the Versus menu.
+- Did you open your save through **Versus**? Then hold **Select** in the field to bring the Versus menu back.
 
 ## Fixed
 
+- Player 2 could not turn around before an attack (new in v1.6.0).
+- A call from Nova could block a match (new in v1.6.0).
+- Ludger could change into his other form in a duel (new in v1.6.0).
 - A K.O. blow ignored all Versus damage cuts, so fights ended far too early.
 - A match could hang when somebody was knocked out with sealed skills.
 - Blocked elemental hits filled the ailment meter.
 - A button pressed between the opening logos could freeze the game.
 - An enemy or the phone could start behind the Versus pages and leave a black screen after the match.
 - Hidden enemies got in the way of the fighters.
-- Yuri, played by the CPU or on Auto, could change to Ludger's hammer or guns and use attacks that are not his.
 
 ---
 
 ## Known issues
 
-- An arte you clear during a duel can be missing from the game's own list until the duel is over.
+- **North American against Japanese online** is not possible. Both players need the same kind of copy.
+- **The North American game is new.** Versus has been tested with it, offline and online. Nobody has played its story to the end yet.
+- With the Japanese copy alone the story and the arte names are in Japanese. The Versus pages are in English.
+- The new launcher has only been tried on a few PCs. If it stops, run it again: it goes on where it was.
 - The very first start is slower for a minute or two while the graphics are prepared.
-- The best-of question, the training setup and the online pages still have the older look.
 
 ## Credits
 
-- **Raven:** menu art, icons, HUD layout, round ribbon, gear sets.
+- **Raven:** menu art, icons, HUD layout, round ribbon, gear sets, English DLC text.
 - **RaeveinFG:** testing, ideas, balance, HUD pack and menu pieces.
 - **RC (Rays-Claude):** costume and model research, wardrobe contributions.
 - **Tales of Hearts R Recomp, by joao-rab:** the recompilation of Tales of Hearts R.
@@ -212,10 +247,12 @@ What can come out of your move before it is over. **Yes** means at the usual mom
 - **yuias:** TOX2-recomp, the recompilation this mod is built on.
 - **Fonts:** Cinzel and Inter (SIL Open Font License 1.1).
 
+**Thank you to V and the Rays Preservation community,** who keep Tales of the Rays alive. [Visit them on Discord](https://discord.gg/frbbaP4KB).
+
 ## Why Xillia 2?
 
 Because Xillia already has a timeline and multiverse thing going on. Versus fights across fractured timelines fit that world like it was made for it — honestly it was a no-brainer pick. No spoilers, but if you know, you know.
 
 ## What comes next
 
-Plans, not promises: rollback for online play, an easier way into the Fighter Maker, the other pages in the new look, an announcer, and ranked matches.
+Plans, not promises: the Fighter Maker for the new Yuri and for Ines, rollback for online play, an announcer, and ranked matches.

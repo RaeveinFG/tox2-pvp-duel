@@ -25,24 +25,33 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "core/arte_commands.h"
+#include "core/burst_arte.h"
+#include "core/guest_scene.h"
+#include "core/guest_voice.h"
+#include "core/region.h"
+#include "core/scene_look.h"
 
 namespace tox2 {
 
 inline constexpr const char* kYuriFolder = "localvs-yuri";
 
 // Yuri is not the only guest there can be: any folder kGuestFolders + id with a kGuestAbout in it is one, made the same
-// way. The program holds the files of one of them, chosen at its start, or of two that were made to go together (see
-// GuestFighter::with): their hits, texts and sounds are in tables the game reads only once. The names below say Yuri,
-// who was the first one, for whichever guest that is; what belongs to him alone asks for GuestFighter::isYuri().
+// way. Such a folder can also come in one file, mods/ID.fighter (core/fighter_packages.h), which goes first when both
+// are there. The program holds the files of one of them, chosen at its start, or of two that were made to go together
+// (see GuestFighter::with): their hits, texts and sounds are in tables the game reads only once. The names below say
+// Yuri, who was the first one, for whichever guest that is; what belongs to him alone asks for GuestFighter::isYuri().
 inline constexpr std::string_view kGuestFolders = "localvs-";
 inline constexpr std::string_view kYuriId = "yuri";
 // About a guest other than Yuri, one "key=value" a line: name, note (up to two lines for the character select) and run,
@@ -120,10 +129,20 @@ struct GuestFighter {
     std::string with;
     std::uint32_t with_tables = 0;
 
+    // Where their files are when they come in a fighter file, the "folder" in it.
+    std::filesystem::path packaged;
+
     bool isYuri() const { return id == kYuriId; }
-    std::string folder() const { return std::string(kGuestFolders) + id; }
+    std::filesystem::path folder() const {
+        return packaged.empty() ? std::filesystem::path(std::string(kGuestFolders) + id) : packaged;
+    }
 };
-// Every guest whose folder is there, Yuri first.
+// A file of theirs, empty when there is none. Everything that reads one goes through here, because a folder inside a
+// fighter file is not one for the C++ library.
+std::vector<std::uint8_t> readGuestFile(const GuestFighter& guest, std::string_view name);
+// The same for a list, to be read line by line. It tests as false when there is none.
+std::istringstream openGuestText(const GuestFighter& guest, std::string_view name);
+// Every guest whose folder or fighter file is there, Yuri first.
 std::vector<GuestFighter> guestFighters();
 // The one with that id, else the first; nothing when there is none.
 std::optional<GuestFighter> chooseGuest(std::span<const GuestFighter> guests, std::string_view id);
@@ -132,9 +151,17 @@ std::optional<GuestFighter> chooseGuest(std::span<const GuestFighter> guests, st
 bool hasHairModel(const GuestFighter& guest);
 // The number of the tables in a guest's folder that the game reads once, at its start. Another table, another number.
 std::uint32_t startTablesNumber(const GuestFighter& guest);
+// So many files the guests of a run can add to the game's list of its files. They take the places of the texts in four
+// languages that this release never reads.
+inline constexpr std::size_t kGuestFilePlaces = [] {
+    std::size_t places = 0;
+    for (const Region::UnreadTexts& texts : kRegion.unread_texts) places += texts.files;
+    return places;
+}();
 // Who is in the program when it starts with `chosen`: that guest alone, or two who go together, the one that the
-// other's tables are made from first.
-std::vector<GuestFighter> guestsOfRun(std::span<const GuestFighter> guests, const GuestFighter& chosen);
+// other's tables are made from first. Two whose files do not all find one of the `places` do not go together.
+std::vector<GuestFighter> guestsOfRun(std::span<const GuestFighter> guests, const GuestFighter& chosen,
+                                      std::size_t places = kGuestFilePlaces);
 inline constexpr std::size_t kMostGuests = 2;
 // The guests of this run of the program, at least one: Yuri when no folder is there. yuriAvailable() says whether they
 // can be picked. Below, `guest` is a place in this list.
@@ -153,13 +180,17 @@ inline constexpr const char* kYuriPortrait = "portrait.png";
 // More words of that kind: "range=150" is how close he runs to the opponent before it starts, "weapon=0" makes an arte
 // of Ludger's hammer or guns one of his swords, "stun=0" keeps its hits from stunning, and "of=505" makes it the
 // altered version of another of his artes (attack number in hex); it may stand there more than once, for a version that
-// belongs to several artes.
+// belongs to several artes. "burst=1" to "burst=5" make it a burst arte (core/burst_arte.h).
 inline constexpr const char* kYuriArtes = "artes.txt";
 inline constexpr std::uint8_t kYuriArteOnNoButton = 16;
 // What the hits of his artes do to a fighter who is in the air, one per line: the number of the hit record (hex), push
 // and lift in units a second, and for a hit that draws them up the height above the attacker that it draws them to.
+// "level=55:15" stands for a lift that has them 55 above the attacker's place 15 frames later.
 // Optional; it belongs to the hit table next to it.
 inline constexpr const char* kYuriAirHits = "air.txt";
+// The lines they speak with their own voice, by motion and frame (core/guest_voice.h). Optional: without it Yuri speaks
+// with Ludger's voice. With it the lines that the game asks for ("Damage_01") are theirs too, by the same label.
+inline constexpr const char* kGuestLines = "voice.txt";
 // The swords he can hold, one per line: the number of its model (see yuriSwordModel()) and its name. He starts with the
 // first one. Optional.
 inline constexpr const char* kYuriSwords = "swords.txt";
@@ -168,6 +199,19 @@ inline constexpr const char* kYuriSwords = "swords.txt";
 inline constexpr const char* kYuriSwordPictures = "swords.png";
 // The pictures of the mark of a chase, see overlay/chase_mark.h.
 inline constexpr const char* kChaseMarkPictures = "chase-mark.png";
+// The picture of the cut-in of Yuri's mystic arte and the list of how it moves (core/cut_in.h). Optional, both or none.
+inline constexpr const char* kCutInPicture = "cut-in.png";
+inline constexpr const char* kCutInList = "cut-in.txt";
+// A mystic arte that is one long scene of its own: what happens when (core/guest_scene.h). Without it "mystic=1" is
+// Yuri's (core/savage_wolf.h). Its cut-in has the frames of the whole arte, with everything else that is drawn over the
+// picture.
+inline constexpr const char* kGuestScene = "mystic-scene.txt";
+// The shots of the camera during Yuri's bursts and his mystic arte, and where that arte has him when
+// (readGuestCamera() in core/burst_camera.h). Optional: without it the picture keeps the duel's camera, and the mystic
+// arte does not start.
+inline constexpr const char* kGuestCamera = "camera.txt";
+// How the picture looks during that arte (core/scene_look.h). Optional.
+inline constexpr const char* kSceneLook = "scene-look.txt";
 
 // The archive's hash of a file name with its extension ("CHR_RUT_500.TOMDLB"); letter case does not matter.
 std::uint32_t archiveNameHash(std::string_view name);
@@ -219,7 +263,15 @@ struct YuriArte {
     ChaseMove chase = ChaseMove::None;
     // The artes this one takes the place of while R2 is held; empty: not an altered arte.
     std::vector<std::uint16_t> altered_from;
+    // "burst=1" to "burst=5": the burst arte of that element (core/burst_arte.h), which only its own trigger brings.
+    std::optional<BurstElement> burst;
+    bool mystic = false;  // "mystic=1": their mystic arte, which only its own trigger brings
 };
+// Whether an arte is one to pick and to put on a button. Altered artes, bursts, mystic artes and the moves of a chase
+// are not (RaeveinFG, 2026-12-27).
+inline bool isRegularArte(const YuriArte& arte) {
+    return arte.altered_from.empty() && !arte.burst && !arte.mystic && arte.chase == ChaseMove::None;
+}
 // The artes of kYuriArtes; a line that does not read as one is left out.
 std::vector<YuriArte> readYuriArtes(std::size_t guest = 0);
 // The altered version of `attack` among `artes`; null when it has none.
@@ -238,16 +290,6 @@ struct YuriSwordPicture {
 std::vector<YuriSword> readYuriSwords(std::size_t guest = 0);
 // The name of the model with that number, 900 to 999: WPN_SWO_918_RUT. The game's own numbers end at 525.
 std::string yuriSwordModel(std::uint32_t number);
-
-// What makes an altered arte break the limits on ground hits, knockdowns and launches, for one more AC. RaeveinFG tries
-// the first one and keeps the second as the fallback (2026-12-23); the line "limits opener" in kYuriArtes picks it.
-enum class LimitBreak {
-    BothTriggers,  // L2 held together with R2
-    Opener,        // a regular arte opened the combo; after an altered opener the whole combo keeps to the limits
-};
-LimitBreak readYuriLimitBreak(std::size_t guest = 0);  // from the file
-// The one in force, read when his artes went into the arte table.
-LimitBreak yuriLimitBreak(std::size_t guest = 0);
 
 // Whether a number belongs to a guest of this run, and Ludger's number for it; any other number stays.
 bool isYuriNumber(std::uint32_t attack);
@@ -295,6 +337,17 @@ std::string yuriTextKey(std::string_view key);
 std::uint32_t yuriAlteredArte(std::uint32_t attack);
 bool yuriArteAltered(std::uint32_t attack);
 bool yuriArteStuns(std::uint32_t attack);
+// The burst arte of that element while Yuri fights, the plain one where his folder has none of it; 0 without either.
+std::uint32_t yuriBurst(BurstElement element);
+bool isYuriBurst(std::uint32_t attack);
+// The mystic arte of that guest while they fight, 0 where their folder has none.
+std::uint32_t guestMystic(std::size_t guest);
+bool isGuestMystic(std::uint32_t attack);
+// The scene that it is while they fight, null where their folder has none (kGuestScene).
+std::shared_ptr<const GuestScene> guestScene(std::size_t guest);
+// What their kGuestCamera has while they fight, null without it.
+struct GuestCamera;
+std::shared_ptr<const GuestCamera> guestCamera(std::size_t guest);
 // The number of a move of the chase while that guest fights, else 0. There is no link without warp and Finisher.
 std::uint32_t guestChaseMove(ChaseMove move, std::size_t guest = 0);
 
@@ -304,11 +357,27 @@ struct AirHit {
     float lift = 0.0f;  // below 0 the hit strikes the fighter down
     // The hit draws a fighter who is lower up to this height above the attacker, see drawnLift() in versus_rules.h.
     std::optional<float> draws_to;
+    // The hit brings the fighter to a height above where the attacker is now, in so many frames, wherever they are:
+    // also from the ground, if the hit lifts whoever stands. See levelLift() in versus_rules.h.
+    struct Level {
+        float height = 0.0f;
+        std::uint32_t frames = 0;
+    };
+    std::optional<Level> level;
     // The hit passes over whoever stands on the ground, as if it did not reach them ("air" at the end of the line).
     bool only_in_air = false;
+    // The hit passes over whoever lies on the ground ("standing" at the end of the line).
+    bool not_lying = false;
 };
 // While he fights: what the hit record does in the air. None for a record that kYuriAirHits leaves
 // out.
 std::optional<AirHit> yuriAirHit(std::uint32_t record);
+// Whether that guest has lines of their own in the fight, and the one that comes in this battle frame, see
+// Speech::frame(). `attack` is by Ludger's numbers.
+bool guestHasLines(std::size_t guest);
+std::optional<VoiceLine> guestLineNow(std::size_t guest, Speech& speech, std::uint32_t attack, std::uint32_t motion,
+                                      float time, std::uint32_t draw);
+// The next frame of `look` by that guest's list, see SceneLook::frame().
+PictureLook guestLookNow(std::size_t guest, SceneLook& look, std::uint32_t motion, float time);
 
 }  // namespace tox2

@@ -92,8 +92,8 @@ private:
 inline constexpr bool kMissHoldsGuard = true;
 
 // An attack that has only been blocked goes on into the next attack or arte, but no step and no jump comes out of it
-// (RaeveinFG, 2026-12-26: "should artes and normals on block not be stepped cancelled either?"). This one says whether
-// nobody can guard out of it, either, for the same reason as above: a step could follow the guard.
+// (RaeveinFG, 2026-12-26). This one says whether nobody can guard out of it, either, for the same reason as above: a
+// step could follow the guard.
 inline constexpr bool kBlockHoldsGuard = true;
 
 // Whether the attack a fighter is in has touched the opponent, as a hit or as a blocked one. Until it does, nothing
@@ -116,6 +116,8 @@ public:
             std::ranges::rotate(earlier_, earlier_.end() - 1);
             earlier_[0] = attack_;
         }
+        // A spell that comes out of an attack begins with its cast.
+        began_ = begins || (isAction(action, ActorAction::Cast) && !isAction(action_, ActorAction::Cast));
         if (begins || !attacks) touched_ = hit_ = false;
         action_ = action;
         action_frame_ = action_frame;
@@ -131,10 +133,15 @@ public:
         hit_ |= !blocked;
     }
 
+    // Whether an attack or a cast has begun in this frame.
+    [[nodiscard]] constexpr bool began() const { return began_; }
     // Whether the running attack has touched nobody so far.
     [[nodiscard]] constexpr bool missed() const { return isAttacking(action_) && !touched_; }
     // Whether it has touched the opponent, but was blocked every time so far. One hit of many is enough for a step.
     [[nodiscard]] constexpr bool onlyBlocked() const { return isAttacking(action_) && touched_ && !hit_; }
+
+    // Whether it has hit the opponent, who did not block that hit.
+    [[nodiscard]] constexpr bool hasHit() const { return isAttacking(action_) && hit_; }
 
     // Once per frame, with what the game has noted for the time after the attack. True when it has to be forgotten.
     constexpr bool forgets(bool noted, bool arte) {
@@ -147,6 +154,7 @@ public:
 
 private:
     std::uint32_t action_ = 0;
+    bool began_ = false;
     std::uint32_t action_frame_ = 0;
     std::uint32_t attack_ = 0;
     std::array<std::uint32_t, 3> earlier_{};  // the attacks before it, the last one first
@@ -155,10 +163,8 @@ private:
     bool hit_ = false;  // and not only as a blocked one
 };
 
-// A basic attack that has touched nobody lets a step out, and nothing else (RaeveinFG, 2026-12-26: "the range might be
-// too short in the game to not let people step cancel whiffed Basic attacks", "you shouldnt be able to arte cancel a
-// whiffed normal to prevent cheesy baits"). An attack at once out of that step would be the same bait, so the step has
-// to run for a while first.
+// A basic attack that has touched nobody lets a step out, and nothing else (RaeveinFG, 2026-12-26). An attack at once
+// out of that step would be the same bait, so the step has to run for a while first.
 class StepOutOfMiss {
 public:
     // The first frame of such a basic attack in which the step comes. The game has a time of its own for it in every
@@ -185,8 +191,8 @@ private:
 };
 
 // Alvin's charge comes out of every arte while its button is held, also out of one that has touched nobody (RaeveinFG,
-// 2026-12-26: "Alvin should get his charge regardless"). He may step out of the charge at any time, so the step out of
-// it waits until an arte that has missed, or has only been blocked, would have been over.
+// 2026-12-26). He may step out of the charge at any time, so the step out of it waits until an arte that has missed, or
+// has only been blocked, would have been over.
 class ChargeHold {
 public:
     // The arte that runs lets no step out so far, and so many frames of its animation are left.

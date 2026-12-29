@@ -1,3 +1,4 @@
+#include "core/fighter_packages.h"
 #include "overlay/local_vs_screen.h"
 
 #include <algorithm>
@@ -135,6 +136,7 @@ float cardHeight(const LocalVsModel& model, int player) {
     float height = kCardPadTop + kTagSize * 1.2f + kTagGap + rowHeight() * 5.0f + noteHeight() + kCardPadBottom;
     if (model.shows(player, SelectRow::Skin)) height += rowHeight();
     if (model.costume(player) != nullptr) height += rowHeight();
+    if (model.shows(player, SelectRow::Inputs)) height += rowHeight();
     if (pick.yuri && yuriSwordLoaded({pick.guest, pick.skin_index})) height += kSwordHeight;
     return height;
 }
@@ -171,6 +173,9 @@ void drawCard(const Painter& p, const LocalVsModel& model, int player, const std
         rows.push_back({SelectRow::Variant, "Version",
                         pick.yuri ? characterVersionName(kFirstCharacter, pick.version)
                                   : characterVersionName(pick.character, pick.version)});
+        if (model.shows(player, SelectRow::Inputs)) {
+            rows.push_back({SelectRow::Inputs, "Inputs", inputStyleName(pick.inputs)});
+        }
         rows.push_back({SelectRow::Control, "Control", controlModeName(pick.control)});
     }
     rows.push_back({SelectRow::Ready, pick.ready ? "READY" : "Ready", pick.ready ? cancel_hint : ""});
@@ -253,6 +258,11 @@ std::array<std::string, 2> selectNote(const LocalVsModel& model, int player) {
         return {"Ready closes the game and starts it again",
                 std::format("with {}. Save your story first.", other->name)};
     const PlayerPick& pick = model.pick(player);
+    // A guest's own lines are about their own controls, so with everybody's inputs these stand there on every row.
+    if (model.shows(player, SelectRow::Inputs) && pick.inputs == InputStyle::Tales)
+        return {"Left stick, Cross and a direction,", "like everybody else. 12 free slots."};
+    if (pick.row == SelectRow::Inputs && !pick.ready)
+        return {"The D-pad moves, artes by motion.", "8 free slots as shortcuts."};
     if (pick.yuri) return guestFighter(pick.guest).note;
     const std::array<const char*, 2> note = characterVersionDescription(pick.character, pick.version);
     return {note[0], note[1]};
@@ -368,14 +378,6 @@ void drawLocalVsScreen(const LocalVsModel& model, std::uint32_t rounds_to_win, c
 
 namespace {
 
-// One row of a rows page: a label and its value, or a centred button (Continue) when `value` is empty.
-struct PageRow {
-    std::string label;
-    std::string value;
-    bool lit = false;
-    bool changes = true;  // left and right change the value
-};
-
 // A page in the middle of the screen: the darkened game behind it, the panel, a title and a line under it. The page is
 // drawn between its construction and its end.
 class PageFrame {
@@ -418,12 +420,21 @@ public:
     // The end of every page: a note and two lines about the pad.
     static constexpr float kFootHeight =
             kFootGap + kNoteSize * kNoteLine + 12.0f + 2.0f * kControlsSize * kControlsLine;
-    void foot(const std::string& note, const std::string& controls, const std::string& buttons) {
+    void foot(std::string_view note, const std::vector<GamePage::Help>& help) {
         const Painter& p = painter_;
         y += p.px(kFootGap);
-        y = p.centred(kNoteSize, left, right, y, kNote, note.c_str(), false, kNoteLine) + p.px(12.0f);
-        y = p.centred(kControlsSize, left, right, y, kSub, controls.c_str(), false, kControlsLine);
-        y = p.centred(kControlsSize, left, right, y, kSub, buttons.c_str(), false, kControlsLine);
+        y = p.centred(kNoteSize, left, right, y, kNote, std::string(note).c_str(), false, kNoteLine) + p.px(12.0f);
+        // The directions in one line and the buttons in the next, in words: this look has no pictures of them.
+        std::array<std::string, 2> lines;
+        for (const GamePage::Help& entry : help) {
+            const bool up_down = entry.button == "updown", moves = up_down || entry.button == "leftright";
+            std::string& line = lines[moves ? 0 : 1];
+            if (!line.empty()) line += " \xc2\xb7 ";
+            line += moves ? std::string(up_down ? "Up/down" : "Left/right") : capitalised(entry.button);
+            line += ": " + entry.text;
+        }
+        for (const std::string& line : lines)
+            y = p.centred(kControlsSize, left, right, y, kSub, line.c_str(), false, kControlsLine);
     }
 
     // The area inside the panel; `y` goes down as the page is drawn.
@@ -483,7 +494,7 @@ constexpr float kRowsGap = 8.0f;
 // Where the text of a row begins and ends. The arrow of the highlight reaches further into the row on the left.
 constexpr float kRowTextLeft = kRowPadX + 20.0f, kRowTextRight = kRowPadX + 10.0f;
 
-void drawPageRow(PageFrame& page, const PageRow& row) {
+void drawPageRow(PageFrame& page, const MenuRow& row) {
     const Painter& p = page.painter();
     const ImVec2 row_from(page.left, page.y);
     const ImVec2 row_to(page.right, page.y + p.px(rowHeight()));
@@ -503,36 +514,56 @@ void drawPageRow(PageFrame& page, const PageRow& row) {
     page.y += p.px(rowHeight() + kRowsGap);
 }
 
-// The rules pages: a title, a line under it, the rows, a note on the selected row and the controls.
-// `controls` and `buttons` replace the two lines at the bottom about the pad.
-void drawRowsPage(const char* id, const char* title, const char* subtitle, const std::vector<PageRow>& rows,
-                  std::string_view note, std::string_view enter, std::string_view back, const LocalVsFonts& fonts,
-                  const std::optional<std::string>& controls = std::nullopt,
-                  const std::optional<std::string>& own_buttons = std::nullopt) {
+// A page with a few rows, a note on the chosen one and what the pad does. `asks`: its line is a question or an answer,
+// which stands large above the rows in the game's look.
+struct RowsPage {
+    const char* id;
+    const char* title;
+    std::string line;
+    bool asks = false;
+    std::vector<MenuRow> rows;
+    std::string note;
+    std::vector<GamePage::Help> help;
+    std::array<std::string, 2> players;  // of an online match; empty elsewhere
+};
+
+void drawRowsPage(const RowsPage& what, const LocalVsFonts& fonts) {
+    if (gameLookLoaded()) {
+        drawRowsInGameLook(what.id, what.title, what.asks ? "" : what.line, what.asks ? what.line : "", what.rows,
+                           what.note, what.help, fonts, what.players);
+        return;
+    }
     constexpr float kRulesWidth = 900.0f;
-    const float rows_height = static_cast<float>(rows.size()) * (rowHeight() + kRowsGap);
-    PageFrame page(id, fonts, kRulesWidth, rows_height + PageFrame::kFootHeight, title, subtitle);
-    for (const PageRow& row : rows) drawPageRow(page, row);
+    const float rows_height = static_cast<float>(what.rows.size()) * (rowHeight() + kRowsGap);
+    std::string title = what.title;
+    for (char& letter : title) {
+        if (letter >= 'a' && letter <= 'z') letter = static_cast<char>(letter - 'a' + 'A');
+    }
+    PageFrame page(what.id, fonts, kRulesWidth, rows_height + PageFrame::kFootHeight, title.c_str(), what.line.c_str());
+    for (const MenuRow& row : what.rows) drawPageRow(page, row);
     page.y -= page.painter().px(kRowsGap);
-    const std::string buttons = own_buttons ? *own_buttons
-                                            : std::format("{}: next \xc2\xb7 {}: leave \xc2\xb7 F6 closes",
-                                                          capitalised(enter), capitalised(back));
-    page.foot(std::string(note), controls.value_or("Either controller. Up/down: row \xc2\xb7 left/right: change"),
-              buttons);
+    page.foot(what.note, what.help);
 }
 
 }  // namespace
 
 void drawLocalVsRules(const LocalVsRules& rules, std::string_view enter, std::string_view back,
                       const LocalVsFonts& fonts) {
-    std::vector<PageRow> rows;
+    std::vector<MenuRow> rows;
     for (std::size_t i = 0; i < kRulesRowCount; ++i) {
         const auto row = static_cast<RulesRow>(i);
         rows.push_back({LocalVsRules::label(row), row == RulesRow::Continue ? std::string() : rules.valueText(row),
                         rules.row() == row});
     }
-    drawRowsPage("##localvsrules", "RULES", "Set the match, then pick your fighters.", rows,
-                 LocalVsRules::note(rules.row()), enter, back, fonts);
+    drawRowsPage(
+            {.id = "##localvsrules",
+             .title = "Rules",
+             .line = "Set the match, then pick your fighters.",
+             .rows = std::move(rows),
+             .note = LocalVsRules::note(rules.row()),
+             .help = {{"updown", "Row"}, {"leftright", "Change"}, {enter, "Next"}, {back, "Leave"}, {"F6", "Close"}},
+             .players = {}},
+            fonts);
 }
 
 namespace {
@@ -642,6 +673,14 @@ void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_vie
             }
         }
         for (int slot = 0; slot < static_cast<int>(kDirections.size()) && half.list.empty(); ++slot) {
+            if (const auto line = static_cast<std::size_t>(slot); line < kStickPlace && !half.taken.empty()) {
+                if (line < half.taken.size()) {
+                    const std::string words = half.taken[line][0] + ": " + half.taken[line][1];
+                    p.text(kRowSize, ImVec2(x0 + p.px(kRowPadX), row_y + p.px(kRowPadY)), kKey, words.c_str());
+                }
+                row_y += p.px(rowHeight() + kGap);
+                continue;
+            }
             const bool lit = !half.ready && half.row == first_slot_row + slot;
             const ImVec2 a(x0, row_y);
             const ImVec2 b(x1, row_y + p.px(rowHeight()));
@@ -693,8 +732,29 @@ void drawArteSelect(const std::array<ArteSelectHalf, 2>& halves, std::string_vie
     ImGui::PopStyleVar(2);
 }
 
+namespace {
+
+// What a row of the Training page is set to; nothing for one that does something when it is picked.
+std::string trainingRowValue(const TrainingPage& training, const TrainingPageRow& row) {
+    if (row.kind == TrainingPageRow::Kind::Control) return trainingControlName(training.control());
+    if (row.kind != TrainingPageRow::Kind::Option) return {};
+    std::string value = trainingChoiceText(row.option);
+    // These rows do nothing while the CPU or player 2 controls the opponent.
+    if (training.tab() == TrainingTab::Opponent && !training.dummyFights()) value += " (Dummy only)";
+    return value;
+}
+
+}  // namespace
+
 void drawTrainingPage(const TrainingPage& training, std::string_view enter, std::string_view back,
                       const LocalVsFonts& fonts) {
+    std::vector<MenuRow> rows;
+    for (std::size_t i = 0; i < training.rows().size(); ++i) {
+        const TrainingPageRow& row = training.rows()[i];
+        rows.push_back(
+                {.label = trainingRowName(row), .value = trainingRowValue(training, row), .lit = i == training.row()});
+    }
+    const char* const note = trainingRowNote(training.rows()[training.row()], training.together());
     constexpr float kWidth = 900.0f;
     constexpr float kTabsGap = 22.0f;
     // As high as the longest tab, so that the page stays where it is when the tab changes.
@@ -703,6 +763,12 @@ void drawTrainingPage(const TrainingPage& training, std::string_view enter, std:
                            : training.tab() == TrainingTab::Display
                                    ? "Only what you see yourself. Your fighter waits meanwhile."
                                    : "Every setting counts for both of you. Your fighter waits meanwhile.";
+    const std::vector<GamePage::Help> help = {
+            {"updown", "Row"}, {"leftright", "Change"}, {"L1/R1", "Page"}, {enter, "Pick"}, {back, "Close"}};
+    if (gameLookLoaded()) {
+        drawTrainingInGameLook(training, subtitle, rows, note, help, fonts);
+        return;
+    }
     PageFrame page("##trainingpage", fonts, kWidth, rowHeight() + kTabsGap + rows_height + PageFrame::kFootHeight,
                    "TRAINING", subtitle);
     const Painter& p = page.painter();
@@ -716,40 +782,39 @@ void drawTrainingPage(const TrainingPage& training, std::string_view enter, std:
     page.y += p.px(kTabsGap);
 
     const float rows_end = page.y + p.px(rows_height);
-    for (std::size_t i = 0; i < training.rows().size(); ++i) {
-        const TrainingPageRow& row = training.rows()[i];
-        std::string value;
-        if (row.kind == TrainingPageRow::Kind::Control) {
-            value = trainingControlName(training.control());
-        } else if (row.kind == TrainingPageRow::Kind::Option) {
-            value = trainingChoiceText(row.option);
-            // These rows do nothing while the CPU or player 2 controls the opponent.
-            if (training.tab() == TrainingTab::Opponent && !training.dummyFights()) value += " (Dummy only)";
-        }
-        drawPageRow(page, {.label = trainingRowName(row), .value = value, .lit = i == training.row()});
-    }
+    for (const MenuRow& row : rows) drawPageRow(page, row);
     page.y = rows_end;
-    page.foot(trainingRowNote(training.rows()[training.row()], training.together()),
-              "Up/down: row \xc2\xb7 left/right: change \xc2\xb7 L1/R1: page",
-              std::format("{}: pick \xc2\xb7 {}: close", capitalised(enter), capitalised(back)));
+    page.foot(note, help);
 }
 
 void drawRoundsPrompt(int row, std::string_view enter, std::string_view back, const LocalVsFonts& fonts) {
-    const std::vector<PageRow> rows = {{"Best of 5", "first to 3 rounds", row == 0},
-                                       {"Best of 3", "first to 2 rounds", row == 1}};
-    drawRowsPage("##localvsrounds", "LOCAL VS", "How many rounds?", rows,
-                 row == 0 ? "The standard match, as online." : "A shorter match.", enter, back, fonts);
+    drawRowsPage({.id = "##localvsrounds",
+                  .title = "Local VS",
+                  .line = "How many rounds?",
+                  .rows = {{"Best of 5", "first to 3 rounds", row == 0, false},
+                           {"Best of 3", "first to 2 rounds", row == 1, false}},
+                  .note = row == 0 ? "The standard match, as online." : "A shorter match.",
+                  .help = {{"updown", "Row"}, {enter, "Next"}, {back, "Leave"}, {"F6", "Close"}},
+                  .players = {}},
+                 fonts);
 }
 
 void drawTrainingSetup(const TrainingSetup& setup, std::string_view enter, std::string_view back,
                        const LocalVsFonts& fonts) {
-    std::vector<PageRow> rows;
+    std::vector<MenuRow> rows;
     for (std::size_t i = 0; i < kTrainingRowCount; ++i) {
         const auto row = static_cast<TrainingRow>(i);
         rows.push_back({TrainingSetup::label(row), setup.valueText(row), setup.row() == row});
     }
-    drawRowsPage("##training", "TRAINING", "Set the opponent, then pick both fighters.", rows, setup.note(), enter,
-                 back, fonts);
+    drawRowsPage(
+            {.id = "##training",
+             .title = "Training",
+             .line = "Set the opponent, then pick both fighters.",
+             .rows = std::move(rows),
+             .note = std::string(setup.note()),
+             .help = {{"updown", "Row"}, {"leftright", "Change"}, {enter, "Next"}, {back, "Leave"}, {"F6", "Close"}},
+             .players = {}},
+            fonts);
 }
 
 namespace {
@@ -836,8 +901,34 @@ void drawPlayers(PageFrame& page, const OnlineMenu& menu, const OnlineNetworkVie
     page.y = to.y;
 }
 
-void drawPlayersPage(const OnlineMenu& menu, const OnlineNetworkView& network, const std::string& enter,
-                     const std::string& back, const LocalVsFonts& fonts) {
+void drawPlayersPage(const OnlineMenu& menu, const OnlineNetworkView& network, std::string_view enter,
+                     std::string_view back, const LocalVsFonts& fonts) {
+    const int count = static_cast<int>(menu.rows().size());
+    const int row = menu.row();
+    const int train_row = count + static_cast<int>(OnlineMenu::Fixed::Train);
+    const int name_row = count + static_cast<int>(OnlineMenu::Fixed::Name);
+    const int back_row = count + static_cast<int>(OnlineMenu::Fixed::Back);
+    const char* game = menu.wish() == net::Wish::Training ? "train" : "play a match";
+    std::string note;
+    std::vector<GamePage::Help> help = {{"updown", "Player"}, {"leftright", "Match or training"}};
+    if (row == train_row) {
+        note = "You train alone, and the others still see you and can ask you.";
+        help.push_back({enter, "Train"});
+    } else if (row == name_row) {
+        note = "The name the others see.";
+        help.push_back({enter, "Change"});
+    } else if (row == back_row) {
+        note = "Leave Online.";
+    } else {
+        const OnlineRow& player = menu.rows()[static_cast<std::size_t>(row)];
+        note = player.note.empty() ? std::format("Ask {} to {} with you.", player.name, game) : player.note;
+        if (player.note.empty()) help.push_back({enter, "Ask"});
+    }
+    help.push_back({back, "Leave"});
+    if (gameLookLoaded()) {
+        drawPlayersInGameLook(menu, emptyListHint(network), note, help, fonts);
+        return;
+    }
     constexpr int kShown = 6;
     constexpr float kGap = 18.0f;
     constexpr float kFixed = static_cast<float>(OnlineMenu::kFixedRows);
@@ -849,39 +940,21 @@ void drawPlayersPage(const OnlineMenu& menu, const OnlineNetworkView& network, c
     page.y += p.px(kGap);
     drawPlayers(page, menu, network, kShown);
     page.y += p.px(kGap);
-
-    const int count = static_cast<int>(menu.rows().size());
-    const int row = menu.row();
-    const int train_row = count + static_cast<int>(OnlineMenu::Fixed::Train);
-    const int name_row = count + static_cast<int>(OnlineMenu::Fixed::Name);
-    const int back_row = count + static_cast<int>(OnlineMenu::Fixed::Back);
     drawPageRow(page, {.label = "Train while you wait", .value = "", .lit = row == train_row});
     drawPageRow(page, {.label = "Your name", .value = menu.name(), .lit = row == name_row, .changes = false});
     drawPageRow(page, {.label = "Back", .value = "", .lit = row == back_row});
     page.y -= p.px(kRowsGap);
-
-    const char* game = menu.wish() == net::Wish::Training ? "train" : "play a match";
-    std::string note;
-    if (row == train_row) {
-        note = "You train alone, and the others still see you and can ask you.";
-    } else if (row == name_row) {
-        note = "The name the others see.";
-    } else if (row == back_row) {
-        note = "Leave Online.";
-    } else {
-        const OnlineRow& player = menu.rows()[row];
-        note = player.note.empty() ? std::format("Ask {} to {} with you.", player.name, game) : player.note;
-    }
-    const bool can_ask = row < count && menu.rows()[row].note.empty();
-    page.foot(note, "Up/down: player \xc2\xb7 left/right: match or training",
-              can_ask            ? std::format("{}: ask \xc2\xb7 {}: leave", enter, back)
-              : row == train_row ? std::format("{}: train \xc2\xb7 {}: leave", enter, back)
-              : row == name_row  ? std::format("{}: change \xc2\xb7 {}: leave", enter, back)
-                                 : std::format("{}: leave", back));
+    page.foot(note, help);
 }
 
-void drawNamePage(const NameEntry& entry, const std::string& enter, const std::string& back,
-                  const LocalVsFonts& fonts) {
+void drawNamePage(const NameEntry& entry, std::string_view enter, std::string_view back, const LocalVsFonts& fonts) {
+    const std::string note = std::format("Up to {} letters.", net::kMaxNameBytes);
+    const std::vector<GamePage::Help> help = {
+            {"updown", "Row"}, {"leftright", "Letter"}, {enter, "Pick"}, {back, "Back, the old name stays"}};
+    if (gameLookLoaded()) {
+        drawNameInGameLook(entry, note, help, fonts);
+        return;
+    }
     constexpr float kLetterSize = 34.0f, kCell = 58.0f, kNameHeight = 74.0f, kGap = 16.0f;
     constexpr auto kLetterRows = static_cast<float>(NameEntry::kLetters.size());
     const float content = kNameHeight + kGap + (kLetterRows + 1.0f) * kCell + kGap + PageFrame::kFootHeight;
@@ -926,20 +999,17 @@ void drawNamePage(const NameEntry& entry, const std::string& enter, const std::s
                 ImVec2(from.x + key_width, from.y + cell), kReady);
     }
     page.y += cell + p.px(kGap);
-    page.foot(std::format("Up to {} letters.", net::kMaxNameBytes), "Up/down/left/right: letter",
-              std::format("{}: pick \xc2\xb7 {}: back, the old name stays", enter, back));
+    page.foot(note, help);
 }
 
 }  // namespace
 
 void drawOnlineMenu(const OnlineMenu& menu, const OnlineNetworkView& network, OnlineMenu::TimePoint now,
                     std::string_view enter, std::string_view back, const LocalVsFonts& fonts) {
-    const std::string to_accept = capitalised(enter);
-    const std::string to_leave = capitalised(back);
     switch (menu.page()) {
-        case OnlinePage::Players: drawPlayersPage(menu, network, to_accept, to_leave, fonts); return;
+        case OnlinePage::Players: drawPlayersPage(menu, network, enter, back, fonts); return;
         case OnlinePage::Name:
-            if (menu.nameEntry()) drawNamePage(*menu.nameEntry(), to_accept, to_leave, fonts);
+            if (menu.nameEntry()) drawNamePage(*menu.nameEntry(), enter, back, fonts);
             return;
         case OnlinePage::Waiting: {
             std::string text;
@@ -953,31 +1023,105 @@ void drawOnlineMenu(const OnlineMenu& menu, const OnlineNetworkView& network, On
                 text = std::format("Waiting for {}...", menu.otherName());
                 note = std::format("{} has {} seconds to answer.", menu.otherName(), left.count());
             }
-            drawRowsPage("##online", "ONLINE", text.c_str(), {}, note, enter, back, fonts, "",
-                         std::format("{}: stop", to_leave));
+            drawRowsPage({.id = "##online",
+                          .title = "Online",
+                          .line = text,
+                          .asks = true,
+                          .rows = {},
+                          .note = note,
+                          .help = {{back, "Stop"}},
+                          .players = {menu.name(), menu.otherName()}},
+                         fonts);
             return;
         }
         case OnlinePage::Question: {
             const bool training = menu.question() && menu.question()->wish == net::Wish::Training;
             const std::string text = training ? std::format("{} wants to train with you.", menu.otherName())
                                               : std::format("{} wants to play a match with you.", menu.otherName());
-            drawRowsPage("##online", "ONLINE", text.c_str(),
-                         {{.label = "Yes", .value = "", .lit = menu.row() == 0},
-                          {.label = "No", .value = "", .lit = menu.row() == 1}},
-                         training ? "No rounds: both train together." : "Best of 5.", enter, back, fonts,
-                         "Up/down: yes or no", std::format("{}: answer \xc2\xb7 {}: no", to_accept, to_leave));
+            drawRowsPage({.id = "##online",
+                          .title = "Online",
+                          .line = text,
+                          .asks = true,
+                          .rows = {{.label = "Yes", .value = "", .lit = menu.row() == 0},
+                                   {.label = "No", .value = "", .lit = menu.row() == 1}},
+                          .note = training ? "No rounds: both train together." : "Best of 5.",
+                          .help = {{"updown", "Yes or no"}, {enter, "Answer"}, {back, "No"}},
+                          .players = {menu.name(), menu.otherName()}},
+                         fonts);
             return;
         }
         case OnlinePage::Message:
-            drawRowsPage("##online", "ONLINE", menu.message().c_str(), {{.label = "OK", .value = "", .lit = true}}, "",
-                         enter, back, fonts, "", std::format("{}: next", to_accept));
+            drawRowsPage({.id = "##online",
+                          .title = "Online",
+                          .line = menu.message(),
+                          .asks = true,
+                          .rows = {{.label = "OK", .value = "", .lit = true}},
+                          .note = "",
+                          .help = {{enter, "Next"}},
+                          .players = {}},
+                         fonts);
             return;
     }
 }
 
 void drawOnlineWait(const std::string& text, std::string_view note, std::string_view back, const LocalVsFonts& fonts) {
-    drawRowsPage("##onlinewait", "ONLINE", text.c_str(), {}, note, "", back, fonts, "",
-                 std::format("{}: leave", capitalised(back)));
+    drawRowsPage({.id = "##onlinewait",
+                  .title = "Online",
+                  .line = text,
+                  .asks = true,
+                  .rows = {},
+                  .note = std::string(note),
+                  .help = {{back, "Leave"}},
+                  .players = {}},
+                 fonts);
+}
+
+void drawFighterDifferences(const std::vector<FighterDifference>& differences,
+                            const std::array<std::string, 2>& rosters, const std::string& other, std::string_view enter,
+                            std::string_view back, const LocalVsFonts& fonts) {
+    using Kind = FighterDifference::Kind;
+    constexpr std::size_t kMostRows = 5;
+    std::vector<MenuRow> rows;
+    for (const FighterDifference& difference : differences) {
+        if (rows.size() == kMostRows) break;
+        rows.push_back({.label = difference.name,
+                        .value = difference.kind == Kind::OnlyHere    ? "Only you"
+                                 : difference.kind == Kind::OnlyThere ? "Only " + other
+                                                                      : "Not the same files",
+                        .lit = false,
+                        .changes = false});
+    }
+    std::string note = "Only fighters that are the same on both PCs can be picked.";
+    if (!rosters[0].empty() || !rosters[1].empty()) note += " " + rosterText(rosters[0], rosters[1]);
+    drawRowsPage({.id = "##onlinefighters",
+                  .title = "Online",
+                  .line = "Your fighters are not the same.",
+                  .asks = false,
+                  .rows = std::move(rows),
+                  .note = std::move(note),
+                  .help = {{enter, "Go on"}, {back, "Leave"}},
+                  .players = {}},
+                 fonts);
+}
+
+void drawCornerLine(const std::string& text, const LocalVsFonts& fonts) {
+    const ImGuiViewport& viewport = *ImGui::GetMainViewport();
+    ImDrawList* const draw = ImGui::GetForegroundDrawList();
+    constexpr float kSize = 17, kFromRight = 18, kFromFoot = 26;
+    constexpr ImU32 kText = IM_COL32(232, 232, 232, 255);
+    if (gameLookLoaded()) {
+        const GamePage page(draw, viewport, fonts, ImGui::GetTime());
+        page.shadedText(kSize, GamePage::kWidth - kFromRight, GamePage::kHeight - kFromFoot, kText, text, Align::Right);
+        return;
+    }
+    const float unit = viewport.Size.y / GamePage::kHeight;
+    ImFont* const font = fonts.regular != nullptr ? fonts.regular : ImGui::GetFont();
+    const float size = kSize * unit;
+    const float width = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text.c_str()).x;
+    const ImVec2 at(viewport.Pos.x + viewport.Size.x - kFromRight * unit - width,
+                    viewport.Pos.y + viewport.Size.y - kFromFoot * unit);
+    draw->AddText(font, size, ImVec2(at.x + unit, at.y + unit), IM_COL32(0, 0, 0, 200), text.c_str());
+    draw->AddText(font, size, at, kText, text.c_str());
 }
 
 void drawCover(const std::string& text, float appeared, const LocalVsFonts& fonts) {
@@ -989,7 +1133,11 @@ void drawCover(const std::string& text, float appeared, const LocalVsFonts& font
     ImGui::Begin("##cover", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                          ImGuiWindowFlags_NoInputs);
-    if (appeared >= 1.0f) {
+    if (appeared >= 1.0f && gameLookLoaded()) {
+        constexpr float kSize = 34, kMiddle = 340;
+        const GamePage page(ImGui::GetWindowDrawList(), *viewport, fonts, ImGui::GetTime());
+        page.mirroredText(kSize, GamePage::kWidth * 0.5f, kMiddle - kSize * 0.5f, IM_COL32_WHITE, text, Align::Middle);
+    } else if (appeared >= 1.0f) {
         const Painter p(ImGui::GetWindowDrawList(), fonts, viewport->Size.y / kLayoutHeight);
         const float middle = viewport->Pos.y + viewport->Size.y * 0.5f;
         p.centred(kSubSize, viewport->Pos.x, viewport->Pos.x + viewport->Size.x, middle - p.px(kSubSize), kSub,
@@ -1017,7 +1165,6 @@ void drawVersusEntryMenu(const VersusEntryMenu& menu, std::string_view enter, st
     }
     constexpr float kMenuWidth = 760.0f;
     constexpr float kItemSize = 40.0f, kItemPadY = 14.0f, kItemGap = 10.0f, kHintSize = 23.0f;
-    constexpr float kStepSize = 27.0f, kStepLine = 1.75f, kStepNumber = 40.0f;
     const std::array<VersusEntryText, kVersusEntryRowCount> items = versusEntryTexts(in_field);
 
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -1033,10 +1180,7 @@ void drawVersusEntryMenu(const VersusEntryMenu& menu, std::string_view enter, st
     const Painter p(ImGui::GetWindowDrawList(), fonts, scale);
 
     const float item = kItemSize * 1.25f + kHintSize * 1.3f + 2.0f * kItemPadY;
-    const float rows = menu.asksForSave() ? (static_cast<float>(kVersusSaveWhy.size()) * kNoteLine + kStepLine * 0.5f +
-                                             static_cast<float>(kVersusSaveSteps.size()) * kStepLine) *
-                                                    kStepSize
-                                          : static_cast<float>(items.size()) * (item + kItemGap);
+    const float rows = static_cast<float>(items.size()) * (item + kItemGap);
     const float height =
             kPadTop + kTitleSize * 1.15f + kColumnsGap + rows + kFootGap + kControlsSize * 1.5f + kPadBottom;
     const ImVec2 from(viewport->Pos.x + (viewport->Size.x - p.px(kMenuWidth)) * 0.5f,
@@ -1049,22 +1193,6 @@ void drawVersusEntryMenu(const VersusEntryMenu& menu, std::string_view enter, st
     float y = from.y + p.px(kPadTop);
     p.centred(kTitleSize, left, right + p.px(3.0f), y + p.px(2.0f), kTitleShadow, "VERSUS", true);
     y = p.centred(kTitleSize, left, right, y, kTitle, "VERSUS", true, 1.15f) + p.px(kColumnsGap);
-
-    if (menu.asksForSave()) {
-        for (const char* line : kVersusSaveWhy) y = p.centred(kStepSize, left, right, y, kNote, line, false, kNoteLine);
-        y += p.px(kStepSize * kStepLine * 0.5f);
-        for (std::size_t i = 0; i < kVersusSaveSteps.size(); ++i) {
-            p.text(kStepSize, ImVec2(left, y), kTitle, std::to_string(i + 1).c_str(), true);
-            p.text(kStepSize, ImVec2(left + p.px(kStepNumber), y), kSub, kVersusSaveSteps[i]);
-            y += p.px(kStepSize * kStepLine);
-        }
-        y += p.px(kFootGap);
-        p.centred(kControlsSize, left, right, y, kKey, (std::string(back) + ": back").c_str());
-        ImGui::End();
-        ImGui::PopStyleColor();
-        ImGui::PopStyleVar(2);
-        return;
-    }
 
     for (const VersusEntryText& entry : items) {
         const bool selected = menu.row() == entry.row;

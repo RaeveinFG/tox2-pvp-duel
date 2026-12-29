@@ -46,13 +46,19 @@ std::array<const char*, 2> characterVersionDescription(std::uint32_t character, 
 
 // The rows of one player's half, top to bottom. Skin shows when the character has weapons to take the look of (Ludger's
 // are his dual swords), Costume when they have more than one; Variant is the character's version (Balanced or Chaos).
-enum class SelectRow : std::uint8_t { Character, Level, Skin, Costume, Variant, Control, Ready };
+enum class SelectRow : std::uint8_t { Character, Level, Skin, Costume, Variant, Inputs, Control, Ready };
 
 // The control modes a player can start the duel in, in the order the row and the game's own Select step through them.
 // The values are the game's (0 Auto, 1 Semi-Auto, 2 Manual), so the mode goes into the game unchanged.
 enum class ControlMode : std::uint8_t { Auto, SemiAuto, Manual };
 inline constexpr std::size_t kControlModeCount = 3;
 const char* controlModeName(ControlMode mode);
+
+// How a fighter with controls of their own is played (RaeveinFG, 2026-12-26). Command: the D-pad moves, and every arte
+// has a motion. Tales: the inputs of everybody else, and as many artes as there are buttons for.
+enum class InputStyle : std::uint8_t { Command, Tales };
+inline constexpr std::size_t kInputStyleCount = 2;
+const char* inputStyleName(InputStyle inputs);
 
 // One of a character's weapons: its item number (the low bits of the item id 0x01xxxxxx) and its name.
 struct WeaponOption {
@@ -109,6 +115,7 @@ struct PlayerPick {
     // Semi-Auto is what a new game starts on. Picked here, the mode is part of the match's start, the same for both
     // sides of an online match; the Select double tap can still change it during the duel.
     ControlMode control = ControlMode::SemiAuto;
+    InputStyle inputs = InputStyle::Command;  // counts only for a fighter that has the choice
     SelectRow row = SelectRow::Character;
     bool ready = false;
 
@@ -127,6 +134,20 @@ using ArteSets = std::array<std::array<std::uint16_t, kArteSlots>, 3>;
 // their order, so that their motions have something to start. The place of the launch stays empty. Gives back those
 // that are left over then, which lie on the extra places.
 std::vector<std::uint16_t> fillHiddenPlaces(std::span<const std::uint16_t> artes, ArteSets& sets);
+
+// For a loadout from before a guest's list of artes changed: every place that holds something else than one of `artes`
+// gets the first of them that lies nowhere yet, or is empty when all have a place. Empty places stay empty.
+void replaceGoneArtes(std::span<const std::uint16_t> artes, ArteSets& sets);
+
+// The same fighter with everybody's inputs: the arte button, the right stick, and L1 with the right stick. L1 and the
+// arte button is the start of their chase, so those places stay empty.
+void clearTakenPlaces(ArteSets& sets);
+// Puts `artes` that are on no button yet onto the empty places, in their order: what the fighter starts with.
+// `l1_taken`: the places of L1 and the arte button are none.
+void fillFreePlaces(std::span<const std::uint16_t> artes, ArteSets& sets, bool l1_taken);
+// The row of the artes page that Up (-1) or Down (1) leads to; row 0 is the tabs. `without_first`: the four rows of the
+// arte button are not there.
+int nextArteRow(int row, int step, bool without_first);
 
 // The list of the catalog that the picked fighter's costumes are on.
 std::uint32_t costumeList(const PlayerPick& pick);
@@ -176,6 +197,9 @@ public:
     // The swords on a guest's skin row; they start with the first one. `number` is the one of its model
     // (yuriSwordModel()), not of an item.
     void setYuriSwords(std::vector<WeaponOption> swords, std::size_t guest = 0);
+
+    // Whether a guest has both versions of InputStyle, and so the row for it.
+    void setInputChoice(bool has_choice, std::size_t guest);
 
     // The guests after them on the character row, each at the price of a restart. Leave them out online.
     void setOtherGuests(std::vector<OtherGuest> guests);
@@ -229,6 +253,7 @@ private:
     bool yuri_available_ = false;
     std::array<std::vector<WeaponOption>, kMostGuests> yuri_swords_;
     std::vector<std::string> guest_names_{"Yuri"};
+    std::array<bool, kMostGuests> input_choice_{};
     std::vector<OtherGuest> other_guests_;
     const OtherGuest* restart_for_ = nullptr;
     CostumeCatalog costumes_{};
@@ -284,19 +309,12 @@ enum class VersusEntryChoice : std::uint8_t { LocalVs, Training, Online, Back };
 
 class VersusEntryMenu {
 public:
-    // Versus runs inside a loaded save. Without one, the rows that need it lead to a page that says how to get one.
-    explicit VersusEntryMenu(bool has_save = true) : has_save_(has_save) {}
-
-    // Up/Down move between the rows, Accept picks one, Back leaves. On the page about saves both of these return to
-    // the rows.
+    // Up/Down move between the rows, Accept picks one, Back leaves.
     std::optional<VersusEntryChoice> apply(SelectAction action);
     VersusEntryRow row() const { return row_; }
-    bool asksForSave() const { return asks_for_save_; }
 
 private:
     VersusEntryRow row_ = VersusEntryRow::LocalVs;
-    bool has_save_;
-    bool asks_for_save_ = false;
 };
 
 // What the training opponent does: stands still, holds guard, or is played by the game's own battle AI.

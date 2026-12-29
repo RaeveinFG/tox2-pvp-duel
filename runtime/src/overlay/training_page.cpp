@@ -42,20 +42,18 @@ constexpr std::array kOpponentRowsOnline = opponentRows(Kind::Players);
 constexpr std::array kFightRowsAlone = {
         setting(Option::RecoverHp),  setting(Option::EvenStats), setting(Option::Player1Hp),
         setting(Option::Player2Hp),  setting(Option::Damage),    setting(Option::MaxTp),
-        setting(Option::InfiniteTp), setting(Option::AcRefill),  setting(Option::MaxAc),
+        setting(Option::SuperMeter), setting(Option::AcRefill),  setting(Option::MaxAc),
         setting(Option::InputDelay), action(Kind::Artes),        action(Kind::Close),
 };
 constexpr std::array kFightRowsTogether = {
         setting(Option::RecoverHp),  setting(Option::EvenStats),   setting(Option::Player1Hp),
         setting(Option::Player2Hp),  setting(Option::Damage),      setting(Option::MaxTp),
-        setting(Option::InfiniteTp), setting(Option::AcRefill),    setting(Option::MaxAc),
+        setting(Option::SuperMeter), setting(Option::AcRefill),    setting(Option::MaxAc),
         action(Kind::Reset),         action(Kind::ChangeFighters), action(Kind::Close),
 };
 constexpr std::array kDisplayRows = {
-        setting(Option::FrameMeter),
-        setting(Option::AttackData),
-        setting(Option::InputHistory),
-        action(Kind::Close),
+        setting(Option::FrameMeter), setting(Option::AttackData), setting(Option::InputHistory),
+        setting(Option::ArteNames),  action(Kind::Close),
 };
 
 }  // namespace
@@ -174,7 +172,7 @@ const char* trainingRowNote(const TrainingPageRow& row, bool together) {
         case Kind::Control: return "Who plays the opponent once this page is closed.";
         case Kind::Record: return "You move the dummy for up to 10 seconds; Select ends it. It goes to the slot above.";
         case Kind::Reset: return "Both back at their starts and full again. Also L3 + R3 or the touchpad.";
-        case Kind::Artes: return "Opens the artes page of the battle menu for player 1.";
+        case Kind::Artes: return "Opens player 1's artes page. The artes stay as you set them there.";
         case Kind::ChangeFighters:
             return together ? "Both of you go back to picking a fighter." : "Back to picking the fighters.";
         case Kind::Players: return "Ends the training and shows who is online.";

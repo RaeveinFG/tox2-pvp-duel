@@ -16,8 +16,15 @@ constexpr std::uint8_t kMiddle = 0x80;
 constexpr int kFullStick = 127;
 constexpr int kFarEnough = 64;  // of 127; a stick at rest is never quite in the middle
 constexpr std::uint8_t kNoDirection = 5;
+// Of kFullStick: a stick that was never further out is no step for the game when it is let go (see MovePad::kGentle).
+constexpr int kNoStep = kFullStick * MovePad::kGentle / 100 + 1;
+constexpr std::uint8_t gently(std::uint8_t axis) {
+    return static_cast<std::uint8_t>(kMiddle + (static_cast<int>(axis) - kMiddle) * MovePad::kGentle / 100);
+}
 // The left stick at rest in the pad of a motion. movePad() never gives this value unless the player runs.
 constexpr std::uint8_t kMotionRest = kMiddle - 1;
+// And so far below it stands the right stick while the arte button is still down after it has given a command.
+constexpr std::uint8_t kArteKept = kMiddle - 1;
 // The same on the extra places, a value for each eight of them. All three are far inside of what the game takes for a
 // stick at rest.
 constexpr std::array<std::uint8_t, kExtraPlaces / kButtonPlaces> kExtraRest{kMiddle - 2, kMiddle - 3};
@@ -62,6 +69,20 @@ PadButton padButtonOf(CommandButton button) {
 bool isOut(std::uint8_t x, std::uint8_t y) {
     const auto away = [](std::uint8_t axis) { return std::abs(static_cast<int>(axis) - kMiddle); };
     return std::max(away(x), away(y)) >= kFarEnough;
+}
+
+// Whether the left stick is held away from the opponent, more to the side than up or down.
+bool isAway(const net::NetPad& pad, bool right) {
+    const int across = static_cast<int>(pad.left_x) - kMiddle, up = static_cast<int>(pad.left_y) - kMiddle;
+    return std::abs(across) >= kFarEnough && std::abs(across) > std::abs(up) && (across > 0) != right;
+}
+
+// The run away from the opponent along the line between the two.
+net::NetPad runsBack(net::NetPad pad, bool right) {
+    pad.buttons |= padButtonBit(PadButton::L2);
+    pad.left_x = static_cast<std::uint8_t>(right ? kMiddle - kFullStick : kMiddle + kFullStick);
+    pad.left_y = kMiddle;
+    return pad;
 }
 
 // How far the left stick is out, across and down.
@@ -238,7 +259,11 @@ net::NetPad MovePad::frame(const net::NetPad& held, bool right, bool can_jump, b
             static_cast<std::uint16_t>(padButtonBit(PadButton::Up) | padButtonBit(PadButton::Down) |
                                        padButtonBit(PadButton::Left) | padButtonBit(PadButton::Right));
     // The arte button moves nobody: by itself it does nothing (see CommandPad). It only ends a jump that has not begun.
-    constexpr auto kNoMove = static_cast<std::uint16_t>(kDirections | padButtonBit(PadButton::Cross));
+    // Nor does L1, which only says what the button after it does. When the direction was all the way out for it, the
+    // attack button brought the stick back to the middle (see StrongButtons), and for the game that is a step: L1 a few
+    // frames before the button, on the way to the opponent, never gave the attack (measured, 2026-12-27).
+    constexpr auto kNoMove =
+            static_cast<std::uint16_t>(kDirections | padButtonBit(PadButton::Cross) | padButtonBit(PadButton::L1));
     since_press_ = (held.buttons & ~last_ & ~kNoMove) != 0 ? 0 : std::min(since_press_ + 1, kPress);
     const bool up = down(PadButton::Up), new_up = up && (last_ & padButtonBit(PadButton::Up)) == 0;
     const bool other_button = (held.buttons & ~kDirections) != 0,
@@ -293,7 +318,7 @@ net::NetPad MovePad::frame(const net::NetPad& held, bool right, bool can_jump, b
     if (back) {
         pad.buttons |= padButtonBit(PadButton::L2);
     } else {
-        pad.left_x = static_cast<std::uint8_t>(kMiddle + (static_cast<int>(pad.left_x) - kMiddle) * kGentle / 100);
+        pad.left_x = gently(pad.left_x);
     }
     return pad;
 }
@@ -344,6 +369,7 @@ bool CommandPad::done(std::size_t motion) const {
 
 net::NetPad CommandPad::frame(const net::NetPad& held, const net::NetPad& stick, bool right,
                               const ArteCommands& commands, bool forced, ArtePlaceBits ready) {
+    constexpr std::uint16_t kRun = padButtonBit(PadButton::L2);
     constexpr std::uint16_t kEnds =
             padButtonBit(PadButton::Circle) | padButtonBit(PadButton::Cross) | padButtonBit(PadButton::Square);
     at_ = (at_ + 1) % kKept;
@@ -375,6 +401,9 @@ net::NetPad CommandPad::frame(const net::NetPad& held, const net::NetPad& stick,
         swallowed_ |= padButtonBit(padButtonOf(commands[*found]->button));
         place_ = found;
         left_ = kPressed;
+        still_out_ = true;
+    } else if (directions_[at_] == kNoDirection || (pressed & ~kRun) != 0) {
+        still_out_ = false;
     }
     if ((pressed & kEnds) != 0) since_press_ = 0;
     if (left_ > 0) {
@@ -386,7 +415,34 @@ net::NetPad CommandPad::frame(const net::NetPad& held, const net::NetPad& stick,
     net::NetPad pad = held;
     pad.buttons &= static_cast<std::uint16_t>(~swallowed_);
     if (forced) pad.buttons &= static_cast<std::uint16_t>(~padButtonBit(PadButton::Cross));
+    if (still_out_ && swallowed_ != 0 && (pad.buttons & kRun) == 0 &&
+        squaredLength(stickWay(pad)) > kNoStep * kNoStep) {
+        pad.left_x = gently(pad.left_x);
+        pad.left_y = gently(pad.left_y);
+    }
     return pad;
+}
+
+net::NetPad StickPad::frame(net::NetPad pad, bool right) {
+    constexpr std::uint16_t kRun = padButtonBit(PadButton::L2);
+    // With these held the direction is theirs: the guard's step, the jump and the artes with L1.
+    constexpr std::uint16_t kTakesStick = padButtonBit(PadButton::Square) | padButtonBit(PadButton::L1);
+    const bool pressed = (pad.buttons & ~last_ & ~kRun) != 0;
+    last_ = pad.buttons;
+    since_press_ = pressed ? 0 : std::min(since_press_ + 1, kPress);
+    // Next to the middle are signs that both PCs read out of a pad (kMotionRest), and a stick at rest can stand there.
+    constexpr int kAtRest = 8;
+    const int across = static_cast<int>(pad.left_x) - kMiddle, up = static_cast<int>(pad.left_y) - kMiddle;
+    if (std::max(std::abs(across), std::abs(up)) < kAtRest) pad.left_x = pad.left_y = kMiddle;
+    if ((pad.buttons & kRun) != 0) {
+        back_ = 0;
+        // Free run of the player's own never looks like the run along the line.
+        if (pad.left_y == kMiddle && std::abs(across) == kFullStick) ++pad.left_y;
+        return pad;
+    }
+    const bool held_back = isAway(pad, right) && since_press_ >= kPress && (pad.buttons & kTakesStick) == 0;
+    back_ = held_back ? back_ + 1 : 0;
+    return back_ > kQuick ? runsBack(pad, right) : pad;
 }
 
 net::NetPad StrongButtons::frame(net::NetPad pad, const net::NetPad& held, bool right, bool in_air) {
@@ -572,6 +628,11 @@ struct Players {
     std::array<bool, 2> along_line{};
     std::array<bool, 2> direction{};
     std::array<bool, 2> attack{};
+    std::array<bool, 2> arte{};
+    std::array<bool, 2> arte_kept{};
+    std::array<bool, 2> pickup{};
+    std::array<bool, 2> r2{};
+    std::array<bool, 2> strong{};
     std::array<std::optional<bool>, 2> by_motion;
     std::array<std::size_t, 2> extra{};  // which eight of the extra places an arte is asked for on, 0 for none
 };
@@ -601,13 +662,21 @@ void notePlayedPad(std::size_t player, const net::NetPad& pad) {
     if (player >= p.controls.size()) return;
     const int across = std::abs(static_cast<int>(pad.left_x) - kMiddle);
     const bool dpad = p.controls[player].dpad, runs = (pad.buttons & padButtonBit(PadButton::L2)) != 0;
-    p.along_line[player] = dpad && runs && pad.left_y == kMiddle && across == kFullStick;
+    const bool own_controls = dpad || p.controls[player].stick;
+    p.along_line[player] = own_controls && runs && pad.left_y == kMiddle && across == kFullStick;
     p.direction[player] =
             dpad && pad.left_y == kMiddle && across != 0 && (pad.buttons & ~padButtonBit(PadButton::L2)) == 0;
     constexpr std::uint16_t kL1 = padButtonBit(PadButton::L1), kArte = padButtonBit(PadButton::Cross);
-    const bool holds_launch = dpad && (pad.buttons & (kL1 | kArte)) == kL1 && pad.left_x == kMotionRest &&
+    const bool holds_launch = own_controls && (pad.buttons & (kL1 | kArte)) == kL1 && pad.left_x == kMotionRest &&
                               pad.left_y == kMiddle && !isOut(pad.right_x, pad.right_y);  // see StrongButtons
     p.attack[player] = holds_launch || (pad.buttons & padButtonBit(PadButton::Circle)) != 0;
+    p.pickup[player] = p.controls[player].extra_pickup && (pad.buttons & padButtonBit(PadButton::R1)) != 0;
+    p.arte[player] = (pad.buttons & kArte) != 0;
+    p.arte_kept[player] = p.arte[player] || pad.right_y == kArteKept;
+    p.r2[player] = (pad.buttons & padButtonBit(PadButton::R2)) != 0;
+    const bool strong = (pad.buttons & kL1) != 0 && (pad.buttons & (kArte | padButtonBit(PadButton::Circle))) != 0 &&
+                        pad.left_x == kMiddle && pad.left_y == kMiddle;
+    p.strong[player] = p.controls[player].stick && p.controls[player].launches && (strong || holds_launch);
     p.by_motion[player].reset();
     p.extra[player] = 0;
     if (!asksForArte(pad)) return;
@@ -616,6 +685,12 @@ void notePlayedPad(std::size_t player, const net::NetPad& pad) {
         if (rests(kExtraRest[i])) p.extra[player] = i + 1;
     }
     p.by_motion[player] = dpad && !runs && (p.extra[player] != 0 || rests(kMotionRest));
+}
+
+bool playsWithStick(std::size_t player) {
+    Players& p = players();
+    const std::lock_guard lock(p.mutex);
+    return player < p.controls.size() && p.controls[player].stick;
 }
 
 bool runsAlongLine(std::size_t player) {
@@ -634,6 +709,42 @@ bool holdsAttack(std::size_t player) {
     Players& p = players();
     const std::lock_guard lock(p.mutex);
     return player < p.attack.size() && p.attack[player];
+}
+
+bool picksUpWithR1(std::size_t player) {
+    Players& p = players();
+    const std::lock_guard lock(p.mutex);
+    return player < p.controls.size() && p.controls[player].extra_pickup;
+}
+
+bool holdsPickup(std::size_t player) {
+    Players& p = players();
+    const std::lock_guard lock(p.mutex);
+    return player < p.pickup.size() && p.pickup[player];
+}
+
+bool holdsArte(std::size_t player) {
+    Players& p = players();
+    const std::lock_guard lock(p.mutex);
+    return player < p.arte.size() && p.arte[player];
+}
+
+bool keepsArte(std::size_t player) {
+    Players& p = players();
+    const std::lock_guard lock(p.mutex);
+    return player < p.arte_kept.size() && p.arte_kept[player];
+}
+
+bool holdsR2(std::size_t player) {
+    Players& p = players();
+    const std::lock_guard lock(p.mutex);
+    return player < p.r2.size() && p.r2[player];
+}
+
+bool strongTakesStick(std::size_t player) {
+    Players& p = players();
+    const std::lock_guard lock(p.mutex);
+    return player < p.strong.size() && p.strong[player];
 }
 
 std::optional<bool> arteByMotion(std::size_t player) {
@@ -665,13 +776,21 @@ net::NetPad withoutFreeRun(std::size_t player, net::NetPad pad) {
             return pad;
         }
     }
+    if (player < p.controls.size() && p.controls[player].stick) {
+        // Their own way back stays. Free run in any other direction ends as everybody's does.
+        const bool right = (player == 0) == g_second_on_right.load();
+        if (isAway(pad, right)) return runsBack(pad, right);
+    }
     pad.buttons &= static_cast<std::uint16_t>(~kRun);
     return pad;
 }
 
-net::NetPad fightControlsPad(std::size_t player, const net::NetPad& held, const FighterMoment& moment, int delay) {
+namespace {
+
+net::NetPad controlsPad(std::size_t player, const net::NetPad& held, const FighterMoment& moment, int delay) {
     static std::array<CommandPad, 2> readers;
     static std::array<MovePad, 2> dpad;
+    static std::array<StickPad, 2> stick;
     static std::array<StrongButtons, 2> strong;
     static std::array<PressQueue, 2> queues;
     if (player >= readers.size()) return held;
@@ -683,12 +802,24 @@ net::NetPad fightControlsPad(std::size_t player, const net::NetPad& held, const 
         if (std::exchange(p.changed[player], false)) {
             readers[player] = {};
             dpad[player] = {};
+            stick[player] = {};
             strong[player] = {};
             queues[player] = {};
         }
     }
     const bool second_on_right = g_second_on_right.load();
     const bool right = player == 0 ? second_on_right : !second_on_right;
+    if (controls.stick) {
+        net::NetPad played = stick[player].frame(held, right);
+        if (controls.launches) {
+            // L1 and the attack button with up or down is the dodge. A stick held to the side is never quite level.
+            net::NetPad aimed = played;
+            const int up = std::abs(static_cast<int>(aimed.left_y) - kMiddle);
+            if (up < kFarEnough || up <= std::abs(static_cast<int>(aimed.left_x) - kMiddle)) aimed.left_y = kMiddle;
+            played = strong[player].frame(played, aimed, right, moment.in_air);
+        }
+        return queues[player].frame(played, moment, delay);
+    }
     if (!controls.dpad) return readers[player].frame(held, right, controls.commands);
     // The left stick only runs. A run often goes round in a curve, which would count as a motion.
     net::NetPad directions = held;
@@ -698,6 +829,22 @@ net::NetPad fightControlsPad(std::size_t player, const net::NetPad& held, const 
                                                readyPlaces(controls.needs, moment));
     if (controls.launches) played = strong[player].frame(played, moved, right, moment.in_air);
     return queues[player].frame(played, moment, delay);
+}
+
+}  // namespace
+
+net::NetPad fightControlsPad(std::size_t player, const net::NetPad& held, const FighterMoment& moment, int delay) {
+    constexpr std::uint16_t kArte = padButtonBit(PadButton::Cross);
+    constexpr int kNearMiddle = 0x20;  // for the game the stick is at rest there
+    net::NetPad pad = controlsPad(player, held, moment, delay);
+    if (pad.right_y == kArteKept) pad.right_y = kMiddle;  // a stick at rest can stand there by itself
+    const int across = std::abs(static_cast<int>(pad.right_x) - kMiddle);
+    const int up = std::abs(static_cast<int>(pad.right_y) - kMiddle);
+    if ((held.buttons & kArte) != 0 && (pad.buttons & kArte) == 0 && std::max(across, up) < kNearMiddle) {
+        pad.right_x = kMiddle;
+        pad.right_y = kArteKept;
+    }
+    return pad;
 }
 
 }  // namespace tox2

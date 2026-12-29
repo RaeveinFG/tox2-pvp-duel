@@ -14,6 +14,7 @@
 #include <string_view>
 #include <vector>
 
+#include "core/burst_arte.h"
 #include "core/latency_stats.h"
 #include "core/tc_counter.h"
 #include "tox2/ppu_context.h"
@@ -504,6 +505,9 @@ private:
 // (Blocked, Exited or Created). Used to fence worker/handler threads at frame boundaries.
 bool allGuestThreadsWithNamePrefixBlocked(const char* prefix);
 
+// Whether a guest thread with that name has begun and not ended yet. Any thread.
+bool guestThreadLives(std::string_view name);
+
 // The guest thread running on the calling host thread; nullptr on host threads.
 GuestThread* currentThread();
 GuestThread* findThread(std::uint32_t id);
@@ -670,7 +674,6 @@ inline std::atomic<bool> g_pvp_hide_enemies{false};
 inline std::atomic<bool> g_pvp_place_p2{false};
 inline std::atomic<bool> g_pvp_place_both{false};
 inline std::atomic<bool> g_pvp_revive_downed{false};
-inline std::atomic<bool> g_pvp_tp_hold{false};
 inline std::atomic<bool> g_pvp_local_vs_duel{false};
 inline std::atomic<bool> g_pvp_flee_finished{false};
 inline std::atomic<bool> g_pvp_forfeit{false};
@@ -709,9 +712,10 @@ inline std::array<std::atomic<std::uint32_t>, 2> g_training_hp_percent{100, 100}
 inline std::atomic<bool> g_pvp_hp_refill{false};
 inline std::atomic<std::uint32_t> g_pvp_damage_percent{100};
 inline std::atomic<bool> g_pvp_infinite_tp{false};
-inline std::atomic<std::uint32_t> g_training_max_ac{6};    // Training's max AC; 0 is Infinite
-inline std::atomic<bool> g_training_instant_ac{false};     // Training: the game's own AC refill
-inline std::atomic<std::uint32_t> g_training_max_tp{150};  // Training's max TP tier (casters get 20 % more)
+inline std::atomic<std::uint32_t> g_training_max_ac{6};  // Training's max AC; 0 is Infinite
+inline std::atomic<bool> g_training_instant_ac{false};   // Training: the game's own AC refill
+inline std::atomic<std::uint32_t> g_training_max_tp{0};  // Training's max TP tier (casters get 20 % more)
+inline std::atomic<bool> g_training_starts_full{true};   // Training: the super meter is full after every reset
 inline std::atomic<std::uint32_t> g_pvp_level_damage_percent{100};
 inline std::atomic<bool> g_pvp_damage_auto{true};
 inline std::atomic<bool> g_pvp_even_stats{false};
@@ -831,6 +835,10 @@ inline std::atomic<std::int64_t> g_battle_frame_ns{0};
 inline void setPvpLocalVsDuel(bool on) {
     if (!detail::g_pvp_local_vs_duel.exchange(on) && on) detail::g_pvp_duel_number.fetch_add(1);
 }
+// Forgets the two fighters of the last match. The hooks know them by their actors, whose memory the game gives back when
+// the next battle loads, and some of the hooks run before the new ones are there: the camera asked for a fighter of the
+// last match, and the game stopped (RaeveinFG, 2026-12-28, twice). Called when a match begins and in a fight of the story.
+void forgetLastDuel();
 // Goes up by one with each Local VS or Training duel, so the battle loop can tell a new one from the last.
 inline std::uint32_t pvpDuelNumber() { return detail::g_pvp_duel_number.load(); }
 // The battle loop calls noteBattleFrame every frame that the fighters run. They stop in the battle menu, so
@@ -853,9 +861,6 @@ inline bool takePvpPlaceBoth() { return detail::g_pvp_place_both.exchange(false)
 // Local VS: let the knocked-out fighter stand up (Recall, held since the K.O.) after the move back to the starts.
 inline void requestPvpReviveDowned() { detail::g_pvp_revive_downed.store(true); }
 inline bool takePvpReviveDowned() { return detail::g_pvp_revive_downed.exchange(false); }
-// Local VS: while on, the fighters' TP does not rise above what it was when it went on (the round start's taunt
-// restores TP).
-inline void setPvpTpHold(bool on) { detail::g_pvp_tp_hold.store(on); }
 // Local VS asked for the coming battle: as each fighter other than the two players appears, it is moved far below
 // the arena, before the match freezes it (a frozen actor no longer shows a move).
 inline void setPvpLocalVsBattle(bool on) { detail::g_pvp_local_vs_battle.store(on); }
@@ -889,7 +894,8 @@ inline bool pvpTrainingTogether() { return detail::g_pvp_training_together.load(
 inline bool pvpTrainingAlone() { return pvpTraining() && !pvpTrainingTogether(); }
 // Research log for the Training Reduced window (threads.cpp); called from the function trace hook.
 void logTrainingHit(const Tox2PpuContext* ctx, const std::uint8_t* base, std::uint32_t addr);
-// Training: open the battle menu's artes page (F8 or the F2 window); the overlay presses the buttons for player 1.
+// Training: open the arte select over the fight for player 1 (F8, the Training page, the F2 window, or the row Artes of
+// the battle menu).
 inline void requestPvpTrainingArtesMenu() { detail::g_pvp_training_artes_request.store(true); }
 inline bool takePvpTrainingArtesMenu() { return detail::g_pvp_training_artes_request.exchange(false); }
 // Training: both fighters back at their starts (the pad's touchpad click or L3 + R3; F7 goes through the overlay).
@@ -994,6 +1000,10 @@ inline constexpr std::uint32_t kTrainingTpByLevel = 0;  // the tier of the fight
 inline constexpr std::array<std::uint32_t, 4> kTrainingMaxTpChoices = {150, 250, 400, kTrainingTpByLevel};
 inline std::uint32_t trainingMaxTp() { return detail::g_training_max_tp.load(); }
 inline void setTrainingMaxTp(std::uint32_t tp) { detail::g_training_max_tp.store(tp); }
+// Training: whether both start with a full super meter, also after every reset, or empty as in a match. With Infinite
+// TP it is always full.
+inline bool trainingStartsFull() { return detail::g_training_starts_full.load(); }
+inline void setTrainingStartsFull(bool on) { detail::g_training_starts_full.store(on); }
 // Rounds won by each player in the running match: a point each time the other player is knocked out.
 inline std::uint32_t pvpScore(int player) { return detail::g_pvp_score[player].load(); }
 inline void resetPvpScore() {
@@ -1073,6 +1083,7 @@ struct PvpActorInfo {
     std::uint32_t tp_full = 0;
     std::uint32_t ac = 0;
     std::optional<VersusGauge> gauge;  // for a guest fighter who has it in the place of AC
+    std::optional<BurstRest> burst;    // of Yuri, once he has used one
     // The control mode of the actor's controller (Select double tap): kControlAuto, kControlSemiAuto or
     // kControlManual; -1 when it cannot be read.
     int control_mode = -1;

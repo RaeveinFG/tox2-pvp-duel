@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"tox2-recomp/tools/launcher/internal/english"
-	"tox2-recomp/tools/launcher/internal/ui"
 	"tox2-recomp/tools/launcher/internal/validate"
 )
 
@@ -31,29 +30,6 @@ func (e *englishText) Close() {
 		e.jp.Close()
 		e.na.Close()
 	}
-}
-
-// resolveUSA returns the North American copy to take the English text from:
-// the argument, else the remembered one, else the one the player picks. An
-// empty result keeps the Japanese text.
-func (f *flow) resolveUSA(remembered string) (string, error) {
-	if f.o.usaDir != "" {
-		return filepath.Abs(f.o.usaDir)
-	}
-	if remembered != "" {
-		return remembered, nil
-	}
-	if !f.s.interactive() || f.o.noDialogs {
-		return "", nil
-	}
-	picked, err := ui.PickUSACopy()
-	if err != nil || picked == "" {
-		return "", err
-	}
-	if strings.EqualFold(filepath.Base(picked), "PS3_GAME") {
-		picked = filepath.Dir(picked)
-	}
-	return picked, nil
 }
 
 // prepareEnglish checks both discs' archives and builds the English text, so
@@ -134,7 +110,7 @@ func folderTitleProblem(d validate.Disc) string {
 // the save location, unless it is there already.
 func (f *flow) installEnglish(_ context.Context, hddDir string, e *englishText) error {
 	if english.Installed(hddDir) {
-		f.say("English text: already installed in %s", english.InstallDir(hddDir))
+		f.say("English text: already installed in %s", f.shown(english.InstallDir(hddDir)))
 		return nil
 	}
 	f.p.Step("Writing the game's install data with the English text")
@@ -156,22 +132,6 @@ func existing(path string) string {
 	return path
 }
 
-// resolveDLC returns the player's decrypted DLC to translate: the argument,
-// else the remembered one, else the one the player picks. An empty result
-// installs no DLC.
-func (f *flow) resolveDLC(remembered string) (string, error) {
-	if f.o.dlcDir != "" {
-		return filepath.Abs(f.o.dlcDir)
-	}
-	if remembered != "" {
-		return remembered, nil
-	}
-	if !f.s.interactive() || f.o.noDialogs {
-		return "", nil
-	}
-	return ui.PickDLC()
-}
-
 // prepareDLC checks the player's DLC (a folder or a zip) and builds its
 // English text, before anything is downloaded.
 func (f *flow) prepareDLC(in string) (*english.DLC, error) {
@@ -190,11 +150,11 @@ func (f *flow) prepareDLC(in string) (*english.DLC, error) {
 	} else {
 		fsys = os.DirFS(in)
 	}
-	dlc, err := english.OpenDLC(fsys)
+	dlc, err := english.OpenDLC(fsys, f.region.TitleID)
 	if err != nil {
 		return nil, refuse(err)
 	}
-	f.say("English DLC: %d of 14 packs found (%s), %d translated here",
+	f.say("DLC in English: %d packs found (%s), %d translated here",
 		len(dlc.Packs), strings.Join(dlc.Packs, ", "), dlc.Translated)
 	if len(dlc.Ignored) > 0 {
 		f.warn("These USRDIR folders are not DLC of this game and are not installed: %s.", strings.Join(dlc.Ignored, ", "))
@@ -205,8 +165,8 @@ func (f *flow) prepareDLC(in string) (*english.DLC, error) {
 // installDLC writes the English DLC into the save location.
 func (f *flow) installDLC(hddDir string, dlc *english.DLC) error {
 	if err := english.InstallDLC(hddDir, dlc); err != nil {
-		return fmt.Errorf("write the English DLC into %s: %w", english.DLCDir(hddDir), err)
+		return fmt.Errorf("write the English DLC into %s: %w", dlc.Dir(hddDir), err)
 	}
-	f.say("English DLC: written to %s", english.DLCDir(hddDir))
+	f.say("English DLC: written to %s", f.shown(dlc.Dir(hddDir)))
 	return nil
 }

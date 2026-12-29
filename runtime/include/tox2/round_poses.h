@@ -17,6 +17,10 @@ uint32_t tox2RoundPose(uint32_t actor);
 // Lets the fighter `actor` show that, or gives them their stance back. The update of the standing action calls it.
 void tox2ShowRoundPose(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor);
 
+// Gives the fighter `actor` a motion between the hits of a mystic arte that is for them (tox2SceneMotion()), or of one
+// of Yuri's bursts (tox2BurstMotion()). The step of their movement calls it, once per battle frame.
+void tox2ShowSceneMotion(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor);
+
 // The frames a fighter takes from a pose into the motion that follows (`frames` is what the game asks for).
 double tox2PoseBlend(const uint8_t* base, uint32_t actor, double frames);
 

@@ -17,6 +17,6 @@ func bindPlatform(*steps) {}
 
 func startGame(string) error { return errors.New("the game cannot be started on this system yet") }
 
-func startInNewWindow(string) error {
+func startInNewWindow(string, string) error {
 	return errors.New("updates are not supported on this system yet")
 }

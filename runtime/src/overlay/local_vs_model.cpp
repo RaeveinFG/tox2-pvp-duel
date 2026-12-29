@@ -28,6 +28,44 @@ std::vector<std::uint16_t> fillHiddenPlaces(std::span<const std::uint16_t> artes
     return left;
 }
 
+void replaceGoneArtes(std::span<const std::uint16_t> artes, ArteSets& sets) {
+    const auto has_a_place = [&sets](std::uint16_t arte) {
+        return std::ranges::any_of(sets, [arte](const auto& set) { return std::ranges::find(set, arte) != set.end(); });
+    };
+    for (auto& set : sets) {
+        for (std::uint16_t& place : set) {
+            if (place == 0 || std::ranges::find(artes, place) != artes.end()) continue;
+            const auto free = std::ranges::find_if_not(artes, has_a_place);
+            place = free != artes.end() ? *free : std::uint16_t{0};
+        }
+    }
+}
+
+void clearTakenPlaces(ArteSets& sets) { std::fill_n(sets[1].begin(), kStickPlace, std::uint16_t{0}); }
+
+void fillFreePlaces(std::span<const std::uint16_t> artes, ArteSets& sets, bool l1_taken) {
+    if (l1_taken) clearTakenPlaces(sets);
+    const auto on_a_button = [&sets](std::uint16_t arte) {
+        return std::ranges::any_of(sets, [arte](const auto& set) { return std::ranges::contains(set, arte); });
+    };
+    auto next = artes.begin();
+    for (std::size_t place = 0; place < 2 * kArteSlots; ++place) {
+        std::uint16_t& slot = sets[place / kArteSlots][place % kArteSlots];
+        const bool taken = l1_taken && place >= kArteSlots && place < kArteSlots + kStickPlace;
+        if (slot != 0 || taken) continue;
+        next = std::find_if_not(next, artes.end(), on_a_button);
+        if (next == artes.end()) return;
+        slot = *next;
+    }
+}
+
+int nextArteRow(int row, int step, bool without_first) {
+    constexpr int kLast = static_cast<int>(kArteSlots), kMissing = static_cast<int>(kStickPlace);
+    const int next = std::clamp(row + step, 0, kLast);
+    if (!without_first || next == 0 || next > kMissing) return next;
+    return step > 0 ? kMissing + 1 : 0;
+}
+
 const char* characterName(std::uint32_t character) {
     static constexpr std::array<const char*, 10> kNames = {"?",     "Jude", "Milla", "Alvin", "Elize",
                                                            "Rowen", "Leia", "Gaius", "Muzet", "Ludger"};
@@ -42,6 +80,8 @@ const char* controlModeName(ControlMode mode) {
     }
     return "";
 }
+
+const char* inputStyleName(InputStyle inputs) { return inputs == InputStyle::Tales ? "Tales" : "Command"; }
 
 const char* characterVersionName(std::uint32_t character, CharacterVersion version) {
     const bool ludger = character == kLudger;
@@ -126,6 +166,10 @@ void LocalVsModel::dropMissingGuests() {
     }
 }
 
+void LocalVsModel::setInputChoice(bool has_choice, std::size_t guest) {
+    if (guest < input_choice_.size()) input_choice_[guest] = has_choice;
+}
+
 void LocalVsModel::setYuriSwords(std::vector<WeaponOption> swords, std::size_t guest) {
     if (guest >= yuri_swords_.size()) return;
     yuri_swords_[guest] = std::move(swords);
@@ -188,6 +232,7 @@ bool LocalVsModel::rowShown(const PlayerPick& pick, SelectRow row) const {
     if (pick.yuri && row == SelectRow::Skin) return yuri_swords_[pick.guest].size() > 1;
     if (row == SelectRow::Skin) return weapons_[pick.character].options.size() > 1;
     if (row == SelectRow::Costume) return costumes_[costumeList(pick)].size() > 1;
+    if (row == SelectRow::Inputs) return pick.yuri && input_choice_[pick.guest];
     return true;
 }
 
@@ -235,6 +280,11 @@ void LocalVsModel::change(int player, int step) {
             // Right goes Semi-Auto -> Manual -> Auto, the way the game's Select does.
             const auto count = static_cast<int>(kControlModeCount);
             pick.control = static_cast<ControlMode>((static_cast<int>(pick.control) + step + count) % count);
+            break;
+        }
+        case SelectRow::Inputs: {
+            const auto count = static_cast<int>(kInputStyleCount);
+            pick.inputs = static_cast<InputStyle>((static_cast<int>(pick.inputs) + step + count) % count);
             break;
         }
         case SelectRow::Skin: {
@@ -547,10 +597,6 @@ std::string_view TrainingSetup::note() const {
 }
 
 std::optional<VersusEntryChoice> VersusEntryMenu::apply(SelectAction action) {
-    if (asks_for_save_) {
-        if (action == SelectAction::Accept || action == SelectAction::Back) asks_for_save_ = false;
-        return std::nullopt;
-    }
     const auto step = [this](int delta) {
         constexpr int kRows = static_cast<int>(kVersusEntryRowCount);
         row_ = static_cast<VersusEntryRow>((static_cast<int>(row_) + delta + kRows) % kRows);
@@ -559,10 +605,6 @@ std::optional<VersusEntryChoice> VersusEntryMenu::apply(SelectAction action) {
         case SelectAction::Up: step(-1); break;
         case SelectAction::Down: step(1); break;
         case SelectAction::Accept:
-            if (!has_save_ && row_ != VersusEntryRow::Back) {
-                asks_for_save_ = true;
-                return std::nullopt;
-            }
             switch (row_) {
                 case VersusEntryRow::LocalVs: return VersusEntryChoice::LocalVs;
                 case VersusEntryRow::Training: return VersusEntryChoice::Training;

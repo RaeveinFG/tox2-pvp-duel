@@ -230,11 +230,13 @@ plays the game, so it takes the pad for as long as it is open.
   triangle or square is held on any connected port. The press that closed the dialog therefore does not also act in
   the game's menu. After that the next `cellPadGetData` reports the real state as a change. `resetCellPad` clears
   both flags.
-- **Enter and back.** In Vanilla circle is enter and cross is back, as on a Japanese console; in Versus it is the other
-  way round. The assignment is `dialogButtons()` in `runtime/src/input/pad_buttons.*`, set by `setEnterButtonAssign`
-  (default circle) from the overlay each frame, and the model and the legend both read it. The game has circle fixed as
-  its own confirm button, so in Versus `cellPadGetData` exchanges cross and circle while no fighters run (menus, the
-  battle menu, the field); in a battle they stay as they are. Scripted presses are not exchanged.
+- **Enter and back.** Cross is enter and circle is back, in the story and in Versus. A Japanese console and the game
+  itself have it the other way round. `game_main` sets it once with `setEnterButtonAssign` in
+  `runtime/src/input/pad_buttons.*` (default circle), and everything goes by that: the model and the legend of a dialog
+  through `dialogButtons()`; the game's own menus through `cellPadGetData`, which exchanges cross and circle while no
+  fighters run (menus, the battle menu, the field); and the symbols in their help lines through
+  `runtime/src/ppu_overrides/menu_buttons.c`. In a running battle the two stay as they are. Scripted presses are not
+  exchanged.
 - **Dialog input.** Up and down come from the d-pad and from the vertical axis of either stick (below 30 is up, above 225
   is down, of 0 to 255); they repeat after 500 ms and then every 200 ms. L1 and R1 move ten rows, enter and back act
   once per press. Every input counts as held when the dialog opens, so a button still down from the game acts only

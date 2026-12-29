@@ -78,7 +78,7 @@ constexpr bool isReacting(std::uint32_t action) {
 
 // What some of Yuri's normals do beyond the hit's own reaction (RaeveinFG, 2026-12-22). By Ludger's attack numbers, see
 // yuriNumber() in core/guest_fighter.h; ask only for a hit of Yuri's.
-enum class YuriHit : std::uint8_t { Plain, LightLaunch, PickUp, Trip, Spin, TurnAround, Stagger };
+enum class YuriHit : std::uint8_t { Plain, LightLaunch, PickUp, Trip, Spin, TurnAround, Stagger, Whirl };
 
 constexpr YuriHit yuriHit(std::uint32_t attack) {
     switch (attack) {
@@ -88,22 +88,48 @@ constexpr YuriHit yuriHit(std::uint32_t attack) {
         case 0x4dcu: return YuriHit::Trip;         // down, second hit: the low sweep
         case 0x4dbu: return YuriHit::Spin;         // side, second hit: the right-hand hook
         case 0x585u: return YuriHit::TurnAround;   // the strong attack to the side (RaeveinFG, 2026-12-24)
+        case 0x5e9u: return YuriHit::Whirl;        // Crushing Eagle (RaeveinFG, 2026-12-27)
         default: return YuriHit::Plain;
     }
 }
 
-// Whether this hit of Yuri's lifts a fighter off the ground into standing hit stun: both up slashes. The knockdown
-// limit still holds, so the next knockdown in the combo is a hard one.
+// Whether this hit of Yuri's lifts a fighter off the ground into standing hit stun: both up slashes and Crushing Eagle.
+// The knockdown limit still holds, so the next knockdown in the combo is a hard one.
 constexpr bool yuriPicksUp(YuriHit hit, std::uint32_t action) {
-    return (hit == YuriHit::LightLaunch || hit == YuriHit::PickUp) && isOnGround(action);
+    return (hit == YuriHit::LightLaunch || hit == YuriHit::PickUp || hit == YuriHit::Whirl) && isOnGround(action);
 }
 
-// Whether this hit turns the opponent until their back is to Yuri.
-constexpr bool yuriTurns(YuriHit hit) { return hit == YuriHit::Spin || hit == YuriHit::TurnAround; }
+// How fast Yuri's attacks play, in percent of the times in his files: his basics, and his artes. One number turns the
+// motion, its hits, the times for the next attack and the way together, so that he can be made faster or slower without
+// new files. His files have the times of his own game, where the first basic without a direction hits in frame 13 after
+// the press, the second in 10, and hits follow each other after 18. RaeveinFG, 2026-12-27, wanted all of his basics
+// slower: about 16, 13, and 22 to 23. The first ones down and to the side are less slow than the rest: they would come
+// later than in the versions before he got the times of his own game (20 and 19), which RaeveinFG had asked to have
+// faster.
+inline constexpr std::uint32_t kYuriBasicsPercent = 72u;
+inline constexpr std::uint32_t kYuriDownPercent = 94u;  // hits in frame 19
+inline constexpr std::uint32_t kYuriSidePercent = 84u;  // 18
+inline constexpr std::uint32_t kYuriArtesPercent = 100u;
+// `attack`: by Ludger's numbers. The strong attacks and those in the air keep the times of his own game: slowed down
+// with the rest they looked like slow motion (RaeveinFG, 2026-12-28).
+constexpr float yuriSpeed(bool arte, std::uint32_t attack) {
+    constexpr std::uint32_t kFirstOnGround = 0x4d5u, kSide = 0x4d7u, kDown = 0x4d8u, kLastOnGround = 0x4dcu;
+    if (!arte && (attack < kFirstOnGround || attack > kLastOnGround)) return 1.0f;
+    const std::uint32_t basic = attack == kDown   ? kYuriDownPercent
+                                : attack == kSide ? kYuriSidePercent
+                                                  : kYuriBasicsPercent;
+    return static_cast<float>(arte ? kYuriArtesPercent : basic) / 100.0f;
+}
+
+// Whether this hit turns the opponent until their back is to Yuri. Crushing Eagle does so with whoever stands or lies;
+// in the air it blows them up and back, as in his own game.
+constexpr bool yuriTurns(YuriHit hit, bool in_air = false) {
+    return hit == YuriHit::Spin || hit == YuriHit::TurnAround || (hit == YuriHit::Whirl && !in_air);
+}
 
 // The turn in hit stun, which ends with the opponent's back to Yuri. That is where they face the way he does. The hook
-// makes two full turns first; the strong attack to the side only turns them round. `from` and `yuri` are the two
-// facings in radians when the hit lands.
+// and Crushing Eagle make two full turns first; the strong attack to the side only turns them round. `from` and `yuri`
+// are the two facings in radians when the hit lands.
 inline constexpr std::uint32_t kSpinFrames = 22u;
 inline constexpr std::uint32_t kTurnAroundFrames = 8u;
 constexpr std::uint32_t spinFrames(YuriHit hit) { return hit == YuriHit::TurnAround ? kTurnAroundFrames : kSpinFrames; }
@@ -186,11 +212,16 @@ constexpr double ownBlend(std::uint32_t from, std::uint32_t to, double frames) {
     constexpr double kUsual = 4.0;
     constexpr double kInPair = 8.0;
     constexpr double kToRest = 6.0;
+    constexpr double kOutOfKnees = 20.0;
     constexpr std::array<std::uint32_t, 6> kAtRest{0u, 2u, 3u, 11u, 141u, 142u};  // standing, running, landing
     constexpr auto kIsAttack = [](std::uint32_t motion) {
         return (motion >= 50u && motion <= 70u) || (motion >= 100u && motion <= 140u);
     };
+    // In these two she stays deep in her knees until an arte is over that she has come down from too early. She gets up
+    // out of them as slowly as out of a jump, and may do anything meanwhile.
+    constexpr std::array<std::uint32_t, 2> kInHerKnees{158u, 159u};
     if (frames != kUsual) return frames;
+    if (to == 0u && std::ranges::find(kInHerKnees, from) != kInHerKnees.end()) return kOutOfKnees;
     if (std::ranges::find(kAtRest, to) != kAtRest.end()) return kToRest;
     if (!kIsAttack(from) || !kIsAttack(to)) return frames;
     const auto last = ownNormalOfMotion(from), next = ownNormalOfMotion(to);
@@ -255,10 +286,40 @@ constexpr bool catchesInCombo(std::uint32_t attack) {
     return attack == kMillaWindBall;
 }
 
+// Whether a hit brings the fighter down instead of up, by the reaction in its record and by how fast it lifts them, in
+// units a second. After an arte with such a hit nobody recovers, neither in the air nor on the ground (RaeveinFG,
+// 2026-12-28). `in_air`: the fighter is off their feet; whoever stands only flinches at a push downwards, unless the
+// hit blows them away.
+constexpr bool knocksDown(std::uint32_t reaction, float lift, bool in_air) {
+    constexpr std::uint32_t kBlownAway = 3u, kKnockedDown = 4u;
+    // Two artes of Muzet's drag the opponent along with 100 downwards, which is less than their own weight.
+    constexpr float kStrikesDown = -200.0f;
+    return reaction == kKnockedDown || (lift <= kStrikesDown && (in_air || reaction == kBlownAway));
+}
+
+// Whether a hit throws the fighter straight up, by the same numbers and how fast it pushes them away. After an arte with
+// such a hit nobody recovers either (RaeveinFG, 2026-12-29). The game's artes are on two sides: a push of at most a fifth
+// of the lift, or one of about a third and more, which throw them up and away.
+constexpr bool throwsStraightUp(std::uint32_t reaction, float push, float lift) {
+    constexpr std::uint32_t kBlownAway = 3u;
+    constexpr float kMostPush = 0.25f;
+    return reaction == kBlownAway && lift > 0.0f && (push < 0.0f ? -push : push) <= lift * kMostPush;
+}
+
 // Hit stun in the game's unit of about 1.6 frames. A catch out of a launch: some 70 frames, which include the fall.
 inline constexpr float kStandingHitStun = 45.0f;
 // A catch in hit stun: about 51 frames, enough for her next normal. AC bounds a string of wind balls, one each.
 inline constexpr float kHeldHitStun = 32.0f;
+
+// What a hit adds to the hit stun it has in the game, in the same unit. Muzet's Soul Absorption hits four times, every
+// 27 frames, and even when all of it lands the opponent could act 4 frames before her. The last hit holds them 10
+// frames longer (RaeveinFG, 2026-12-27), so she is first by 6. `frame`: of the attack, when it hits.
+constexpr float moreHitStun(std::uint32_t attack, std::uint32_t frame) {
+    constexpr std::uint32_t kSoulAbsorption = 0x4cbu;
+    constexpr std::uint32_t kLastHitFrom = 140u;  // they land in frames 72, 99, 126 and 153
+    constexpr float kTenFrames = 9.0f;            // measured: 6.25 are 7 frames
+    return attack == kSoulAbsorption && frame >= kLastHitFrom ? kTenFrames : 0.0f;
+}
 
 // Whether this attack always staggers a fighter it hits, except one who is launched or down. Binding Sphere (Milla's
 // and Muzet's) is a knockdown for the game, which turns a knockdown into a stagger by chance, so the same arte held the
@@ -301,7 +362,7 @@ constexpr bool runsFromStep(std::uint32_t action, std::uint32_t frame, bool free
 }
 
 // Whether such a fighter can start a dash in the direction of the left stick now: out of free run, or on the way into
-// it. RaeveinFG, 2026-12-25: "she needs dash on her free run".
+// it. (RaeveinFG, 2026-12-25)
 constexpr bool dashesFromRun(std::uint32_t action, bool free_run, bool on_ground) {
     constexpr std::uint32_t kStanding = 3u, kStopping = 6u;  // free run and running are between these two
     constexpr std::uint32_t kLanding = 9u;
@@ -380,10 +441,9 @@ constexpr bool goesOnWithItsWay(std::uint32_t attack) {
 
 // The strong attack of such a fighter, the one that starts a chase, goes after the opponent before it hits: as far as
 // two of her neutral attacks step, but no closer than the hit needs, so that it shoves nobody who is near already
-// (RaeveinFG, 2026-12-25: "she needs a slight step further, about two swings of her neutral attack"). `strong`: the
-// attack in the air came from the button of the strong attacks. Returns how far she goes in this frame of the attack, 0
-// while she stands for the hit, and nothing for the frames and attacks that are none of this. `launches`: it is the
-// launch, which goes as far.
+// (RaeveinFG, 2026-12-25). `strong`: the attack in the air came from the button of the strong attacks. Returns how far
+// she goes in this frame of the attack, 0 while she stands for the hit, and nothing for the frames and attacks that are
+// none of this. `launches`: it is the launch, which goes as far.
 constexpr std::optional<float> strongStep(std::uint32_t attack, bool strong, std::uint32_t frame, float distance,
                                           bool launches = false) {
     constexpr std::uint32_t kOnGround = 0x583u, kInAir = 0x4e0u;
@@ -397,16 +457,84 @@ constexpr std::optional<float> strongStep(std::uint32_t attack, bool strong, std
     return std::clamp(distance - kNearEnough, 0.0f, kWay / static_cast<float>(frames));
 }
 
-// The lift of a hit that draws a lower opponent up to the attacker (RaeveinFG, 2026-12-25: "pulls the opponent up to
-// her height"), in units a second. `own`: what the hit lifts anyway, `missing`: how far below the wanted height the
-// opponent is. Each hit of the whirl makes up half of it before the next one, so the way gets shorter from hit to hit
-// and the opponent does not jump there at once. Whoever is high enough gets the hit's own lift.
+// Both up slashes of Yuri's go after an opponent who lies far away: up to 210 units, before the blade sweeps over the
+// ground (RaeveinFG, 2026-12-27: they missed whoever lay there). After Azure Wolf Strike the opponent lies 360 away.
+// Whoever stands is not chased, and whoever lies near is reached by the step the attack has anyway. PickupRun ends the
+// way at the body that lies there. `attack` is Ludger's number, `distance` from middle to middle. Returns how
+// far he goes in this frame of the attack, 0 in the frame he stops in, and nothing for all others.
+inline constexpr float kLiesFar = 175.0f;
+inline constexpr std::uint32_t kPickupStepFirst = 2u;
+constexpr std::optional<float> pickupStep(std::uint32_t attack, std::uint32_t frame, float distance) {
+    constexpr std::uint32_t kLast = 15u;  // the blade is down in the 20th
+    constexpr float kWay = 210.0f;
+    constexpr float kNearEnough = 110.0f;  // from middle to middle
+    const YuriHit hit = yuriHit(attack);
+    if (hit != YuriHit::LightLaunch && hit != YuriHit::PickUp) return std::nullopt;
+    if (frame < kPickupStepFirst || frame > kLast + 1u) return std::nullopt;
+    if (frame > kLast) return 0.0f;
+    return std::clamp(distance - kNearEnough, 0.0f, kWay / static_cast<float>(kLast - kPickupStepFirst + 1u));
+}
+
+// The way to somebody who lies far away. The game lets nobody walk through a body on the ground, and how far its middle
+// is from its edge depends on how it lies. So he stops once he gets no closer: he pushed it 220 units along the floor
+// (RaeveinFG, 2026-12-27).
+class PickupRun {
+public:
+    // Before the first step, with the distance at which the attack begins.
+    void begin(float distance) {
+        goes_ = distance > kLiesFar;
+        distance_ = distance;
+        stuck_ = 0;
+    }
+    [[nodiscard]] bool goes() const { return goes_; }
+    // How far he really goes when he wants to go `step` from `distance` away.
+    float next(float step, float distance) {
+        constexpr float kGetsCloser = 0.25f;  // of a step, in a frame
+        constexpr std::uint32_t kStuckFrames = 2u;
+        if (stuck_ < kStuckFrames && step > 0.0f) stuck_ = distance_ - distance < step * kGetsCloser ? stuck_ + 1u : 0u;
+        distance_ = distance;
+        return stuck_ < kStuckFrames ? step : 0.0f;
+    }
+
+private:
+    float distance_ = 0.0f;
+    std::uint32_t stuck_ = 0;  // frames in a row
+    bool goes_ = false;
+};
+
+// Yuri's artes that may start in the air and rise themselves: Severing Fang, Wailing Havoc and Pyre Havoc. In the air
+// they do so with the first frame of their motion, which the game holds for a few frames while it goes over from the
+// last pose. He stays at his height until then: he fell 110 units first, out of Wailing Blast, and it looked as if he
+// snapped to the ground (RaeveinFG, 2026-12-27). `attack` is Ludger's number.
+constexpr bool holdsHeight(std::uint32_t attack, std::uint32_t frame) {
+    constexpr std::uint32_t kSeveringFang = 0x502u, kWailingHavoc = 0x509u, kPyreHavoc = 0x5e6u, kRises = 4u;
+    return (attack == kSeveringFang || attack == kWailingHavoc || attack == kPyreHavoc) && frame < kRises;
+}
+
+// The lift of a hit that draws a lower opponent up to the attacker (RaeveinFG, 2026-12-25), in units a second. `own`:
+// what the hit lifts anyway, `missing`: how far below the wanted height the opponent is. Each hit of the whirl makes up
+// half of it before the next one, so the way gets shorter from hit to hit and the opponent does not jump there at once.
+// Whoever is high enough gets the hit's own lift.
 constexpr float drawnLift(float own, float missing) {
     constexpr float kBetweenHits = 0.1f;  // six frames
     constexpr float kGravity = 1800.0f;
     constexpr float kFastest = 900.0f;  // the strong attack of Ludger throws up with 914
     if (missing <= 0.0f) return own;
     return std::clamp(missing * 0.5f / kBetweenHits + kGravity * kBetweenHits * 0.5f, own, std::max(own, kFastest));
+}
+
+// The lift of a hit that has the opponent `rises` higher (or lower, below 0) after `frames` frames, in units a second.
+// Yuri and his opponent stay at one height that way through the artes that go up, whether the opponent stood, lay or
+// was in the air before (RaeveinFG, 2026-12-27). The game takes 1800 a second off the speed each second.
+constexpr float levelLift(float rises, std::uint32_t frames) {
+    constexpr float kFallsPerFrame = 0.5f;  // units a frame, more with every frame
+    constexpr float kFrames = 60.0f;
+    constexpr float kFastestDown = -500.0f;  // as a hit that strikes down
+    constexpr float kFastestUp = 1200.0f;
+    if (frames == 0) return 0.0f;
+    const auto count = static_cast<float>(frames);
+    const float fallen = kFallsPerFrame * count * (count - 1.0f) * 0.5f;
+    return std::clamp((rises + fallen) * kFrames / count, kFastestDown, kFastestUp);
 }
 
 // The speed such a fighter has left after one more frame of stopping, `frame` frames into it. The game brakes everybody
@@ -519,6 +647,22 @@ constexpr std::uint32_t fighterDamagePercent(std::uint32_t character) {
     return character == kGaius ? 95u : 100u;
 }
 
+// Muzet's Spell Boost in a duel: from which share of her full HP down her spells hit harder, and what they do then,
+// both in percent (RaeveinFG, 2026-12-27). In the game the skill goes by her TP: the fewer she has, the stronger, up to
+// twice as strong. A duel starts with none.
+struct SpellBoost {
+    std::uint32_t up_to_hp = 35;
+    std::uint32_t damage = 125;
+};
+inline constexpr SpellBoost kSpellBoost;
+// Whether an attack of that kind gets it now. Like the game's skill it is for the artes with a casting time, the kinds
+// 4 to 6 of the arte table, and not for those she does with her hair and hands.
+constexpr bool isSpellBoosted(std::uint32_t character, std::uint32_t kind, std::uint32_t hp, std::uint32_t full_hp) {
+    constexpr std::uint32_t kMuzet = 8u;
+    return character == kMuzet && kind >= 4u && kind <= 6u &&
+           std::uint64_t{hp} * 100u <= std::uint64_t{full_hp} * kSpellBoost.up_to_hp;
+}
+
 // Normal attacks did almost nothing next to artes at a low damage share (Lv 50 at 25 %: ~40-60 per hit against 100-290
 // for artes), so they get twice the share, at most 100 % (RaeveinFG, 2026-12-21: 50 % for normals at 25 %).
 constexpr std::uint32_t normalAttackPercent(std::uint32_t percent) {
@@ -530,7 +674,9 @@ struct DamagingHit {
     std::uint32_t attacker_character = 0;
     bool arte = true;
     bool from_behind = false;
+    bool burst = false;      // of Yuri's burst artes
     bool by_motion = false;  // an arte done with its motion
+    bool boosted = false;    // isSpellBoosted()
     // In a chase of the attacker: what its warps leave of a hit from the front.
     std::optional<std::uint32_t> chase_percent;
 };
@@ -543,14 +689,19 @@ constexpr std::uint32_t versusDamage(std::uint32_t full, std::uint32_t level_per
     // In a chase the fighter is behind the opponent after every other warp. There only the warps count, so this takes
     // just the game's own 20 % off again (RaeveinFG, 2026-12-25).
     constexpr std::uint32_t kBackHitInChase = 83u;
+    // Which side of the opponent a burst hits is chance, since they may still be spinning when it begins. From behind
+    // it does half of what it does from the front (RaeveinFG, 2026-12-28), with the game's own 20 % counted in.
+    constexpr std::uint32_t kBackHitInBurst = 42u;
     constexpr std::uint32_t kMotionPercent = 115u;  // RaeveinFG, 2026-12-25; not for buttons, right stick or L1
-    const std::array<std::uint32_t, 6> shares{hit.arte ? level_percent : normalAttackPercent(level_percent),
+    const std::array<std::uint32_t, 7> shares{hit.arte ? level_percent : normalAttackPercent(level_percent),
                                               !hit.from_behind    ? 100u
+                                              : hit.burst         ? kBackHitInBurst
                                               : hit.chase_percent ? kBackHitInChase
                                                                   : kBackHitPercent,
                                               attackDamagePercent(hit.attack),
                                               fighterDamagePercent(hit.attacker_character),
                                               hit.by_motion ? kMotionPercent : 100u,
+                                              hit.boosted ? kSpellBoost.damage : 100u,
                                               hit.chase_percent.value_or(100u)};
     if (full == 0u) return 0u;
     std::uint64_t damage = full;
@@ -624,13 +775,40 @@ constexpr bool effectsEndWithNormal(std::uint32_t character) { return character 
 // The time in seconds an effect has left when it is ended that way, so that it does not disappear within one frame.
 inline constexpr float kEndedEffectSeconds = 4.0f / 60.0f;
 
-// AC recovery. A point needs kAcPointCredit; each frame earns by what the fighter does, so standing and moving time
-// add up to the same point: standing 48 frames, moving 216; at 0 AC 72 and 240.
+// How a fighter moves on their own, for the AC recovery.
+enum class Footwork : std::uint8_t {
+    Standing,
+    Moving,
+    Approaching,  // towards an opponent whom no attack holds
+};
+
+// Going towards the opponent brings AC back quicker than any other way (RaeveinFG, 2026-12-26), so that attacking pays
+// and running away does not. While an attack holds the opponent it counts as any movement: a quick recovery while
+// moving had made combos of 54 hits (2026-12-20).
+// `moved`: x and z of the way since the last frame, `to_opponent`: from the fighter to them.
+constexpr Footwork footwork(const std::array<float, 2>& moved, const std::array<float, 2>& to_opponent,
+                            bool opponent_held) {
+    constexpr float kStill = 0.7f;  // moved less than this in a frame: standing still
+    const float way = moved[0] * moved[0] + moved[1] * moved[1];
+    if (way <= kStill * kStill) return Footwork::Standing;
+    // Within 45 degrees, as for two steps in the same direction.
+    const float along = moved[0] * to_opponent[0] + moved[1] * to_opponent[1];
+    const float distance = to_opponent[0] * to_opponent[0] + to_opponent[1] * to_opponent[1];
+    const bool towards = along > 0.0f && 2.0f * along * along >= way * distance;
+    return towards && !opponent_held ? Footwork::Approaching : Footwork::Moving;
+}
+
+// AC recovery. A point needs kAcPointCredit; each frame earns by what the fighter does, so the times of all three add
+// up to the same point: standing 48 frames, approaching 72, moving 216; at 0 AC 72, 96 and 240.
 inline constexpr std::uint32_t kAcPointCredit = 4320u;
 
-constexpr std::uint32_t acFrameCredit(bool empty, bool moving) {
-    if (empty) return moving ? 18u : 60u;
-    return moving ? 20u : 90u;
+constexpr std::uint32_t acFrameCredit(bool empty, Footwork feet) {
+    switch (feet) {
+        case Footwork::Standing: return empty ? 60u : 90u;
+        case Footwork::Approaching: return empty ? 45u : 60u;
+        case Footwork::Moving: break;
+    }
+    return empty ? 18u : 20u;
 }
 
 // Whether a fighter blocks in the air, which earns no AC: Milla can stay up there on block (RaeveinFG, 2026-12-22).
@@ -643,13 +821,6 @@ constexpr bool blocksInAir(std::uint32_t action, bool on_ground) {
 // Frames after a perfect dodge in which an own attack does not pause the recovery.
 inline constexpr std::uint32_t kDodgeGraceFrames = 12;
 
-// Shares of the max TP, in thousandths. The sheet's numbers for its pools of 150 / 250 / 400: a normal attack +6 / +10
-// / +16 on hit and half on block, a hard knockdown like a hit, a perfect dodge +8 / +14 / +22.
-inline constexpr std::uint32_t kTpNormalHitPermille = 40u;
-inline constexpr std::uint32_t kTpNormalBlockPermille = 20u;
-inline constexpr std::uint32_t kTpHardKnockdownPermille = 40u;
-inline constexpr std::uint32_t kTpPerfectDodgePermille = 55u;
-
 // The most TP a fighter can hold: `cap` is the game's own (record +0x6ef8, which can be above the max for a while),
 // `max` the plain max TP (+0x28), used while the cap is not known. With `pool` set the rules decide the max (Balanced
 // and Training), so a cap above it does not count: Leia started on 203 TP with a pool of 150 (2026-12-22).
@@ -661,12 +832,6 @@ constexpr std::uint32_t fullTp(std::uint32_t cap, std::uint32_t max, bool pool) 
 // Elize, Rowen and Muzet have 20 % more max TP.
 constexpr bool isCaster(std::uint32_t character) { return character == 4u || character == 5u || character == 8u; }
 
-// TP gained from `permille` of the pool. Casters gain what the others do, so their extra 20 % is left out.
-constexpr std::uint32_t tpGain(std::uint32_t max_tp, bool caster, std::uint32_t permille) {
-    const std::uint32_t pool = caster ? max_tp * 5u / 6u : max_tp;
-    return std::max(1u, (pool * permille + 500u) / 1000u);
-}
-
 // One combo or blockstring on one fighter: which artes connected, the pickups off the ground, and the bonuses that
 // are given once.
 class VersusCombo {
@@ -676,30 +841,42 @@ public:
     static constexpr std::uint32_t kNeutralFrames = 4;
     // After a pickup, a fighter still lying this long after the last hit counts as knocked down again.
     static constexpr std::uint32_t kLyingFrames = 20;
+    // After knockDown() the game takes a moment until the fighter falls. Whoever has not by then is free again.
+    static constexpr std::uint32_t kFallStarts = 10;
 
-    // An attack connected, blocked or not. `arte` is false for normal and strong attacks. `free_pickup`: lifting the
-    // fighter off the ground with it does not count as the combo's pickup.
-    void hit(std::uint32_t attack, bool arte, bool blocked, bool free_pickup = false) {
+    // An attack connected, blocked or not. `arte` is false for normal and strong attacks. `extra_pickup`: it lifts the
+    // fighter off the ground with the ExtraPickup of the attacker, which is not the combo's own.
+    void hit(std::uint32_t attack, bool arte, bool blocked, bool extra_pickup = false) {
         begin();
         neutral_ = 0;
         since_hit_ = 0;
         if (arte && !arteUsed(attack) && arte_count_ < artes_.size()) artes_[arte_count_++] = attack;
+        if (!blocked) ++hits_;
         if (arte && !blocked) {
-            if (first_arte_ == 0u) first_arte_ = attack;
             const auto place = static_cast<std::size_t>(std::ranges::find(artes_, attack) - artes_.begin());
             static_assert(std::tuple_size_v<decltype(artes_)> <= 64u);
             const std::uint64_t bit = place < artes_.size() ? std::uint64_t{1} << place : 0u;
             if ((landed_ & bit) == 0u) newest_arte_ = attack;
             landed_ |= bit;
         }
-        if (!blocked && !free_pickup && isAction(action_, ActorAction::LyingDown)) picked_up_ = true;
+        if (extra_pickup)
+            extra_used_ = true;
+        else if (!blocked && isAction(action_, ActorAction::LyingDown))
+            picked_up_ = true;
     }
 
     // Once per battle frame. Returns true on the frame a hard knockdown starts that earns the attacker the bonus.
     bool frame(std::uint32_t action, std::uint32_t attacker_action) {
         const bool landed = isAction(action, ActorAction::LyingDown) && !isAction(action_, ActorAction::LyingDown);
         action_ = action;
-        if (hard_ && !isOnGround(action)) hard_ = false;
+        if (falls_ != 0u) {
+            if (isOnGround(action))
+                falls_ = 0;
+            else if (!isAction(action, ActorAction::Launched) && --falls_ == 0u)
+                hard_ = shut_ = false;
+        } else if (hard_ && !isOnGround(action)) {
+            hard_ = shut_ = false;
+        }
         if (!active_) return false;
         ++since_hit_;
         neutral_ = isReacting(action) || isAttacking(attacker_action) ? 0u : neutral_ + 1u;
@@ -714,8 +891,19 @@ public:
     }
 
     [[nodiscard]] bool active() const { return active_; }
-    // A hard knockdown: nothing hits the fighter until they are up.
+    // A mystic arte is over that was for this fighter: it ends in a hard knockdown, whatever its last hit does. The
+    // attacker gets no bonus for that one (RaeveinFG, 2026-12-28).
+    void knockDown() {
+        hard_ = shut_ = true;
+        falls_ = kFallStarts;
+    }
+    // A hard knockdown: nothing hits the fighter until they are up, but for an attack with an ExtraPickup.
     [[nodiscard]] bool untouchable() const { return hard_; }
+    // Whether the knockdown lets no recovery out of it, neither in the air nor on the ground: that of a mystic arte.
+    [[nodiscard]] bool letsNobodyRecover() const { return shut_; }
+    // Whether the combo's own pickup is used up, and whether the attacker's extra one is.
+    [[nodiscard]] bool pickedUp() const { return active_ && picked_up_; }
+    [[nodiscard]] bool extraUsed() const { return active_ && extra_used_; }
 
     [[nodiscard]] bool arteUsed(std::uint32_t attack) const {
         if (!active_) return false;
@@ -723,8 +911,8 @@ public:
         return std::find(artes_.begin(), end, attack) != end;
     }
 
-    // The first arte that landed unblocked in the running combo; 0 while there is none.
-    [[nodiscard]] std::uint32_t firstArte() const { return active_ ? first_arte_ : 0u; }
+    // How many hits of the running combo were not blocked.
+    [[nodiscard]] std::uint32_t hits() const { return active_ ? hits_ : 0u; }
     // How many different artes landed unblocked in it.
     [[nodiscard]] std::uint32_t landedArtes() const {
         return active_ ? static_cast<std::uint32_t>(std::popcount(landed_)) : 0u;
@@ -751,16 +939,52 @@ private:
     std::array<std::uint32_t, 48> artes_{};
     std::uint64_t landed_ = 0;  // a bit for each of them that hit without being blocked
     std::size_t arte_count_ = 0;
-    std::uint32_t first_arte_ = 0;
+    std::uint32_t hits_ = 0;
     std::uint32_t newest_arte_ = 0;
     std::uint32_t action_ = 0;
     std::uint32_t neutral_ = 0;
     std::uint32_t since_hit_ = 0;
     bool active_ = false;
     bool picked_up_ = false;
+    bool extra_used_ = false;
     bool hard_ = false;
+    bool shut_ = false;        // no recovery either
+    std::uint32_t falls_ = 0;  // on the way down since knockDown(): so many frames more may pass before they fall
     bool knockdown_paid_ = false;
     bool crit_paid_ = false;
+};
+
+// Yuri's extra pickup (RaeveinFG, 2026-12-27): an attack that comes with R1 held takes the opponent off the ground even
+// where the combo has no pickup left, once per combo and for one AC more. The AC goes at that moment, so holding the
+// button costs nothing. This class knows which attack has it.
+class ExtraPickup {
+public:
+    // The button still counts for an attack that begins so many frames after it was let go.
+    static constexpr std::uint32_t kGrace = 3;
+
+    // Once per frame of the fight. `held`: the button. `waits`: a press waits for its attack, or the fighter runs up to
+    // the opponent for it. `attacks`: the attack with the number `attack` runs, and `begins`: since this frame.
+    void frame(bool held, bool waits, bool attacks, bool begins, std::uint32_t attack) {
+        if (held)
+            since_held_ = 0;
+        else if (!waits)
+            since_held_ = std::min(since_held_ + 1u, kGrace + 1u);
+        if (begins && attack == attack_) attack_ = 0;  // the same one again
+        if (!attacks || attack == attack_ || !(held || (begins && since_held_ <= kGrace))) return;
+        attack_ = attack;
+        paid_ = false;
+    }
+
+    // Whether `attack` came with the button. It keeps that until it is started again, for a wave still on its way.
+    [[nodiscard]] bool has(std::uint32_t attack) const { return attack != 0u && attack == attack_; }
+    // Whether that attack has picked the opponent up. All of its hits belong to the same pickup.
+    [[nodiscard]] bool paid() const { return paid_; }
+    void pay() { paid_ = true; }
+
+private:
+    std::uint32_t since_held_ = kGrace + 1;
+    std::uint32_t attack_ = 0;
+    bool paid_ = false;
 };
 
 }  // namespace tox2

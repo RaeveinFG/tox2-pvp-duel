@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/chase_look.h"
+#include "core/cut_in.h"
 #include "core/game_faces.h"
 #include "core/guest_fighter.h"
 #include "core/online_fight.h"
@@ -92,9 +93,13 @@ bool versusFaceLoaded(std::uint32_t character);
 bool drawFaceDisc(ImDrawList* draw, ImVec2 centre, float radius, std::uint32_t character, bool mirrored);
 // Adds the pictures of the mark of a chase (kChaseMarkPictures) to `atlas`. False when they are no square.
 bool appendChaseMark(FaceAtlas& atlas, const RgbaImage& pictures);
+// Adds the picture of a guest's cut-in (kCutInPicture) to `atlas`; `list` says how it moves (kCutInList).
+void appendCutIn(FaceAtlas& atlas, const RgbaImage& picture, CutIn list, std::size_t guest);
+// Draws `scene` of it over the game's picture, so many frames after it has begun.
+void drawCutIn(std::size_t guest, float frame, std::uint32_t scene = 0);
 // Adds the sheet of the TC counter (readTcPictures() in overlay/tc_counter.h) to `atlas`.
 void appendTcCounter(FaceAtlas& atlas, const RgbaImage& sheet);
-// Draws the marks and hoops of the chases in `view` over the game's picture.
+// Draws the marks and hoops of the chases in `view` and the glyphs of the bursts over the game's picture.
 void drawChaseLinksOver(const ChaseView& view);
 // Adds the pictures of a guest's swords (kYuriSwordPictures) as a column on the right of `atlas`. False when they do
 // not have the size they should. Runs like appendVersusHudArt, after it.
@@ -115,7 +120,8 @@ void drawSpeechLine(std::uint32_t face, const char* name, const char* text);
 void drawKnockOutLine(int player);
 // A line in the middle of the screen, for what the players have to know during a fight.
 void drawNotice(const char* text);
-void drawRematchPrompt(const std::array<int, 2>& choice, const std::array<bool, 2>& locked);
+struct LocalVsFonts;
+void drawRematchPrompt(const std::array<int, 2>& choice, const std::array<bool, 2>& locked, const LocalVsFonts& fonts);
 // Forgets the full HP drawn for each player, at the start of a new Local VS battle.
 void resetVersusTopBar();
 // F3: starts the 1v1 match as the PvP window's button does (in battle only), or ends a running one.

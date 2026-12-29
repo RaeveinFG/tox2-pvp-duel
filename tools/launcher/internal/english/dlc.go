@@ -74,6 +74,9 @@ const (
 // ErrEncrypted means a DLC file is still encrypted.
 var ErrEncrypted = errors.New("the file is still encrypted (an NPD file); the launcher reads only decrypted DLC")
 
+// errTooLarge means a file that cannot be one of the DLC.
+var errTooLarge = errors.New("is too large for a DLC file")
+
 // DLCFile is one file to write below the DLC folder, by its slash-separated path.
 type DLCFile struct {
 	Path string
@@ -82,9 +85,11 @@ type DLCFile struct {
 
 // DLC is the player's DLC with the English text, ready to be written.
 type DLC struct {
-	// Files are the archive pairs, then ICON0.PNG and PS3LOGO.DAT when present.
-	Files  []DLCFile
-	params []byte
+	// Files are the archive pairs, each header right before its data, then
+	// ICON0.PNG and PS3LOGO.DAT when present.
+	Files   []DLCFile
+	params  []byte
+	titleID string // the release that reads it, and the name of its folder
 	// Packs lists the USRDIR folders found, Translated those of them that were
 	// rebuilt here (the others were already English), Ignored the folders that
 	// are not known DLC.
@@ -92,25 +97,44 @@ type DLC struct {
 	Translated     int
 }
 
-// dlcRoots are the places of the BLJS10188 folder in what the player selects:
-// the folder itself, its parent, or an hdd directory.
-var dlcRoots = []string{".", dlcTitleID, "game/" + dlcTitleID, "dev_hdd0/game/" + dlcTitleID}
-
-// OpenDLC checks the player's decrypted DLC in fsys (a folder or the DLC
-// English patch's zip) and builds its English text. Each pair must be the
-// decrypted original or the English build of a known pack.
-func OpenDLC(fsys fs.FS) (*DLC, error) {
-	root := ""
-	for _, r := range dlcRoots {
+// dlcRoot finds the folder of the DLC in what the player selects: the folder
+// itself, its parent, or an hdd directory. The one of the release the game is
+// built for comes first.
+func dlcRoot(fsys fs.FS, titleID string) string {
+	other := dlcTitleID
+	if titleID == dlcTitleID {
+		other = NorthAmericanTitleID
+	}
+	roots := []string{"."}
+	for _, id := range []string{titleID, other} {
+		roots = append(roots, id, "game/"+id, "dev_hdd0/game/"+id)
+	}
+	for _, r := range roots {
 		if info, err := fs.Stat(fsys, path.Join(r, "USRDIR")); err == nil && info.IsDir() {
-			root = r
-			break
+			return r
 		}
 	}
+	return ""
+}
+
+func (d *DLC) addPack(sub string, header, data []byte) {
+	d.Packs = append(d.Packs, sub)
+	d.Files = append(d.Files,
+		DLCFile{"USRDIR/" + sub + "/FILEHEADER.EDAT", header},
+		DLCFile{"USRDIR/" + sub + "/TLFILE.EDAT", data})
+}
+
+// OpenDLC checks the player's decrypted DLC in fsys (a folder or the DLC
+// English patch's zip) and makes it ready, in English, for the release titleID.
+// Each pair of the Japanese DLC must be the decrypted original or the English
+// build of a known pack; both releases can have it. DLC of the North American
+// release is taken as it is, for that release only.
+func OpenDLC(fsys fs.FS, titleID string) (*DLC, error) {
+	root := dlcRoot(fsys, titleID)
 	if root == "" {
 		return nil, errors.New("no USRDIR folder: select the BLJS10188 folder of the DLC")
 	}
-	d := &DLC{}
+	d := &DLC{titleID: dlcTitleID}
 	params, err := readDLCFile(fsys, path.Join(root, "PARAM.SFO"))
 	if err != nil {
 		return nil, err
@@ -119,53 +143,27 @@ func OpenDLC(fsys fs.FS) (*DLC, error) {
 	if err != nil {
 		return nil, fmt.Errorf("PARAM.SFO is not valid (%v)", err)
 	}
-	if strs["TITLE_ID"] != dlcTitleID || strs["CATEGORY"] != "GD" {
-		return nil, fmt.Errorf("PARAM.SFO is %s with category %q, not the DLC of %s (category GD)",
-			strs["TITLE_ID"], strs["CATEGORY"], dlcTitleID)
+	if id := strs["TITLE_ID"]; id != dlcTitleID && id != titleID || strs["CATEGORY"] != "GD" {
+		return nil, fmt.Errorf("PARAM.SFO is %s with category %q, not the DLC of %s (category GD)", id, strs["CATEGORY"], titleID)
 	}
 	d.params = params
 
-	subs, err := fs.ReadDir(fsys, path.Join(root, "USRDIR"))
+	if strs["TITLE_ID"] == NorthAmericanTitleID {
+		d.titleID = NorthAmericanTitleID
+		err = openNorthAmerican(fsys, root, d)
+	} else {
+		err = openJapanese(fsys, root, d)
+	}
 	if err != nil {
 		return nil, err
 	}
-	for _, sub := range subs {
-		i := slices.IndexFunc(dlcPairs, func(p dlcPair) bool { return p.sub == sub.Name() })
-		if !sub.IsDir() || i < 0 {
-			d.Ignored = append(d.Ignored, sub.Name())
-			continue
-		}
-		known := dlcPairs[i]
-		dir := path.Join(root, "USRDIR", known.sub)
-		header, err := readDLCFile(fsys, path.Join(dir, "FILEHEADER.EDAT"))
-		if err != nil {
-			return nil, err
-		}
-		data, err := readDLCFile(fsys, path.Join(dir, "TLFILE.EDAT"))
-		if err != nil {
-			return nil, err
-		}
-		switch hh, dh := sha(header), sha(data); {
-		case hh == known.engHeader && dh == known.engData:
-		case hh == known.origHeader && dh == known.origData:
-			header, data, err = translateDLC(header, data)
-			if err != nil {
-				return nil, fmt.Errorf("USRDIR/%s: %w", known.sub, err)
-			}
-			if sha(header) != known.engHeader || sha(data) != known.engData {
-				return nil, fmt.Errorf("USRDIR/%s: the English text came out different from the DLC English patch's build", known.sub)
-			}
-			d.Translated++
-		default:
-			return nil, fmt.Errorf("USRDIR/%s: the pair is not a known version of this DLC (a different SHA-256)", known.sub)
-		}
-		d.Packs = append(d.Packs, known.sub)
-		d.Files = append(d.Files,
-			DLCFile{"USRDIR/" + known.sub + "/FILEHEADER.EDAT", header},
-			DLCFile{"USRDIR/" + known.sub + "/TLFILE.EDAT", data})
-	}
 	if len(d.Packs) == 0 {
 		return nil, errors.New("USRDIR holds none of the DLC packs of this game")
+	}
+	if titleID != d.titleID {
+		if err := d.forNorthAmerica(); err != nil {
+			return nil, err
+		}
 	}
 	for _, name := range []string{"ICON0.PNG", "PS3LOGO.DAT"} {
 		data, err := readDLCFile(fsys, path.Join(root, name))
@@ -180,6 +178,47 @@ func OpenDLC(fsys fs.FS) (*DLC, error) {
 	return d, nil
 }
 
+// openJapanese adds the known packs of the Japanese release to d, in English.
+func openJapanese(fsys fs.FS, root string, d *DLC) error {
+	subs, err := fs.ReadDir(fsys, path.Join(root, "USRDIR"))
+	if err != nil {
+		return err
+	}
+	for _, sub := range subs {
+		i := slices.IndexFunc(dlcPairs, func(p dlcPair) bool { return p.sub == sub.Name() })
+		if !sub.IsDir() || i < 0 {
+			d.Ignored = append(d.Ignored, sub.Name())
+			continue
+		}
+		known := dlcPairs[i]
+		dir := path.Join(root, "USRDIR", known.sub)
+		header, err := readDLCFile(fsys, path.Join(dir, "FILEHEADER.EDAT"))
+		if err != nil {
+			return err
+		}
+		data, err := readDLCFile(fsys, path.Join(dir, "TLFILE.EDAT"))
+		if err != nil {
+			return err
+		}
+		switch hh, dh := sha(header), sha(data); {
+		case hh == known.engHeader && dh == known.engData:
+		case hh == known.origHeader && dh == known.origData:
+			header, data, err = translateDLC(header, data)
+			if err != nil {
+				return fmt.Errorf("USRDIR/%s: %w", known.sub, err)
+			}
+			if sha(header) != known.engHeader || sha(data) != known.engData {
+				return fmt.Errorf("USRDIR/%s: the English text came out different from the DLC English patch's build", known.sub)
+			}
+			d.Translated++
+		default:
+			return fmt.Errorf("USRDIR/%s: the pair is not a known version of this DLC (a different SHA-256)", known.sub)
+		}
+		d.addPack(known.sub, header, data)
+	}
+	return nil
+}
+
 func readDLCFile(fsys fs.FS, name string) ([]byte, error) {
 	f, err := fsys.Open(name)
 	if err != nil {
@@ -191,7 +230,7 @@ func readDLCFile(fsys fs.FS, name string) ([]byte, error) {
 		return nil, fmt.Errorf("read %s: %w", name, err)
 	}
 	if len(data) > maxDLCFile {
-		return nil, fmt.Errorf("%s is too large for a DLC file", name)
+		return nil, fmt.Errorf("%s %w", name, errTooLarge)
 	}
 	if strings.HasPrefix(string(data), "NPD\x00") {
 		return nil, fmt.Errorf("%s: %w", name, ErrEncrypted)
@@ -251,16 +290,16 @@ func (b byteReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-// DLCDir is the DLC folder below the hdd directory.
-func DLCDir(hddDir string) string {
-	return filepath.Join(hddDir, "dev_hdd0", "game", dlcTitleID)
+// Dir is the folder of the DLC below the hdd directory.
+func (d *DLC) Dir(hddDir string) string {
+	return filepath.Join(hddDir, "dev_hdd0", "game", d.titleID)
 }
 
 // InstallDLC writes the DLC into the DLC folder. Other files there are kept.
 // PARAM.SFO is removed first and written last, so an interrupted run leaves no
 // folder the game takes for complete.
 func InstallDLC(hddDir string, d *DLC) error {
-	dir := DLCDir(hddDir)
+	dir := d.Dir(hddDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"tox2-recomp/tools/launcher/internal/fetch"
 	"tox2-recomp/tools/launcher/internal/ui"
 )
 
@@ -19,6 +20,9 @@ import (
 // per line with forward slashes. Only files in the previous manifest are ever
 // deleted by a later run.
 const manifestName = ".launcher-files"
+
+// modsName is the folder next to bin/ that the game reads fighter files (*.fighter) from.
+const modsName = "mods"
 
 // ffmpegStems are the FFmpeg libraries the runtime loads (cmake/Media.cmake).
 // The DLL names carry a major version that changes with the pinned build, so
@@ -42,7 +46,7 @@ type placement struct {
 }
 
 // Place copies the built game from the work directory's checkout src into
-// <gameDir>/tox2-pvp/bin, writes config.json when it is absent and records the
+// <gameDir>/<folder>/bin, writes config.json when it is absent and records the
 // placed files in .launcher-files. image is the file name of the disc image in
 // gameDir the game reads, or empty when gameDir is the disc folder. crtDLLs
 // are absolute paths of the C++ runtime DLLs to copy next to the exe. hddDir goes into a new config.json and
@@ -51,7 +55,7 @@ type placement struct {
 // Every source is checked and the exe and DLLs already in place are probed for
 // writing before anything is changed, so a running game leaves the old
 // version untouched. Each file is then written as <name>.tmp and renamed.
-func Place(src, gameDir, image, hddDir string, crtDLLs []string, p ui.Progress) (warnings []string, err error) {
+func Place(src, gameDir, folder, image, hddDir string, crtDLLs []string, p ui.Progress) (warnings []string, err error) {
 	if !filepath.IsAbs(hddDir) {
 		return nil, fmt.Errorf("the save data directory %q is not an absolute path", hddDir)
 	}
@@ -59,7 +63,7 @@ func Place(src, gameDir, image, hddDir string, crtDLLs []string, p ui.Progress) 
 	if err != nil {
 		return nil, err
 	}
-	binDir := filepath.Join(gameDir, "tox2-pvp", "bin")
+	binDir := filepath.Join(gameDir, folder, "bin")
 
 	oldManifest, err := readManifest(filepath.Join(binDir, manifestName))
 	if err != nil {
@@ -85,7 +89,7 @@ func Place(src, gameDir, image, hddDir string, crtDLLs []string, p ui.Progress) 
 		}
 	}
 
-	p.Step("Placing the game in " + filepath.Join(gameDir, "tox2-pvp"))
+	p.Step("Placing the game in " + filepath.Join(gameDir, folder))
 	defer p.Done()
 
 	var total int64
@@ -120,7 +124,7 @@ func Place(src, gameDir, image, hddDir string, crtDLLs []string, p ui.Progress) 
 	}
 	for i, f := range files {
 		dst := filepath.Join(binDir, filepath.FromSlash(f.rel))
-		if err := os.Rename(staged[i], dst); err != nil {
+		if err := fetch.Rename(staged[i], dst); err != nil {
 			cleanup()
 			return nil, fmt.Errorf("replace %s: %w", f.rel, err)
 		}
@@ -141,6 +145,12 @@ func Place(src, gameDir, image, hddDir string, crtDLLs []string, p ui.Progress) 
 	}
 	if err := writeManifest(filepath.Join(binDir, manifestName), kept); err != nil {
 		return warnings, err
+	}
+
+	// The game takes fighters that come in one file each from here. Without the folder it runs as well, so a failure is
+	// only a warning. What a player has put into it is never touched.
+	if err := os.MkdirAll(filepath.Join(gameDir, folder, modsName), 0o777); err != nil {
+		warnings = append(warnings, fmt.Sprintf("Could not make the folder for fighter files (%v).", err))
 	}
 
 	notice, err := writeConfig(filepath.Join(binDir, "config.json"), image, hddDir)

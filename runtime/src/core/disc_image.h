@@ -9,8 +9,10 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace tox2::host {
@@ -35,14 +37,23 @@ struct ImageNode {
     std::uint64_t size = 0;
     std::vector<ImageExtent> extents;                    // files only
     std::vector<std::pair<std::string, bool>> children;  // folders only: UTF-8 name and whether it is a folder
+    // The contents of a file that is compressed in its image, inflated. Null: they are read from `extents`.
+    std::shared_ptr<const std::vector<std::uint8_t>> bytes;
 };
+// By their paths below the image in small ASCII letters, with '/' between folders and "" for the image itself.
+using ImageNodes = std::unordered_map<std::string, ImageNode>;
+
+// Mounts another file whose contents are known already, beside the disc image: a fighter file (fighter_packages.h).
+// Like mountDiscImage() only before guest code runs.
+void addImage(const std::filesystem::path& image, ImageNodes nodes);
+void removeImages();
 
 struct ImageHit {
     const ImageNode* node = nullptr;  // null: the path is inside the image, but nothing there has that name
     std::filesystem::path image;      // the image file
 };
 
-// The mounted image's entry for `host`, or nullopt when `host` is not the image or a path below it.
+// The entry for `host` of the mounted image it is in, or nullopt when `host` is no image and no path below one.
 std::optional<ImageHit> findInImage(const std::filesystem::path& host);
 
 }  // namespace detail

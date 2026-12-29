@@ -21,6 +21,13 @@ using BattleRequest = std::array<std::uint32_t, 10>;
 // Local VS: the desert arena (encounter 0x33, found 2026-12-18) with one enemy of its own kind; the match hides it.
 // A request without an enemy ends the battle as won at once.
 inline constexpr BattleRequest kLocalVsBattle = {0x33, 0, 0, 0x2d5, 0, 0, 1, 0, 0, 0};
+// Any thread: from now on fieldIsThere() says whether the party can walk on its map again, after a battle: no loading,
+// no event, no menu. `title_too`: or whether the title stands, where Versus runs without a save.
+void awaitField(bool title_too = false);
+bool fieldIsThere();
+// Any thread: whether the title screen stands, its menu there or not. No other thread changes the few bytes it reads in
+// a way that matters: at worst the answer is one frame old.
+bool titleOnScreen();
 // Any thread: queue a battle; the next script native on the game thread starts it.
 void requestBattle(const BattleRequest& request);
 // Window thread: queue the TOX2_BATTLE_TEST request (F10).

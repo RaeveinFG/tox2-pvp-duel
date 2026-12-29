@@ -1,16 +1,20 @@
 #include "core/duel_camera.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
 #include <numbers>
 #include <optional>
+#include <vector>
 
 #include "core/arte_commands.h"
+#include "core/burst_camera.h"
 #include "core/chase_camera.h"
 #include "core/chase_look.h"
 #include "core/fight_state.h"
+#include "core/guest_scene.h"
 #include "tox2/duel_camera.h"
 #include "tox2/ppu.h"
 #include "tox2/versus_combo.h"
@@ -92,7 +96,9 @@ CameraView DuelCamera::goal(const CameraView& now, const std::array<CameraFighte
     const float from = cut_ == Cut::Return ? yaw_ : now.yaw;
     const float left = wrapTurn(line + kPi / 2.0f - from);
     const float right = wrapTurn(line - kPi / 2.0f - from);
-    const bool on_left = cut_ == Cut::Start || std::abs(left) <= std::abs(right);
+    const bool ordered = cut_ == Cut::Return && keeps_order_;
+    const bool on_left = cut_ == Cut::Start || (ordered ? first_left_ : std::abs(left) <= std::abs(right));
+    if (cut_ != Cut::Return) first_left_ = on_left;
     const float rest = on_left ? left : right;
 
     // The way from the point it looks at to the camera, along the ground; after a cut that is square to the line.
@@ -145,6 +151,7 @@ CameraView DuelCamera::move(const CameraView& now, const CameraView& goal, float
     if (cut_ != Cut::None) {
         settle();
         cut_ = Cut::None;
+        keeps_order_ = false;
         yaw_ = goal.yaw;
         return goal;
     }
@@ -186,8 +193,9 @@ void DuelCamera::settle() {
     turn_ = 0;
 }
 
-void DuelCamera::leave() {
+void DuelCamera::leave(bool keeps_order) {
     if (cut_ == Cut::None) cut_ = Cut::Return;
+    keeps_order_ = keeps_order_ || keeps_order;
 }
 
 }  // namespace tox2
@@ -221,11 +229,18 @@ tox2::DuelCamera g_camera;
 // not have it.
 tox2::ChaseCamera g_chase_camera;
 std::optional<tox2::CameraView> g_chase_view;
+// The same during a burst arte of Yuri's.
+tox2::BurstCamera g_burst_camera;
+std::optional<tox2::SceneView> g_scene_view;  // the same during a guest's mystic arte that is a scene
+std::optional<tox2::CameraView> g_duel_view;  // of the duel's camera in this frame, while a burst may take the picture
 float g_line = 0.0f;  // the direction from player 1 to player 2, from the game's own function
 
 void stopChaseCamera() {
     g_chase_camera.stop();
     g_chase_view.reset();
+    g_burst_camera.stop();
+    g_scene_view.reset();
+    g_duel_view.reset();
 }
 
 float number(const std::uint8_t* base, std::uint32_t address) {
@@ -310,25 +325,62 @@ bool tox2DuelCameraMove(std::uint8_t* base, std::uint32_t camera) {
         stopChaseCamera();
         return false;
     }
-    if (state != kStateFight && state != kStateFreeRun) {
-        g_camera.leave();
+    // The orders of a mystic arte's script can move the camera while the state still says "fight".
+    const bool wolf = tox2GuestMysticRuns(base);
+    const bool scene = tox2MysticSceneRuns(base) && !wolf;
+    if ((state != kStateFight && state != kStateFreeRun) || scene) {
+        g_camera.leave(scene);
         tox2::forgetChaseView();
         stopChaseCamera();
         return false;
+    }
+    if (wolf) {
+        // The duel's camera waits where it was, on its side of the two. The picture has the shots of the arte.
+        g_camera.leave(true);
+        tox2::forgetChaseView();
+        g_chase_camera.stop();
+        g_chase_view.reset();
+        g_duel_view = viewAt(base, camera, kAt, kTurn, kDistance);
+        return true;
     }
     tox2::CameraView goal = viewAt(base, camera, kGoalAt, kGoalTurn, kGoalDistance);
     goal.pitch = std::min(goal.pitch, number(base, camera + kHighestPitch));
     setView(base, camera, kAt, kTurn, kDistance,
             g_camera.move(viewAt(base, camera, kAt, kTurn, kDistance), goal, pictures(base)));
+    if (tox2AfterMysticScene()) {
+        g_camera.leave(true);
+        stopChaseCamera();
+    }
     constexpr std::uint32_t kRoll = 8u;
     setNumber(base, camera + kTurn + kRoll, number(base, camera + kGoalTurn + kRoll));
     setNumber(base, camera + kLens, number(base, camera + kGoalLens));
     for (const std::uint32_t speed : kSpeeds) setNumber(base, camera + speed, 0.0f);
     const tox2::CameraView view = viewAt(base, camera, kAt, kTurn, kDistance);
     tox2::noteChaseCamera(base, view, number(base, camera + kLens));
-    g_chase_view = g_chase_camera.frame(tox2::chaseShot(base), {fighterAt(base, 0), fighterAt(base, 1)}, g_line, view,
-                                        pictures(base));
+    const tox2::ChaseShot shot = tox2::chaseShot(base);
+    g_chase_view = g_chase_camera.frame(shot, {fighterAt(base, 0), fighterAt(base, 1)}, g_line, view, pictures(base));
+    if (shot.kind == tox2::ChaseShot::Kind::None) {
+        g_duel_view = view;
+    } else {
+        g_burst_camera.stop();
+        g_duel_view.reset();
+    }
     return true;
+}
+
+void tox2BurstCamera(std::uint8_t* base, float frame) {
+    g_scene_view.reset();
+    if (!g_duel_view) return;
+    g_scene_view = tox2::showGuestScene(base, frame);
+    if (g_scene_view) {
+        g_chase_view = g_scene_view->view;
+        return;
+    }
+    const std::optional<tox2::CameraView> view =
+            g_burst_camera.frame(tox2::burstMoment(base, frame), g_chase_view.value_or(*g_duel_view), pictures(base));
+    if (!view) return;
+    g_chase_camera.comeBackFrom(*view, *g_duel_view);
+    g_chase_view = view;
 }
 
 static_assert(kTox2CameraKept == kEye + 12u - kAt);
@@ -336,10 +388,16 @@ static_assert(kTox2CameraKept == kEye + 12u - kAt);
 bool tox2ShowChaseCamera(std::uint8_t* base, std::uint32_t camera, std::uint8_t* own) {
     // A mystic arte and the end of a round move the camera with other functions of the game than the one above.
     const std::uint32_t state = tox2Read32(base, camera + kState);
-    if (tox2::versusActor(0) == 0u || (state != kStateFight && state != kStateFreeRun)) stopChaseCamera();
+    if (tox2::versusActor(0) == 0u || (state != kStateFight && state != kStateFreeRun) ||
+        (tox2MysticSceneRuns(base) && !tox2GuestMysticRuns(base)))
+        stopChaseCamera();
     if (!g_chase_view) return false;
     std::memcpy(own, base + camera + kAt, kTox2CameraKept);
     setView(base, camera, kAt, kTurn, kDistance, *g_chase_view);
+    if (g_scene_view) {
+        setNumber(base, camera + kTurn + 8u, g_scene_view->roll);
+        setNumber(base, camera + kLens, g_scene_view->lens);
+    }
     return true;
 }
 
@@ -355,6 +413,36 @@ void tox2HideChaseCamera(std::uint8_t* base, std::uint32_t camera, const std::ui
     view.distance = std::sqrt(flat * flat + y * y);
     tox2::noteChaseCamera(base, view, number(base, camera + kLens));
     std::memcpy(base + camera + kAt, own, kTox2CameraKept);
+}
+
+bool tox2SceneFarAway() { return g_scene_view.has_value(); }
+
+void tox2ShowPlace(std::uint8_t* base, std::uint32_t place) {
+    // The place has its models in two lists. Each one's scene object has a bit that hides it.
+    constexpr std::array<std::uint32_t, 2> kLists{0x58u, 0x5cu};
+    constexpr std::uint32_t kListed = 0x04u, kFirst = 0x24u, kNext = 0x28u, kScene = 0x34u;
+    constexpr std::uint32_t kFlags = 0x954u, kHidden = 8u;
+    static std::vector<std::uint32_t> hidden;  // the scene objects that were shown before
+    if (!g_scene_view && hidden.empty()) return;
+    const auto after = [&](std::uint32_t link) { return link != 0u ? tox2Read32(base, link) : 0u; };
+    for (const std::uint32_t at : kLists) {
+        const std::uint32_t list = tox2Read32(base, place + at);
+        if (list == 0u) continue;
+        std::uint32_t model = after(tox2Read32(base, tox2Read32(base, list + kListed) + kFirst));
+        for (; model != 0u; model = after(tox2Read32(base, tox2Read32(base, model + kListed) + kNext))) {
+            const std::uint32_t scene = tox2Read32(base, model + kScene);
+            if (scene == 0u) continue;
+            const std::uint32_t flags = tox2Read32(base, scene + kFlags);
+            if (!g_scene_view) {
+                if (std::ranges::find(hidden, scene) != hidden.end())
+                    tox2Write32(base, scene + kFlags, flags & ~kHidden);
+            } else if ((flags & kHidden) == 0u) {
+                tox2Write32(base, scene + kFlags, flags | kHidden);
+                hidden.push_back(scene);
+            }
+        }
+    }
+    if (!g_scene_view) hidden.clear();
 }
 
 std::uint32_t tox2DuelFighter(std::uint32_t player) { return tox2::versusActor(player); }

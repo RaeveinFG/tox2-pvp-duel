@@ -26,7 +26,7 @@ enum class TrainingOption : std::uint8_t {
     Player2Hp,
     Damage,
     MaxTp,
-    InfiniteTp,
+    SuperMeter,
     AcRefill,
     MaxAc,
     // The dummy of a player who trains alone.
@@ -43,9 +43,10 @@ enum class TrainingOption : std::uint8_t {
     FrameMeter,
     AttackData,
     InputHistory,
+    ArteNames,  // in a match too
 };
 inline constexpr std::size_t kSharedTrainingOptions = 9;
-inline constexpr std::size_t kTrainingOptionCount = 20;
+inline constexpr std::size_t kTrainingOptionCount = 21;
 
 constexpr bool isShared(TrainingOption option) { return static_cast<std::size_t>(option) < kSharedTrainingOptions; }
 constexpr bool isDisplay(TrainingOption option) { return option >= TrainingOption::FrameMeter; }

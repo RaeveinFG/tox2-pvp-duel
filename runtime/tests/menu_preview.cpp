@@ -18,16 +18,19 @@
 #include <string_view>
 #include <vector>
 
+#include "core/fighter_packages.h"
 #include "core/game_faces.h"
 #include "core/game_items.h"
 #include "core/guest_fighter.h"
 #include "core/menu_art.h"
 #include "core/png_image.h"
 #include "imgui.h"
+#include "overlay/arte_names.h"
 #include "overlay/game_look.h"
 #include "overlay/local_vs_model.h"
 #include "overlay/local_vs_screen.h"
 #include "overlay/overlay_panels.h"
+#include "overlay/start_screen.h"
 #include "render/frame_dump.h"
 
 namespace {
@@ -206,7 +209,7 @@ std::array<ArteSelectHalf, 2> exampleArtes(std::string_view kind) {
                      "",           "Fatal Fury"};
         one.altered[0] = "Azure Wolf Edge   16 TP";
         one.altered[2] = "A long name of an arte of his   24 TP";
-        one.note = {"R2 + arte: its altered version", "L2 + R2 + arte: no combo limits, +1 AC"};
+        one.note = {"R2 + arte: its altered version", "Hold R1: 1 extra pickup per combo, +1 AC"};
         two.ready = true;
     } else if (kind == "guest") {
         // Shortcuts on the right stick, and on the other half the list of what starts each arte.
@@ -261,6 +264,19 @@ std::array<ArteSelectHalf, 2> exampleArtes(std::string_view kind) {
                     {"Ring of Ice", "623a", 21, true},
                     {"Five Icicles", "22g", 13, true},
                     {"Seven Blades", "236236g", 27}};
+    } else if (kind == "tales" || kind == "tales-l1") {
+        // Such a guest with everybody's inputs, and what L1 leaves free.
+        one.fighter = two.fighter = "A guest";
+        one.face = two.face = kYuriFace;
+        one.slots = {"Rising Arte", "Column of Water", "Forward Arte", "Falling Arte",
+                     "Whirl",       "Water Arte",      "Snow Storm",   "Hook"};
+        one.note = two.note = {"Blue mark (3 artes): L1 + Circle up, L1 + Cross away.",
+                               "Square: warp, 2 times.  Hold the button: Finisher."};
+        two = one;
+        two.tab = 1;
+        two.row = 5;
+        two.taken = {{"L1 + Circle", "launch, up"}, {"L1 + Cross", "knock away"}};
+        two.slots = {"", "", "", "", "Ring of Ice", "Seven Blades", "Five Icicles", "Whirl over the Head"};
     } else if (kind == "ludger") {
         one.fighter = "Ludger";
         one.face = 9;
@@ -281,8 +297,7 @@ std::array<ArteSelectHalf, 2> exampleArtes(std::string_view kind) {
 bool drawPage(std::string_view name, const std::vector<GameWeapon>& weapons, const LocalVsFonts& fonts) {
     using enum SelectAction;
     if (name.starts_with("menu")) {
-        VersusEntryMenu menu(name != "menu-save");
-        if (name == "menu-save") menu.apply(Accept);
+        VersusEntryMenu menu;
         const int down = name.size() == 5 ? name.back() - '0' : 0;
         for (int i = 0; i < down; ++i) menu.apply(Down);
         drawVersusEntryMenu(menu, "circle", "cross", fonts, false);
@@ -291,6 +306,40 @@ bool drawPage(std::string_view name, const std::vector<GameWeapon>& weapons, con
     if (name.starts_with("artes")) {
         const std::size_t dash = name.find('-');
         drawArteSelect(exampleArtes(dash == name.npos ? "" : name.substr(dash + 1)), "circle", "cross", fonts);
+        return true;
+    }
+    if (name.starts_with("names")) {
+        // The names of the artes in a duel; the picture of one belongs behind them.
+        std::array<ArteNameLine, 2> lines;
+        lines[0] = {.name = "Rising Arte", .by_motion = name != "names", .look = ArteNameLine::Look::Counter};
+        lines[1] = {.name = "Lightning Strike"};
+        drawArteNames(ImGui::GetBackgroundDrawList(), ImGui::GetIO().DisplaySize, lines, fonts);
+        return true;
+    }
+    if (name.starts_with("hint")) {
+        // A number after it is how many seconds it has been up. TOX2_MODS names a folder with fighter files.
+        if (const char* mods = std::getenv("TOX2_MODS"))
+            loadFighterPackages(mods, {});  // NOLINT(concurrency-mt-unsafe)
+        StartHint hint;
+        hint.ask();
+        hint.frame(0.0, true);
+        const std::string seconds(name.substr(4));
+        if (const auto look = hint.frame(seconds.empty() ? 3.0 : std::atof(seconds.c_str()), true)) {
+            drawStartHint(*look, fonts);
+        }
+        return true;
+    }
+    if (name == "corner") {
+        drawCornerLine(rosterText("79EFB684", "0C3A91F2"), fonts);
+        return true;
+    }
+    if (name == "online-fighters") {
+        using Kind = FighterDifference::Kind;
+        const std::vector<FighterDifference> differences{{.name = "Yuri", .kind = Kind::Other},
+                                                         {.name = "Ines", .kind = Kind::OnlyHere},
+                                                         {.name = "A guest of theirs", .kind = Kind::OnlyThere}};
+        drawFighterDifferences(differences, {"79EFB684", "0C3A91F2"}, "A long player name 24 ch", "cross", "circle",
+                               fonts);
         return true;
     }
     LocalVsModel model = exampleSelect(weapons);
@@ -306,6 +355,11 @@ bool drawPage(std::string_view name, const std::vector<GameWeapon>& weapons, con
     } else if (name == "select-yuri") {
         press(model, 0, {Right, Down, Down});
         press(model, 1, {Left, Up});
+    } else if (name == "select-inputs") {
+        // Player 1 on the row of a guest who has both versions, player 2 on the other one.
+        model.setInputChoice(true, 0);
+        press(model, 0, {Right, Down, Down, Down, Down, Down});
+        press(model, 1, {Left, Up, Down, Down, Down, Down, Down, Right});
     } else if (name == "select-ready") {
         press(model, 0, {Down, Down, Down, Down, Down, Down, Accept});
         press(model, 1, {Down, Down, Down, Down, Down, Down, Accept});

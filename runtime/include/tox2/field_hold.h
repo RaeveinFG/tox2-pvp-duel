@@ -14,9 +14,20 @@ extern "C" {
 bool tox2FieldHeld(void);
 void tox2HoldField(bool held);
 
-// Whether enemies stand on the field. In Versus the one that is hidden in the arena is the only enemy the game loads
+// Whether a touch of the party by an enemy counts: not while the field is held, and not in the first three seconds
+// after the enemies have come back, when one can stand right on the party.
+bool tox2EnemiesMayTouch(void);
+void tox2ProtectParty(void);
+
+// Asked when the game is about to put out the enemies of a map; back says that the party returns to it from a battle.
+// False in Versus: the enemy that is hidden in the arena is the only one the game loads then
 // (RaeveinFG, 2026-12-25).
-bool tox2FieldHasEnemies(void);
+bool tox2EnemiesMayCome(const char* map, bool back);
+// Those of `map` stood on the field already when Versus was picked, and have been taken away.
+void tox2EnemiesTakenAway(const char* map);
+// What to put out on `map` once Versus is left, for whoever goes on with the story: its first exam counts five fights.
+// -1 for nothing, else the word `back` that was refused.
+int tox2EnemiesLeftOut(const char* map);
 
 #ifdef __cplusplus
 }

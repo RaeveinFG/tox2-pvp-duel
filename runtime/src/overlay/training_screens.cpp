@@ -85,6 +85,10 @@ std::string takeText(const DummyTake& take) {
 
 void DebugOverlay::updateTrainingPage() {
     const bool asked = takeTrainingMenuRequest();
+    if (artes_in_fight_) {
+        updateArtesInFight();
+        return;
+    }
     const MatchPhase phase = matchView().phase;
     const bool can_open =
             versus_duel_ && pvpTraining() && pvpInBattle() && phase != MatchPhase::Off && phase != MatchPhase::Leaving;
@@ -152,6 +156,7 @@ void DebugOverlay::doTrainingRequest(const TrainingPageRequest& request) {
             }
             stepTrainingChoice(request.option, request.up);
             logInfo("TRAINING: {}: {}", trainingOptionName(request.option), trainingChoiceText(request.option));
+            if (request.option == TrainingOption::ArteNames) saveDisplayChoices();
             break;
         case Kind::Record: {
             const int slot = trainingRecordSlot();
@@ -162,7 +167,6 @@ void DebugOverlay::doTrainingRequest(const TrainingPageRequest& request) {
         }
         case Kind::Reset: requestPvpTrainingReset(); break;
         case Kind::Artes:
-            // The artes page is one of the battle menu's, so this page makes way for it.
             closeTrainingPage();
             requestPvpTrainingArtesMenu();
             break;
@@ -203,24 +207,6 @@ void DebugOverlay::endTrainingTogether() {
     setPvpTraining(false, kTrainingStand);
 }
 
-void DebugOverlay::drawArtesPageHint() {
-    // The battle menu's artes page: its L1 and R1 pages list the allies' artes, and a shortcut set from them does
-    // nothing in a duel, which has no ally (RaeveinFG, 2026-12-20). The word tells whose list is open: 0 player 1's
-    // own, 1 and on an ally's (snapshot diff, 2026-12-20: 0 on Jude's list, 1 on Ludger's, twice each). Not confirmed
-    // outside that one session, so each change is logged.
-    constexpr std::uint32_t kArtePageMember = 0x011ae08c;
-    const std::optional<std::uint32_t> member = readGuestWord(kArtePageMember);
-    static std::optional<std::uint32_t> logged_member;
-    if (member != logged_member) {
-        logged_member = member;
-        logInfo("TRAINING: arte page member word {}", member ? std::to_string(*member) : "unreadable");
-    }
-    if (member.value_or(0) == 0u) return;
-    // Just above the page's description box.
-    drawPlate("Pay attention to who is selected for your Artes tab", 612.0f, IM_COL32(0xfb, 0x92, 0x3c, 0xff),
-              IM_COL32(40, 8, 8, 210));
-}
-
 void DebugOverlay::drawQuestionPlate(bool in_menu) const {
     if (!online_waiting_ || !online_menu_ || !online_menu_->question()) return;
     const bool training = online_menu_->question()->wish == net::Wish::Training;
@@ -235,7 +221,7 @@ void DebugOverlay::drawQuestionPlate(bool in_menu) const {
 
 void DebugOverlay::drawTrainingHud() {
     // The page and the F2 window show the same.
-    if (!pvpTraining() || training_page_ || online_question_open_ || pvpVisible()) return;
+    if (!pvpTraining() || training_page_ || online_question_open_ || artes_in_fight_ || pvpVisible()) return;
     if (trainingShows(TrainingOption::FrameMeter)) drawFrameMeter(frameMeter());
     if (trainingShows(TrainingOption::AttackData)) drawAttackData(attackData());
     if (trainingShows(TrainingOption::InputHistory)) {

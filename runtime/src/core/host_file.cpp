@@ -4,6 +4,7 @@
 #include "core/host_file.h"
 
 #include <algorithm>
+#include <cstring>
 #include <system_error>
 
 #include "core/disc_image.h"
@@ -34,6 +35,7 @@ std::expected<File, FileFailure> File::open(const std::filesystem::path& path, b
     Window window;
     for (const detail::ImageExtent& extent : hit->node->extents) window.extents.push_back({extent.offset, extent.size});
     window.size = hit->node->size;
+    window.bytes = hit->node->bytes;
     file->window_ = std::move(window);
     return file;
 }
@@ -42,6 +44,11 @@ std::expected<std::uint64_t, FileFailure> File::read(std::uint8_t* data, std::ui
     if (!window_) return readNative(data, size);
     // A short count means the end of the file to callers, so a read that spans extents continues into the next.
     size = std::min({size, kMaxTransferBytes, window_->size - std::min(window_->pos, window_->size)});
+    if (window_->bytes) {
+        if (size != 0) std::memcpy(data, window_->bytes->data() + window_->pos, static_cast<std::size_t>(size));
+        window_->pos += size;
+        return size;
+    }
     std::uint64_t done = 0;
     std::uint64_t start = 0;  // file offset of the current extent
     for (const Extent& extent : window_->extents) {

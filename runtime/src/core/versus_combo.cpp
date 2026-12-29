@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <mutex>
 #include <numbers>
 #include <optional>
@@ -15,6 +18,9 @@
 #include <vector>
 
 #include "core/arte_commands.h"
+#include "core/arte_calls.h"
+#include "core/burst_arte.h"
+#include "core/burst_camera.h"
 #include "core/chase_camera.h"
 #include "core/chase_link.h"
 #include "core/chase_look.h"
@@ -23,20 +29,34 @@
 #include "core/guest_fighter.h"
 #include "core/log.h"
 #include "core/match_rounds.h"
+#include "core/motion_plays_out.h"
+#include "core/mystic_arte.h"
+#include "core/savage_wolf.h"
+#include "core/super_meter.h"
 #include "core/tc_counter.h"
 #include "core/threads.h"
+#include "core/thrown_turn.h"
 #include "core/training_frames.h"
 #include "core/versus_rules.h"
 #include "tox2/body_push.h"
+#include "tox2/duel_camera.h"
 #include "tox2/ppu.h"
 
 namespace {
 constexpr std::uint32_t kStatus = 0x4c;
 constexpr std::uint32_t kTpNow = 0x14;  // in the status
+constexpr std::uint32_t kAcNow = 0x18;
 constexpr std::uint32_t kAction = 0x14;
 constexpr std::uint32_t kActionFrame = 0x20;
+constexpr std::uint32_t kActionSeconds = 0x24;
 constexpr std::uint32_t kAttack = 0x330;
 constexpr std::uint32_t kHitBlocked = 0x62;
+constexpr std::uint32_t kAttackFlags = 0x190;  // the actor's
+constexpr std::uint32_t kMayFollow = 0x80000;  // a mystic arte may follow the arte that runs
+constexpr std::uint32_t kMarks = 0x198;        // the actor's: falls when the scene of a mystic arte is over
+constexpr std::uint32_t kFallsAfterScene = 0x1000000;
+constexpr float kFadesAfter = 25.0f;          // no cut-in fades over the fight for longer than this after its arte
+constexpr std::uint32_t kGuardLeft = 0x6f5c;  // in the status: how much the guard can still take, now and at rest
 
 // The playback speed of an actor's animation while Versus changes it.
 struct PlaybackSpeed {
@@ -74,6 +94,36 @@ struct FollowedString {
     std::uint32_t frame = 0;
 };
 
+// What stands still while the other player's burst or mystic arte begins: where a fighter is, how they move and how far
+// their action is.
+struct Standing {
+    std::uint32_t left = 0;               // frames
+    std::optional<tox2::BurstPull> pull;  // of a burst, which goes by that instead
+    std::array<float, 3> place{};
+    std::array<float, 3> speed{};
+    std::uint32_t action = 0;
+    std::uint32_t frame = 0;
+    float seconds = 0.0f;
+
+    [[nodiscard]] bool stands() const { return left != 0u || pull.has_value(); }
+};
+
+// The mystic arte of a guest while it runs: Yuri's (core/savage_wolf.h), or one with a scene (core/guest_scene.h).
+struct SavageWolf {
+    bool due = false;        // it may start in this frame
+    bool in_middle = false;  // the fight has been taken to the middle of the field
+    bool cut_in = false;     // and the cut-in has come
+    bool holds = false;      // and the wait for the shot has begun
+    bool landed = false;     // a strike since the last frame
+    bool falls = false;      // the opponent has no HP left and falls near the end
+    bool over = false;       // they have fallen, or not
+    float facing = 0.0f;     // how he stood when the fight went there
+    float ground = 0.0f;     // and the height of the ground, for a scene
+    bool low = false;        // it ends as it does with few HP
+    float frame = 0.0f;      // of the motion
+    tox2::WolfTaps taps;
+};
+
 struct Duel {
     std::array<std::uint32_t, 2> actors{};
     std::array<tox2::FighterMoment, 2> moments;
@@ -81,18 +131,17 @@ struct Duel {
     std::array<std::uint32_t, 2> bonus_ac{};
     std::array<bool, 2> crit{};  // a critical hit gave its bonus, not taken yet
     std::array<PlaybackSpeed, 2> speed{};
+    std::array<tox2::MotionPlaysOut, 2> plays_out{};
     std::array<ScriptWait, 2> charge_wait{};
     std::array<std::uint32_t, 2> effect_hits{};  // the attack running on each player, once it has hit volumes
     std::array<float, 2> standing_hit_stun{};    // of the hit this player is taking; 0: the game's own reaction
     std::array<std::optional<std::array<float, 2>>, 2> pull_centre{};  // what an arte pulls each player to
     std::array<std::optional<Spin>, 2> spin{};                         // the turn that a hit of Yuri's gave each player
     std::array<Armor, 2> armor{};
-    std::array<bool, 2> step_cancel{};  // the attack this player is in hit, and a step can cancel it
-    // The last altered arte of Yuri's that was paid for as one that breaks the limits, per player; it stays until it is
-    // started again, so a wave that is still on its way keeps what was paid for.
-    std::array<std::uint32_t, 2> limit_break{};
-    std::array<bool, 2> both_triggers{};          // L2 and R2 are held, when the game last read this player's buttons
-    std::array<std::uint32_t, 2> queued_break{};  // the arte pressed with both that has not started yet
+    std::array<bool, 2> step_cancel{};            // the attack this player is in hit, and a step can cancel it
+    std::array<tox2::PickupRun, 2> pickup_run{};  // of this player's up slash, to an opponent who lies far away
+    std::array<bool, 2> hit_by_heavy{};           // the last unblocked hit this player took was a heavy arte's
+    std::array<tox2::ExtraPickup, 2> pickup{};    // of a player who is Yuri
     std::array<FollowedString, 2> strings{};
     // The artes each player started with their motion the last time. All of them, since a wave can still be on its way
     // when the next arte starts.
@@ -114,11 +163,52 @@ struct Duel {
     std::array<tox2::DashRecovery, 2> dash{};  // of a fighter with the D-pad controls
     std::array<tox2::StepRecovery, 2> step{};  // of everybody else
     std::array<tox2::AttackContact, 2> contact{};
+    std::array<tox2::ExtraJabs, 2> extra_jabs{};  // of Yuri's Brutal Fang
+    std::array<tox2::ArteCall, 2> calls{};  // the arte each player uses, for its name on the screen
     std::array<tox2::ChargeHold, 2> charge{};
     std::array<bool, 2> basic{};  // the last attack of this player was a basic one
+    std::array<std::uint32_t, 2> since_attack{};  // frames since this player was in an attack, kLongAgo at most
     std::array<tox2::StepOutOfMiss, 2> out_of_miss{};
     std::array<tox2::TcGauge, 2> tc{};  // of a fighter who has it in the place of AC
+    std::array<std::array<float, 2>, 2> stood{};  // where one with a gauge was in the last frame, x and z
+    std::array<bool, 2> in_basic{};               // this player was in a basic attack in the last frame
+    std::array<std::uint32_t, 2> ac_before{};     // and had so many AC
+    std::array<std::uint32_t, 2> other_ac{};      // AC spent on something that is no attack, not reported yet
     std::array<bool, 2> chime{};        // the last TC of this player has just come back, and its sound has not
+    // How far a player is in lines of their own, and the frames since the two fight, for what those lines leave to
+    // chance.
+    std::array<tox2::Speech, 2> speech{};
+    std::uint32_t frames = 0;
+    // The hits of each player's mystic arte so far, and what each player's guard could take before the scene.
+    std::array<tox2::MysticHits, 2> mystic{};
+    std::array<std::array<std::uint32_t, 2>, 2> guard{};
+    // A scene was shown in the last frame, where the players were when it began (x, ground, z), and for how many frames
+    // more the camera jumps to them.
+    bool scene = false;
+    // The player whom a mystic arte is for, from the press that starts it to the end of its scene, and for how many
+    // frames that arte has not been running yet, or any more, without a scene.
+    std::optional<std::uint32_t> scene_for;
+    std::uint32_t scene_late = 0;
+    std::array<std::array<float, 3>, 2> before_scene{};
+    std::uint32_t camera_jumps = 0;
+    // The script of this player's arte lets a mystic arte follow.
+    std::array<bool, 2> may_follow{};
+    std::array<tox2::BurstPress, 2> burst{};  // of a player who is Yuri
+    std::array<tox2::BurstWindow, 2> burst_window{};
+    std::array<tox2::BurstSign, 2> burst_sign{};
+    std::array<tox2::BurstRest, 2> burst_rest{};
+    std::array<bool, 2> lets_go_on{};         // whether the window for it was open when the game last looked
+    std::array<Standing, 2> standing{};
+    std::array<std::uint32_t, 2> burst_level{};  // of the last burst that each player has started
+    std::array<tox2::Tension, 2> tension{};
+    std::array<tox2::MysticHold, 2> mystic_hold{};
+    std::array<SavageWolf, 2> wolf{};
+    bool scene_of_wolf = false;           // the scene that runs, or the last one, was that arte
+    std::array<bool, 2> down_by_burst{};  // this player is in a hard knockdown that a burst has brought
+    std::array<bool, 2> fell{};           // this player was in the air since the opponent's attacks have hold of them
+    std::array<bool, 2> burst_offered{};  // a press of R2 would bring Yuri a burst now
+    std::array<std::uint32_t, 2> struck_by{};  // the arte this player is hit by and does not recover from, 0 for none
+    std::array<bool, 2> thrown_turn{};    // the model of this player has the matrix of tox2ShowThrownTurn()
 };
 
 std::mutex g_mutex;
@@ -126,6 +216,33 @@ Duel g_duel;
 bool g_miss_holds_guard = tox2::kMissHoldsGuard;  // only the unit tests change these two
 bool g_block_holds_guard = tox2::kBlockHoldsGuard;
 [[maybe_unused]] const bool g_duel_tracked = tox2::trackFightValue(g_duel, tox2::FightScope::Fight);
+// The TP of both players. Not in Duel: what is left goes into the next round.
+std::array<tox2::SuperMeter, 2> g_meters;
+[[maybe_unused]] const bool g_meters_tracked = tox2::trackFightValue(g_meters, tox2::FightScope::Fight);
+
+std::atomic<bool> g_scene_shown{false};
+std::atomic<float> g_cut_in{-1.0f};  // for the picture only: how long the cut-in has been shown, in frames
+std::atomic<std::uint32_t> g_cut_in_scene{0};
+std::atomic<std::size_t> g_cut_in_guest{0};
+float g_cut_in_fades = 0.0f;  // until when it goes on over the fight after the arte
+// For the picture only as well: how it looks during that arte. Not in the state of the fight.
+tox2::SceneLook g_scene_look;
+tox2::CastLook g_cast_look;
+tox2::DarkField g_dark_field;  // under g_mutex
+std::mutex g_picture_look_mutex;
+tox2::PictureLook g_picture_look;
+std::chrono::steady_clock::time_point g_picture_look_at;
+
+void setPictureLook(const tox2::PictureLook& look) {
+    const std::lock_guard lock(g_picture_look_mutex);
+    g_picture_look = look;
+    g_picture_look_at = std::chrono::steady_clock::now();
+}
+// The mystic arte of a guest runs. Asked with and without g_mutex.
+std::atomic<bool> g_wolf_runs{false};
+std::atomic<bool> g_wolf_felled{false};  // and the opponent has fallen in it
+[[maybe_unused]] const bool g_wolf_tracked = tox2::trackFightValue(g_wolf_runs, tox2::FightScope::Fight) &&
+                                             tox2::trackFightValue(g_wolf_felled, tox2::FightScope::Fight);
 
 std::optional<std::uint32_t> playerOf(std::uint32_t actor) {
     if (actor == 0u || !tox2::pvpLocalVsDuel()) return std::nullopt;
@@ -143,11 +260,27 @@ const tox2::GuestFighter* guestOf(const std::uint8_t* base, std::uint32_t actor)
     const std::optional<std::size_t> place = guestPlace(base, actor);
     return place ? &tox2::guestFighter(*place) : nullptr;
 }
+// The scene that the mystic arte of `actor` is; null for Yuri's, and for everybody without one.
+std::shared_ptr<const tox2::GuestScene> sceneOf(const std::uint8_t* base, std::uint32_t actor) {
+    const std::optional<std::size_t> guest = guestPlace(base, actor);
+    return guest ? tox2::guestScene(*guest) : nullptr;
+}
+// The numbers of Yuri's mystic arte (core/savage_wolf.h); null for everybody else, and for him without them.
+std::shared_ptr<const tox2::WolfWay> wolfWayOf(const std::uint8_t* base, std::uint32_t actor) {
+    const std::optional<std::size_t> guest = guestPlace(base, actor);
+    const auto camera = guest ? tox2::guestCamera(*guest) : nullptr;
+    return camera && camera->wolf.there() ? std::shared_ptr<const tox2::WolfWay>(camera, &camera->wolf) : nullptr;
+}
 bool isYuri(const std::uint8_t* base, std::uint32_t actor) { return guestPlace(base, actor).has_value(); }
 // Whether `actor` is a guest with the D-pad controls.
 bool dpadControls(const std::uint8_t* base, std::uint32_t actor) {
     const tox2::GuestFighter* const guest = guestOf(base, actor);
     return guest != nullptr && guest->dpad_controls;
+}
+// Whether they are played like that here, and not with everybody's inputs: how they step, dash and run goes by it.
+// What their body does stays the same in both versions.
+bool movesByDpad(const std::uint8_t* base, std::uint32_t actor, std::size_t player) {
+    return dpadControls(base, actor) && !tox2::playsWithStick(player);
 }
 
 // Whether a fighter touches the ground, by the bit the game itself goes by when it picks the reaction to a hit.
@@ -192,6 +325,24 @@ float numberAt(const std::uint8_t* base, std::uint32_t address) {
     return std::bit_cast<float>(tox2Read32(base, address));
 }
 
+constexpr std::uint32_t kPlace = 0xe8u;  // x, y, z
+
+// Puts an actor's model somewhere. The writes are those of the game's own function for it (fn_000391e4).
+void putModelTo(std::uint8_t* base, std::uint32_t actor, const std::array<float, 3>& place) {
+    constexpr std::uint32_t kNodePlace = 0x28u, kPlaceChanged = 0x18u;
+    const std::uint32_t node = modelNode(base, actor);
+    for (std::uint32_t i = 0; i < 3u; ++i)
+        tox2Write32(base, node + kNodePlace + i * 4u, std::bit_cast<std::uint32_t>(place[i]));
+    tox2Write32(base, node + kNodeFlags, tox2Read32(base, node + kNodeFlags) | kPlaceChanged);
+}
+
+// The model and the actor's copy of the place.
+void putTo(std::uint8_t* base, std::uint32_t actor, const std::array<float, 3>& place) {
+    putModelTo(base, actor, place);
+    for (std::uint32_t i = 0; i < 3u; ++i)
+        tox2Write32(base, actor + kPlace + i * 4u, std::bit_cast<std::uint32_t>(place[i]));
+}
+
 // Turns a player after such a hit and keeps them turned for as long as the hit stun lasts.
 void spinPlayer(std::uint8_t* base, std::uint32_t actor, std::optional<Spin>& spin) {
     if (!spin) return;
@@ -209,6 +360,24 @@ void spinPlayer(std::uint8_t* base, std::uint32_t actor, std::optional<Spin>& sp
                              2.0f * std::numbers::pi_v<float>));
 }
 
+// How `actor` lies in the air while the last hit of Yuri's Blaze throws them up, if their own motion for it does not
+// turn them; none for everybody else.
+std::optional<tox2::ThrownPose> thrownByBlaze(const std::uint8_t* base, std::uint32_t actor) {
+    constexpr std::uint32_t kMotion = 0x25cu, kHitBy = 0x3fcu, kCharacter = 0x2cu;
+    const std::uint32_t motion = tox2Read32(base, actor + kMotion);
+    if (!tox2::isAction(tox2Read32(base, actor + kAction), tox2::ActorAction::Launched) ||
+        (motion != tox2::kThrownMotion && motion != tox2::kFallMotion))
+        return std::nullopt;
+    // Where his folder has no Blaze, the plain burst stands for it.
+    const std::uint32_t attack = tox2Read32(base, actor + kHitBy);
+    if (attack == 0u || attack != tox2::yuriBurst(tox2::BurstElement::Blaze) ||
+        attack == tox2::yuriBurst(tox2::BurstElement::Plain))
+        return std::nullopt;
+    if (const tox2::GuestFighter* const guest = guestOf(base, actor))
+        return guest->isYuri() ? std::nullopt : std::optional(tox2::kGuestThrownPose);
+    return tox2::thrownPose(tox2Read32(base, actor + kCharacter));
+}
+
 // Where the camera of the fight stands, as an angle seen from the point it looks at.
 float cameraYaw(const std::uint8_t* base) {
     constexpr std::uint32_t kBattleSystem = 0x010aed24u;  // points to the variable that holds it
@@ -224,7 +393,6 @@ constexpr std::uint32_t kLastAction = 0x18u;
 constexpr std::uint32_t kConditions = 0x194u;
 constexpr std::uint32_t kHoldsFreeRun = 0x10u;
 constexpr std::uint32_t kSpeed = 0x100u;  // in the arena: x, y, z in units a second
-constexpr std::uint32_t kPlace = 0xe8u;   // x, y, z
 constexpr std::uint32_t kGroundHeight = 0x188u;
 
 // Turns a fighter with the D-pad controls to the opponent after a run. Nothing is remembered: the way there follows
@@ -253,7 +421,7 @@ void aimDash(std::uint8_t* base, std::uint32_t actor, std::uint32_t player) {
     constexpr std::uint32_t kStickWay = 0x160u;  // the stick's direction in the arena, of length 1
     if (tox2Read32(base, actor + kAction) != kStep || tox2Read32(base, actor + kActionFrame) != 0u ||
         (tox2Read32(base, actor + kConditions) & kHoldsFreeRun) == 0u || tox2::runsAlongLine(player) ||
-        !dpadControls(base, actor))
+        !movesByDpad(base, actor, player))
         return;
     const float x = numberAt(base, actor + kStickWay), z = numberAt(base, actor + kStickWay + 8u);
     if (std::fabs(x * x + z * z - 1.0f) > 0.01f) return;
@@ -284,6 +452,10 @@ bool followsUp(const std::uint8_t* base, std::uint32_t player) {
     constexpr std::uint32_t kNoted = 0x350u;
     const std::uint32_t actor = g_duel.actors[player], opponent = g_duel.actors[1u - player];
     if (g_duel.finisher[player] || (g_duel.warp_press[player] > 0u && g_duel.chase[player].hasWarps())) return true;
+    // Their mystic arte is on its way while the button for it is held. The arte it comes out of ends that.
+    if (sceneOf(base, actor) && g_duel.mystic_hold[player].counts() && g_duel.contact[player].hasHit() &&
+        g_meters[player].paysMystic())
+        return true;
     const std::uint32_t action = tox2Read32(base, actor + kAction);
     // The warp has done its part when it began. What counts after it is a hit.
     const std::uint32_t warp = chaseMove(base, actor, tox2::ChaseMove::Warp);
@@ -390,6 +562,17 @@ bool isArte(const std::uint8_t* base, std::uint32_t attack) {
     return kindOf(base, attack).value_or(kNormalAttack) > kStrongAttack;
 }
 
+// What `attack` costs `actor`, one of the two players, in TP.
+std::uint32_t meterPrice(const std::uint8_t* base, std::uint32_t actor, std::uint32_t attack) {
+    constexpr std::uint32_t kRowTp = 0x30u;
+    if (const auto player = playerOf(actor); player && tox2::isYuriBurst(attack))
+        return g_duel.tension[*player].burstTp();
+    const tox2::GuestFighter* const guest = guestOf(base, actor);
+    if (guest == nullptr || guest->isYuri()) return tox2::priceOfArte(attack, true, 0u);
+    const std::uint32_t row = arteRow(base, attack);
+    return tox2::priceOfArte(attack, false, row != 0u ? tox2Read32(base, row + kRowTp) : 0u);
+}
+
 bool hasGauge(const std::uint8_t* base, std::uint32_t actor) {
     const tox2::GuestFighter* const guest = guestOf(base, actor);
     return guest != nullptr && guest->tc_gauge;
@@ -410,27 +593,51 @@ GaugeUse gaugeUse(const std::uint8_t* base, std::uint32_t actor, std::uint32_t a
             .in_air = normal ? tox2::isAirNormal(*normal) : !standsOnGround(base, actor)};
 }
 
-// Whether `attack` of `actor` is one of Yuri's altered artes.
-bool isAltered(const std::uint8_t* base, std::uint32_t actor, std::uint32_t attack) {
-    return playerOf(actor) && tox2::yuriArteAltered(attack) && isYuri(base, actor);
+// Whether `attack` of `actor` has Yuri's extra pickup: it came with the button, and it has paid for the pickup or still
+// can.
+bool hasExtraPickup(const std::uint8_t* base, std::uint32_t actor, std::uint32_t attack) {
+    const auto player = playerOf(actor);
+    if (!player || !g_duel.pickup[*player].has(attack)) return false;
+    return g_duel.pickup[*player].paid() ||
+           (!g_duel.on[1u - *player].extraUsed() && tox2Read32(base, tox2Read32(base, actor + kStatus) + kAcNow) != 0u);
 }
 
-// Whether no limit on ground hits, knockdowns and launches holds `attack` of `actor`: an altered arte of Yuri's he paid
-// one more AC for.
-bool isLimitless(const std::uint8_t* base, std::uint32_t actor, std::uint32_t attack) {
-    return isAltered(base, actor, attack) && g_duel.limit_break[*playerOf(actor)] == attack;
+// Whether a hit launches whoever it touches, by the reaction in its record.
+bool blowsAway(const std::uint8_t* base, std::uint32_t hit) {
+    constexpr std::uint32_t kReaction = 0x20u, kBlownAway = 3u;
+    return tox2Read32(base, tox2Read32(base, hit + 0xacu) + kReaction) == kBlownAway;
 }
 
-// Whether an unblocked hit lifts `actor` off the ground into hit stun: Yuri's two pickups, and every hit of an arte
-// that breaks the limits and would only stagger someone standing.
+// Whether a hit takes `actor` off the ground with the extra pickup. As long as the combo has its own one left, a hit
+// that lifts them by itself does so with that.
+bool takesExtraPickup(const std::uint8_t* base, std::uint32_t actor, std::uint32_t hit) {
+    const auto player = playerOf(actor);
+    const std::uint32_t action = tox2Read32(base, actor + kAction), attacker = tox2Read32(base, hit + 0x14u);
+    if (!player || !tox2::isOnGround(action) || tox2Read8(base, hit + kHitBlocked) != 0u ||
+        !hasExtraPickup(base, attacker, tox2Read32(base, hit + 0x2cu)))
+        return false;
+    if (g_duel.on[*player].pickedUp() || g_duel.pickup[1u - *player].paid()) return true;
+    return !tox2::yuriPicksUp(yuriHitOf(base, hit), action) && !blowsAway(base, hit);
+}
+
+// Whether an unblocked hit lifts `actor` off the ground into hit stun: both up slashes of Yuri's, and every hit with
+// the extra pickup that does not launch them anyway.
 bool picksUp(const std::uint8_t* base, std::uint32_t actor, std::uint32_t hit) {
-    const std::uint32_t action = tox2Read32(base, actor + kAction);
-    if (tox2::yuriPicksUp(yuriHitOf(base, hit), action)) return true;
-    constexpr std::uint32_t kStagger = 1u;
-    const std::uint32_t data = tox2Read32(base, hit + 0xacu);
-    return tox2::isOnGround(action) && tox2Read8(base, hit + kHitBlocked) == 0u &&
-           isLimitless(base, tox2Read32(base, hit + 0x14u), tox2Read32(base, hit + 0x2cu)) &&
-           tox2Read32(base, data + 0x20u) == kStagger;
+    return tox2::yuriPicksUp(yuriHitOf(base, hit), tox2Read32(base, actor + kAction)) ||
+           (takesExtraPickup(base, actor, hit) && !blowsAway(base, hit));
+}
+
+// Takes the AC for the extra pickup of `player`, with the first hit that makes use of it.
+void payForPickup(std::uint8_t* base, std::uint32_t player, std::uint32_t attack) {
+    tox2::ExtraPickup& pickup = g_duel.pickup[player];
+    if (pickup.paid()) return;
+    pickup.pay();
+    const std::uint32_t place = tox2Read32(base, g_duel.actors[player] + kStatus) + kAcNow;
+    const std::uint32_t left = tox2Read32(base, place) - 1u;  // hasExtraPickup() asks for one
+    tox2Write32(base, place, left);
+    ++g_duel.other_ac[player];
+    g_duel.ac_before[player] = left;  // a step in the next frame still pays its own
+    tox2::logInfo("PVP: attack {:#x} of player {} takes the extra pickup, {} AC left", attack, player + 1u, left);
 }
 
 // How many hits the attack that `actor` prepares takes without a flinch, 0 without armor. The attack's script says how
@@ -440,6 +647,17 @@ std::uint32_t armorUp(const std::uint8_t* base, std::uint32_t actor) {
     constexpr std::uint32_t kGuardsAlone = 0x4000u;
     if ((tox2Read32(base, actor + 0x190u) & kGuardsAlone) == 0u) return 0u;
     return tox2::armorHits(tox2Read32(base, actor + kAttack));
+}
+
+// How fast an attack of `actor`'s plays because it is Yuri's.
+float ownSpeed(const std::uint8_t* base, std::uint32_t actor) {
+    const std::uint32_t action = tox2Read32(base, actor + kAction);
+    if (!tox2::isAction(action, tox2::ActorAction::AttackStart) && !tox2::isAction(action, tox2::ActorAction::Attack))
+        return 1.0f;
+    const tox2::GuestFighter* const guest = guestOf(base, actor);
+    if (guest == nullptr || !guest->isYuri()) return 1.0f;
+    const std::uint32_t attack = tox2Read32(base, actor + kAttack);
+    return tox2::yuriSpeed(isArte(base, attack), tox2::ludgerNumber(attack));
 }
 
 float attackSpeed(const std::uint8_t* base, std::uint32_t actor, PlaybackSpeed& speed) {
@@ -456,6 +674,7 @@ float attackSpeed(const std::uint8_t* base, std::uint32_t actor, PlaybackSpeed& 
     speed.frame = tox2Read32(base, actor + kActionFrame);
     const std::uint32_t attack = tox2Read32(base, actor + kAttack);
     if (const float move = tox2::moveSpeed(attack); move != 1.0f) return move;
+    if (const float own = ownSpeed(base, actor); own != 1.0f) return own;
     if (kindOf(base, attack) != kNormalAttack || tox2::windUpIsOver(attack, speed.frame)) return 1.0f;
     const std::uint32_t character = tox2Read32(base, tox2Read32(base, actor + kStatus) + 0x08u);
     return tox2::normalWindUpSpeed(character, speed.opener, speed.frame);
@@ -529,12 +748,16 @@ std::optional<std::uint32_t> playbackSpeedAddress(const std::uint8_t* base, std:
 
 // The game sets the speed when a motion starts and some attacks change it on the way, so a value that is not the one
 // written here is the game's new speed.
-void applyAttackSpeed(std::uint8_t* base, std::uint32_t actor, PlaybackSpeed& speed) {
+void applyAttackSpeed(std::uint8_t* base, std::uint32_t actor, PlaybackSpeed& speed, bool stands_still) {
+    constexpr float kStill = 0.001f;  // not 0, by which some of the game's own sums would divide
     const auto address = playbackSpeedAddress(base, actor);
     if (!address) return;
     const float now = std::bit_cast<float>(tox2Read32(base, *address));
     if (now != speed.versus) speed.game = now;
-    speed.versus = speed.game * attackSpeed(base, actor, speed);
+    float versus = stands_still ? kStill : attackSpeed(base, actor, speed);
+    if (const auto player = playerOf(actor); player && !stands_still && g_duel.plays_out[*player].playsOut())
+        versus = g_duel.plays_out[*player].speed();
+    speed.versus = speed.game * versus;
     if (now != speed.versus) tox2Write32(base, *address, std::bit_cast<std::uint32_t>(speed.versus));
 }
 
@@ -598,6 +821,23 @@ tox2::GroundWay wayTo(const std::uint8_t* base, std::uint32_t actor, std::uint32
     return distance > 1.0f ? tox2::GroundWay{x / distance, z / distance} : tox2::GroundWay{0.0f, 1.0f};
 }
 
+// How `actor`, who has a gauge, has moved since the last frame, when they were at `stood`, which is brought up to date.
+// What the body push moved them is left out. The AC have the same in threads.cpp.
+tox2::Footwork feetOf(const std::uint8_t* base, std::uint32_t actor, std::uint32_t opponent,
+                      std::array<float, 2>& stood) {
+    const auto place = [&](std::uint32_t of) {
+        return std::array{numberAt(base, of + kPlace), numberAt(base, of + kPlace + 8u)};
+    };
+    const std::array<float, 2> here = place(actor), there = place(opponent);
+    std::array<float, 2> pushed{};
+    tox2TakePlayerPush(actor, pushed.data());
+    const std::array<float, 2> moved{here[0] - stood[0] - pushed[0], here[1] - stood[1] - pushed[1]};
+    stood = here;
+    if (tox2::isReacting(tox2Read32(base, actor + kAction))) return tox2::Footwork::Standing;
+    return tox2::footwork(moved, {there[0] - here[0], there[1] - here[1]},
+                          tox2::isReacting(tox2Read32(base, opponent + kAction)));
+}
+
 // Whether the attack `actor` is in can miss. A move that the game lists as one of its system never touches anybody:
 // Ludger's change of weapon, Alvin's charge and others. Neither does the warp of a chase.
 bool canMiss(const std::uint8_t* base, std::uint32_t actor) {
@@ -609,6 +849,23 @@ bool canMiss(const std::uint8_t* base, std::uint32_t actor) {
 
 bool isBasic(const std::uint8_t* base, std::uint32_t actor) {
     return kindOf(base, tox2Read32(base, actor + kAttack)) == kNormalAttack;
+}
+
+// A step out of a basic attack costs one AC, or one TC, whether that attack has hit or missed (RaeveinFG, 2026-12-27).
+// The game itself already takes one for every step of Rowen's and Muzet's; they do not pay twice.
+void payForStep(std::uint8_t* base, std::uint32_t player) {
+    const std::uint32_t actor = g_duel.actors[player], action = tox2Read32(base, actor + kAction);
+    const std::uint32_t place = tox2Read32(base, actor + kStatus) + kAcNow, ac = tox2Read32(base, place);
+    if (tox2::isStep(action) && g_duel.in_basic[player]) {
+        if (hasGauge(base, actor)) {
+            g_duel.tc[player].stepCancels();
+        } else if (ac != 0u && ac >= g_duel.ac_before[player]) {
+            tox2Write32(base, place, ac - 1u);
+            ++g_duel.other_ac[player];
+        }
+    }
+    g_duel.in_basic[player] = tox2::isAttacking(action) && isBasic(base, actor);
+    g_duel.ac_before[player] = tox2Read32(base, place);
 }
 
 // Whether that attack has touched nobody, or was only blocked, so that no step comes out of it.
@@ -669,7 +926,12 @@ void readStepInput(std::uint8_t* base, std::uint32_t actor) {
     constexpr std::uint32_t kAttackFlags = 0x190u;
     constexpr std::uint32_t kReadsNextMove = 0x40000u;
     if (!tox2::isAction(tox2Read32(base, actor + kAction), tox2::ActorAction::Attack)) return;
-    if (!stepCancelsWithoutHit(base, actor)) {
+    // Yuri's basic attacks swing for so long that the game, which reads the next press from six frames before the next
+    // attack on, lost every press before frame 18 to 31. Now it notes them all, and AttackContact forgets those that
+    // come too early before the hit, as in every attack.
+    const tox2::GuestFighter* const guest = guestOf(base, actor);
+    const bool reads_all = guest != nullptr && guest->isYuri() && isBasic(base, actor) && standsOnGround(base, actor);
+    if (!reads_all && !stepCancelsWithoutHit(base, actor)) {
         // A step asked for shortly before the charge lets it out is noted, and comes then. An older one is forgotten.
         const auto player = playerOf(actor);
         const std::uint32_t left = player ? g_duel.charge[*player].left() : 0u;
@@ -771,6 +1033,9 @@ std::uint32_t tox2YuriHitReaction(const std::uint8_t* base, std::uint32_t actor,
         case tox2::YuriHit::PickUp: return tox2::isOnGround(tox2Read32(base, actor + kAction)) ? 1u : 0u;
         case tox2::YuriHit::Trip: return 2u;
         case tox2::YuriHit::Stagger: return 3u;
+        case tox2::YuriHit::Whirl:  // stays on their feet, or gets back on them
+            if (tox2::isOnGround(tox2Read32(base, actor + kAction))) return 0u;
+            return standsOnGround(base, actor) ? 3u : 4u;
         default: return 0u;
     }
 }
@@ -780,9 +1045,37 @@ bool tox2YuriAirHit(const std::uint8_t* base, std::uint32_t actor, std::uint32_t
     const std::lock_guard lock(g_mutex);
     const std::uint32_t attacker = tox2Read32(base, hit + 0x14u);
     if (!playerOf(actor) || !playerOf(attacker) || !isYuri(base, attacker)) return false;
-    if (tox2Read8(base, hit + kHitBlocked) != 0u || standsOnGround(base, actor)) return false;
+    if (tox2Read8(base, hit + kHitBlocked) != 0u) return false;
+    if (yuriHitOf(base, hit) == tox2::YuriHit::Whirl && tox2::isOnGround(tox2Read32(base, actor + kAction))) {
+        // It raises somebody who lies with another push than the one for whoever stands, 8 a frame where that is 14.
+        constexpr float kRaisedPush = 200.0f;
+        speeds[0] = std::bit_cast<std::uint32_t>(kRaisedPush);
+        speeds[1] = 0u;
+        return true;
+    }
     const std::optional<tox2::AirHit> air = tox2::yuriAirHit(tox2Read32(base, hit + kHitRecord));
     if (!air) return false;
+    // In Vesperia a hit that reaches somebody who lies does to them what it does in the air. Those are marked in the
+    // hit table; without the mark the game takes a fifth of the damage and leaves them lying. Whoever is hit in the air
+    // there lies as soon as they touch the ground, and here they land on their feet in hit stun: for a burst, whose
+    // cuts count on it, that is the same.
+    constexpr std::uint32_t kReachesLying = 0x6cu;
+    const bool lies = (tox2::isOnGround(tox2Read32(base, actor + kAction)) ||
+                       (g_duel.fell[*playerOf(actor)] && tox2::isYuriBurst(tox2Read32(base, hit + 0x2cu)))) &&
+                      tox2Read8(base, tox2Read32(base, hit + 0xacu) + kReachesLying) != 0u;
+    const bool stands = standsOnGround(base, actor) && !lies;
+    if (air->level) {
+        constexpr std::uint32_t kRecordPush = 0x10u, kRecordLift = 0x14u;
+        const std::uint32_t record = tox2Read32(base, hit + 0xacu);
+        // A hit that leaves whoever stands on the ground still does.
+        if (stands && numberAt(base, record + kRecordLift) <= 0.0f) return false;
+        const float rises =
+                numberAt(base, attacker + kPlace + 4u) + air->level->height - numberAt(base, actor + kPlace + 4u);
+        speeds[0] = stands ? tox2Read32(base, record + kRecordPush) : std::bit_cast<std::uint32_t>(air->push);
+        speeds[1] = std::bit_cast<std::uint32_t>(tox2::levelLift(rises, air->level->frames));
+        return true;
+    }
+    if (stands) return false;
     float lift = air->lift;
     if (air->draws_to) {
         const float missing =
@@ -794,6 +1087,49 @@ bool tox2YuriAirHit(const std::uint8_t* base, std::uint32_t actor, std::uint32_t
     return true;
 }
 
+namespace {
+// The game works a model's matrix out from its place, facing and size, and with this flag multiplies it by the one at
+// kSecondMatrix. No fighter has that otherwise.
+constexpr std::uint32_t kHasSecond = 0x40u;
+constexpr std::uint32_t kSecondMatrix = 0x50u;
+
+// The actor who had the turn, 0 without one.
+std::uint32_t endThrownTurn(std::uint8_t* base, std::size_t player) {
+    if (!std::exchange(g_duel.thrown_turn[player], false)) return 0u;
+    const std::uint32_t flags = modelNode(base, g_duel.actors[player]) + kNodeFlags;
+    tox2Write32(base, flags, (tox2Read32(base, flags) & ~kHasSecond) | kNodeMoved);
+    return g_duel.actors[player];
+}
+}  // namespace
+
+std::uint32_t tox2HideThrownTurn(std::uint8_t* base, std::uint32_t index) {
+    const std::lock_guard lock(g_mutex);
+    return endThrownTurn(base, index);
+}
+
+void tox2ShowThrownTurn(std::uint8_t* base) {
+    constexpr std::uint32_t kNodePlace = 0x28u, kNodeSize = 0x40u;
+    const std::lock_guard lock(g_mutex);
+    for (std::size_t i = 0; i < 2u; ++i) {
+        const std::uint32_t actor = g_duel.actors[i];
+        if (actor == 0u || g_duel.thrown_turn[i]) continue;
+        const std::optional<tox2::ThrownPose> pose = thrownByBlaze(base, actor);
+        const std::uint32_t frame = tox2Read32(base, actor + kActionFrame);
+        if (!pose || frame >= tox2::kThrownEnds) continue;
+        const std::uint32_t node = modelNode(base, actor);
+        const std::uint32_t flags = tox2Read32(base, node + kNodeFlags);
+        if ((flags & kHasSecond) != 0u) continue;
+        const std::array<float, 3> place{numberAt(base, node + kNodePlace), numberAt(base, node + kNodePlace + 4u),
+                                         numberAt(base, node + kNodePlace + 8u)};
+        const tox2::GuestMatrix matrix = tox2::thrownMatrix(*pose, frame, place, tox2::wrapTurn(facing(base, actor)),
+                                                            numberAt(base, node + kNodeSize + 4u));
+        for (std::uint32_t at = 0; at < matrix.size(); ++at)
+            tox2Write32(base, node + kSecondMatrix + at * 4u, std::bit_cast<std::uint32_t>(matrix[at]));
+        tox2Write32(base, node + kNodeFlags, flags | kHasSecond | kNodeMoved);
+        g_duel.thrown_turn[i] = true;
+    }
+}
+
 bool tox2YuriTaunts(const std::uint8_t* base, std::uint32_t actor, std::uint32_t motion) {
     constexpr std::uint32_t kTaunt = 27u;
     if (motion != kTaunt) return false;
@@ -802,6 +1138,12 @@ bool tox2YuriTaunts(const std::uint8_t* base, std::uint32_t actor, std::uint32_t
 }
 
 bool tox2VersusDuel() { return tox2::pvpLocalVsDuel(); }
+
+bool tox2AskForArteSelect() {
+    if (!tox2::pvpLocalVsDuel()) return false;
+    tox2::requestPvpTrainingArtesMenu();
+    return true;
+}
 
 bool tox2IsYuri(const std::uint8_t* base, std::uint32_t actor) { return isYuri(base, actor); }
 
@@ -814,14 +1156,48 @@ const char* tox2GuestSounds(std::uint32_t guest) { return tox2::guestFighter(gue
 
 std::uint32_t tox2GuestVoice(const std::uint8_t* base, std::uint32_t actor) {
     const std::uint32_t guest = tox2GuestOf(base, actor);
-    return guest != 0u && !tox2::guestFighter(guest - 1u).isYuri() ? guest : 0u;
+    return guest != 0u && (!tox2::guestFighter(guest - 1u).isYuri() || tox2::guestHasLines(guest - 1u)) ? guest : 0u;
+}
+
+bool tox2GuestHasOwnLines(std::uint32_t guest) { return guest != 0u && tox2::guestHasLines(guest - 1u); }
+
+bool tox2HasOwnLines(const std::uint8_t* base, std::uint32_t actor) {
+    return tox2GuestHasOwnLines(tox2GuestOf(base, actor));
+}
+
+bool tox2OwnLineNow(const std::uint8_t* base, std::uint32_t actor, float time, char* line, std::size_t room) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    const std::optional<std::size_t> guest = guestPlace(base, actor);
+    if (!player || !guest) return false;
+    const std::uint32_t attack = tox2::ludgerNumber(tox2Read32(base, actor + kAttack));
+    constexpr std::uint32_t kMotion = 0x25cu;
+    const std::uint32_t motion = tox2Read32(base, actor + kMotion);
+    const std::optional<tox2::VoiceLine> now = tox2::guestLineNow(*guest, g_duel.speech[*player], attack, motion, time,
+                                                                  tox2::voiceDraw(g_duel.frames, *player));
+    if (!now || now->name.size() > room) return false;
+    tox2::logInfo("VOICE: player {} says {} in attack {:#x}, motion {}, frame {:.1f}", *player + 1u, now->name.data(),
+                  attack, motion, time);
+    std::ranges::copy(now->name, line);
+    return true;
 }
 
 bool tox2GuestLine(std::uint32_t guest, const char* line, char* label, std::size_t room) {
-    const std::string own = std::string(tox2GuestSounds(guest)) + line;
+    std::string own = std::string(tox2GuestSounds(guest)) + line;
+    if (tox2GuestHasOwnLines(guest)) {
+        // Such a guest can have several sounds for a line that comes often: "Damage_01", "Damage_01_2" and so on.
+        std::uint32_t sounds = 1;
+        while (tox2::guestHasSound(own + "_" + std::to_string(sounds + 1u))) ++sounds;
+        const std::lock_guard lock(g_mutex);
+        const std::uint32_t chosen = tox2::voiceDraw(g_duel.frames, guest) % sounds;
+        if (chosen != 0u) own += "_" + std::to_string(chosen + 1u);
+    }
     const bool there = own.size() < room && tox2::guestHasSound(own);
-    tox2::logDebug("VERSUS: {}: line {}{}", tox2::guestFighter(guest - 1u).name, line,
-                   there ? "" : ", no sound for it");
+    const std::string& name = tox2::guestFighter(guest - 1u).name;
+    if (there && tox2GuestHasOwnLines(guest))
+        tox2::logInfo("VOICE: {} is heard with {}", name, own);
+    else
+        tox2::logDebug("VERSUS: {}: line {}{}", name, line, there ? "" : ", no sound for it");
     if (!there) return false;
     std::memcpy(label, own.c_str(), own.size() + 1);
     return true;
@@ -854,35 +1230,40 @@ bool tox2YuriTextKey(std::uint8_t* base, std::uint32_t key, std::uint32_t own, s
 
 bool tox2BreaksKnockdown(const std::uint8_t* base, std::uint32_t object) {
     const std::lock_guard lock(g_mutex);
-    return isLimitless(base, tox2Read32(base, object + 0x14u), tox2Read32(base, object + 0x80u));
+    const std::uint32_t attacker = tox2Read32(base, object + 0x14u), attack = tox2Read32(base, object + 0x80u);
+    const auto player = playerOf(attacker);
+    return hasExtraPickup(base, attacker, attack) ||
+           (player && tox2::isYuriBurst(attack) && g_duel.down_by_burst[1u - *player]) || tox2::isGuestMystic(attack) ||
+           tox2::mysticArte(attack) != nullptr;
 }
 
 bool tox2PassesOver(const std::uint8_t* base, std::uint32_t actor, std::uint32_t object) {
     constexpr std::uint32_t kObjectRecord = 0x8cu;
     const std::lock_guard lock(g_mutex);
-    if (!playerOf(actor) || !standsOnGround(base, actor)) return false;
+    if (!playerOf(actor)) return false;
     const std::optional<tox2::AirHit> air = tox2::yuriAirHit(tox2Read32(base, object + kObjectRecord));
-    return air && air->only_in_air;
+    if (!air) return false;
+    if (air->only_in_air && standsOnGround(base, actor)) return true;
+    // In Vesperia most hits miss somebody who lies. The extra pickup is a rule of Versus and gets them up with every
+    // arte.
+    return air->not_lying && tox2::isOnGround(tox2Read32(base, actor + kAction)) &&
+           !hasExtraPickup(base, tox2Read32(base, object + 0x14u), tox2Read32(base, object + 0x80u));
 }
 
 std::uint32_t tox2AlteredArte(const std::uint8_t* base, std::uint32_t actor, std::uint32_t arte) {
-    constexpr std::uint32_t kTp = 0x14u;
-    constexpr std::uint32_t kRowTp = 0x30u;
     const std::lock_guard lock(g_mutex);
     const auto player = playerOf(actor);
     if (!player || !isYuri(base, actor)) return 0u;
     const std::uint32_t altered = tox2::yuriAlteredArte(arte);
-    const std::uint32_t row = altered != 0u ? arteRow(base, altered) : 0u;
-    if (row == 0u || tox2Read32(base, tox2Read32(base, actor + kStatus) + kTp) < tox2Read32(base, row + kRowTp))
+    if (altered == 0u || arteRow(base, altered) == 0u || !g_meters[*player].pays(meterPrice(base, actor, altered)))
         return 0u;
     return g_duel.on[1u - *player].arteUsed(altered) ? 0u : altered;
 }
 
-void tox2NoteTriggers(const std::uint8_t* base, std::uint32_t actor, bool both) {
+void tox2NotePress(std::uint32_t actor) {
     const std::lock_guard lock(g_mutex);
     const auto player = playerOf(actor);
     if (!player) return;
-    g_duel.both_triggers[*player] = both && isYuri(base, actor);
     if (const auto by_motion = tox2::arteByMotion(*player)) g_duel.by_motion[*player] = *by_motion;
 }
 
@@ -894,35 +1275,6 @@ bool tox2ExtraArtes(std::uint32_t actor, std::uint32_t artes[8]) {
     static_assert(tox2::kButtonPlaces == 8u);
     std::ranges::copy(*extra, artes);
     return true;
-}
-
-void tox2NoteQueuedArte(const std::uint8_t* base, std::uint32_t actor) {
-    constexpr std::uint32_t kPressed = 0x350u;  // what the last press asks for
-    constexpr std::uint32_t kPressedArte = 3u;
-    constexpr std::uint32_t kPressedAttack = 0x358u;
-    const std::lock_guard lock(g_mutex);
-    const auto player = playerOf(actor);
-    if (!player) return;
-    const std::uint32_t queued =
-            tox2Read32(base, actor + kPressed) == kPressedArte ? tox2Read32(base, actor + kPressedAttack) : 0u;
-    std::uint32_t& queued_break = g_duel.queued_break[*player];
-    if (g_duel.both_triggers[*player] && queued != 0u)
-        queued_break = queued;
-    else if (queued != queued_break)
-        queued_break = 0u;
-}
-
-bool tox2BreaksLimits(const std::uint8_t* base, std::uint32_t actor) {
-    const std::lock_guard lock(g_mutex);
-    const auto player = playerOf(actor);
-    const std::uint32_t attack = tox2Read32(base, actor + kAttack);
-    if (!player || !isAltered(base, actor, attack)) return false;
-    if (tox2::yuriLimitBreak(*guestPlace(base, actor)) == tox2::LimitBreak::BothTriggers)
-        return g_duel.both_triggers[*player] || g_duel.queued_break[*player] == attack;
-    // What opens the combo decides: after a regular arte the altered ones break the limits; when an altered arte came
-    // first, the whole combo keeps to the normal rules and the normal cost.
-    const std::uint32_t opener = g_duel.on[1u - *player].firstArte();
-    return opener != 0u && !isAltered(base, actor, opener);
 }
 
 void tox2GuestAttacks(const std::uint8_t* base, std::uint32_t actor) {
@@ -947,18 +1299,6 @@ void tox2GuestAttacks(const std::uint8_t* base, std::uint32_t actor) {
     std::ranges::replace(artes, attack, 0u);
     if (!g_duel.by_motion[*player]) return;
     if (const auto place = std::ranges::find(artes, 0u); place != artes.end()) *place = attack;
-}
-
-void tox2LimitBreakPaid(const std::uint8_t* base, std::uint32_t actor, bool paid) {
-    const std::lock_guard lock(g_mutex);
-    const auto player = playerOf(actor);
-    if (!player) return;
-    const std::uint32_t attack = tox2Read32(base, actor + kAttack);
-    std::uint32_t& limit_break = g_duel.limit_break[*player];
-    if (paid)
-        limit_break = attack;
-    else if (limit_break == attack)
-        limit_break = 0u;
 }
 
 bool tox2NoWeaponElement(const std::uint8_t* base, std::uint32_t actor, std::uint32_t attack) {
@@ -1003,23 +1343,32 @@ bool tox2StepCancel(const std::uint8_t* base, std::uint32_t actor) {
 }
 
 bool tox2RunsFromStep(const std::uint8_t* base, std::uint32_t actor) {
-    if (!dpadControls(base, actor)) return false;
     const std::lock_guard lock(g_mutex);
     const auto player = playerOf(actor);
-    return player && tox2::runsFromStep(tox2Read32(base, actor + kAction), tox2Read32(base, actor + kActionFrame),
+    return player && movesByDpad(base, actor, *player) &&
+           tox2::runsFromStep(tox2Read32(base, actor + kAction), tox2Read32(base, actor + kActionFrame),
                                         (tox2Read32(base, actor + kConditions) & kHoldsFreeRun) != 0u,
                                         tox2::holdsDirection(*player));
 }
 
 bool tox2CanDash(const std::uint8_t* base, std::uint32_t actor) {
-    if (!dpadControls(base, actor)) return false;
     const std::lock_guard lock(g_mutex);
     const auto player = playerOf(actor);
     // The run back on the D-pad is free run for the game, but it has the double tap for its step.
-    return player && !tox2::runsAlongLine(*player) && g_duel.dash[*player].canDash() &&
+    return player && movesByDpad(base, actor, *player) && !tox2::runsAlongLine(*player) && g_duel.dash[*player].canDash() &&
            tox2::dashesFromRun(tox2Read32(base, actor + kAction),
                                (tox2Read32(base, actor + kConditions) & kHoldsFreeRun) != 0u,
                                standsOnGround(base, actor));
+}
+
+bool tox2PaysEveryArte(const std::uint8_t* base, std::uint32_t actor) {
+    return tox2::versusHasGauge(base, actor);
+}
+
+bool tox2StrongTakesStick(std::uint32_t actor) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    return player && tox2::strongTakesStick(*player);
 }
 
 bool tox2RecoversFromDash(std::uint32_t actor) {
@@ -1031,7 +1380,7 @@ bool tox2RecoversFromDash(std::uint32_t actor) {
 bool tox2RecoversFromStep(const std::uint8_t* base, std::uint32_t actor) {
     const std::lock_guard lock(g_mutex);
     const auto player = playerOf(actor);
-    return player && !dpadControls(base, actor) &&
+    return player && !movesByDpad(base, actor, *player) &&
            g_duel.step[*player].left(tox2Read32(base, actor + kAction), tox2Read32(base, actor + kActionFrame)) != 0u;
 }
 
@@ -1053,6 +1402,45 @@ bool tox2HasMissed(const std::uint8_t* base, std::uint32_t actor) {
     return player && g_duel.contact[*player].missed() && canMiss(base, actor);
 }
 
+bool tox2FreeAfterHit(const std::uint8_t* base, std::uint32_t actor) {
+    {
+        // First, because the number is no fighter's outside of the fight and nothing can be read there.
+        const std::lock_guard lock(g_mutex);
+        const auto player = playerOf(actor);
+        if (!player || !g_duel.contact[*player].hasHit()) return false;
+    }
+    const tox2::GuestFighter* const guest = guestOf(base, actor);
+    return guest != nullptr && guest->isYuri() && isBasic(base, actor) && standsOnGround(base, actor);
+}
+
+void tox2PlaysMotionOut(const std::uint8_t* base, std::uint32_t actor) {
+    constexpr std::uint32_t kMotion = 0x25cu;
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (player) g_duel.plays_out[*player].leavesAttack(tox2Read32(base, actor + kMotion), ownSpeed(base, actor));
+}
+
+bool tox2MotionWaits(std::uint32_t actor, std::uint32_t motion, double frames) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    return player && g_duel.plays_out[*player].waits(motion, static_cast<float>(frames));
+}
+
+bool tox2MotionPlaysOut(std::uint32_t actor) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    return player && g_duel.plays_out[*player].playsOut();
+}
+
+bool tox2MotionIsOver(const std::uint8_t* base, std::uint32_t actor, std::uint32_t frames_left, double* frames) {
+    constexpr std::uint32_t kMotion = 0x25cu;
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player || !g_duel.plays_out[*player].ends(tox2Read32(base, actor + kMotion), frames_left)) return false;
+    *frames = g_duel.plays_out[*player].blend();
+    return true;
+}
+
 bool tox2MissHoldsGuard() { return g_miss_holds_guard; }
 
 bool tox2MissLetsStepOut(const std::uint8_t* base, std::uint32_t actor) {
@@ -1060,6 +1448,14 @@ bool tox2MissLetsStepOut(const std::uint8_t* base, std::uint32_t actor) {
     const auto player = playerOf(actor);
     return player && g_duel.contact[*player].missed() && isBasic(base, actor) &&
            tox2Read32(base, actor + kActionFrame) >= tox2::StepOutOfMiss::kStepFrom;
+}
+
+bool tox2CannotPayStep(const std::uint8_t* base, std::uint32_t actor) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player || !tox2::isAttacking(tox2Read32(base, actor + kAction)) || !isBasic(base, actor)) return false;
+    if (hasGauge(base, actor)) return g_duel.tc[*player].tc() == 0u;
+    return tox2Read32(base, tox2Read32(base, actor + kStatus) + kAcNow) == 0u;
 }
 
 bool tox2StepHoldsAttacks(std::uint32_t actor) {
@@ -1095,10 +1491,18 @@ double tox2OwnBlend(const std::uint8_t* base, std::uint32_t actor, std::uint32_t
     return playerOf(actor) ? tox2::ownBlend(tox2Read32(base, actor + kMotion), motion, frames) : frames;
 }
 
+float tox2AttackSpeed(const std::uint8_t* base, std::uint32_t actor) {
+    {
+        const std::lock_guard lock(g_mutex);
+        if (!playerOf(actor)) return 1.0f;
+    }
+    return ownSpeed(base, actor);
+}
+
 bool tox2StrongStep(const std::uint8_t* base, std::uint32_t actor, float speed[2]) {
     constexpr float kFramesPerSecond = 60.0f;
     const tox2::GuestFighter* const guest = guestOf(base, actor);
-    if (guest == nullptr || !guest->own_normals ||
+    if (guest == nullptr || !(guest->own_normals || guest->isYuri()) ||
         !tox2::isAction(tox2Read32(base, actor + kAction), tox2::ActorAction::Attack))
         return false;
     const std::lock_guard lock(g_mutex);
@@ -1108,15 +1512,34 @@ bool tox2StrongStep(const std::uint8_t* base, std::uint32_t actor, float speed[2
     const float x = numberAt(base, opponent + kPlace) - numberAt(base, actor + kPlace);
     const float z = numberAt(base, opponent + kPlace + 8u) - numberAt(base, actor + kPlace + 8u);
     const float distance = std::sqrt(x * x + z * z);
-    const std::uint32_t attack = tox2Read32(base, actor + kAttack);
-    const auto step =
-            tox2::strongStep(tox2::ludgerNumber(attack), g_duel.strong[*player], tox2Read32(base, actor + kActionFrame),
-                             distance, attack != 0u && attack == chaseMove(base, actor, tox2::ChaseMove::Launch));
+    const std::uint32_t attack = tox2Read32(base, actor + kAttack), frame = tox2Read32(base, actor + kActionFrame);
+    std::optional<float> step;
+    if (guest->own_normals)
+        step = tox2::strongStep(tox2::ludgerNumber(attack), g_duel.strong[*player], frame, distance,
+                                attack != 0u && attack == chaseMove(base, actor, tox2::ChaseMove::Launch));
+    else if (frame < tox2::kPickupStepFirst)
+        g_duel.pickup_run[*player].begin(distance);
+    else if (g_duel.pickup_run[*player].goes() && tox2::isOnGround(tox2Read32(base, opponent + kAction)) &&
+             standsOnGround(base, opponent) &&
+             (!g_duel.on[1u - *player].untouchable() || hasExtraPickup(base, actor, attack)))
+        step = tox2::pickupStep(tox2::ludgerNumber(attack), frame, distance);
+    if (step && !guest->own_normals) step = g_duel.pickup_run[*player].next(*step, distance);
     if (!step) return false;
     const float part = distance > 1.0f ? *step * kFramesPerSecond / distance : 0.0f;
     speed[0] = x * part;
     speed[1] = z * part;
     return true;
+}
+
+bool tox2HoldsHeight(const std::uint8_t* base, std::uint32_t actor) {
+    const tox2::GuestFighter* const guest = guestOf(base, actor);
+    const std::uint32_t action = tox2Read32(base, actor + kAction);
+    const bool starts = tox2::isAction(action, tox2::ActorAction::AttackStart);
+    if (guest == nullptr || !guest->isYuri() || !(starts || tox2::isAction(action, tox2::ActorAction::Attack)))
+        return false;
+    const std::uint32_t frame = starts ? 0u : tox2Read32(base, actor + kActionFrame);
+    return !standsOnGround(base, actor) &&
+           tox2::holdsHeight(tox2::ludgerNumber(tox2Read32(base, actor + kAttack)), frame);
 }
 
 bool tox2StandsForAttack(const std::uint8_t* base, std::uint32_t actor) {
@@ -1204,9 +1627,9 @@ bool tox2TcRefuses(const std::uint8_t* base, std::uint32_t actor, std::uint32_t 
 }
 
 bool tox2RunsAlready(const std::uint8_t* base, std::uint32_t actor, std::uint32_t attack) {
-    // The fighter stood in the second one for good, and not even the reset of Training ended it (RaeveinFG, 2026-12-25:
-    // "she is getting stuck", with the launch of a chase; 2026-12-26 with an arte that had missed, since one that lands
-    // is refused for the rest of the combo anyway).
+    // The fighter stood in the second one for good, and not even the reset of Training ended it (RaeveinFG, 2026-12-25,
+    // with the launch of a chase; 2026-12-26 with an arte that had missed, since one that lands is refused for the rest
+    // of the combo anyway).
     if (attack == 0u || !tox2::isAction(tox2Read32(base, actor + kAction), tox2::ActorAction::Attack) ||
         tox2Read32(base, actor + kAttack) != attack || guestOf(base, actor) == nullptr)
         return false;
@@ -1409,6 +1832,66 @@ bool tox2ChasePlace(std::uint8_t* base, std::uint32_t actor, float place[3]) {
     return true;
 }
 
+tox2::BurstMoment tox2::burstMoment(const std::uint8_t* base, float frame) {
+    constexpr std::uint32_t kMotion = 0x25cu;
+    const std::lock_guard lock(g_mutex);
+    for (std::size_t player = 0; player < 2u; ++player) {
+        const std::uint32_t actor = g_duel.actors[player];
+        if (actor == 0u || !isAction(tox2Read32(base, actor + kAction), ActorAction::Attack)) continue;
+        const std::optional<std::size_t> guest = guestPlace(base, actor);
+        const auto camera = guest ? guestCamera(*guest) : nullptr;
+        if (camera == nullptr) continue;
+        const MotionShots* const shots = camera->shotsOf(ludgerNumber(tox2Read32(base, actor + kAttack)),
+                                                         tox2Read32(base, actor + kMotion), g_duel.burst_level[player]);
+        if (shots == nullptr) continue;
+        return {.shots = {camera, shots},
+                .player = player,
+                .frame = frame,
+                .at = {numberAt(base, actor + kPlace), numberAt(base, actor + kPlace + 4u),
+                       numberAt(base, actor + kPlace + 8u)},
+                .ground = numberAt(base, actor + kGroundHeight),
+                .facing = facing(base, actor)};
+    }
+    return {};
+}
+
+// The guest whose mystic arte is a scene that has the picture now.
+static std::optional<std::size_t> sceneHasPicture(const std::uint8_t* base) {
+    if (!g_wolf_runs) return std::nullopt;
+    const std::lock_guard lock(g_mutex);
+    for (std::size_t player = 0; player < 2u; ++player) {
+        const std::uint32_t actor = g_duel.actors[player];
+        if (actor != 0u && tox2::isAttacking(tox2Read32(base, actor + kAction)) &&
+            tox2::isGuestMystic(tox2Read32(base, actor + kAttack)) && sceneOf(base, actor))
+            return player;
+    }
+    return std::nullopt;
+}
+
+std::optional<tox2::SceneView> tox2::showGuestScene(std::uint8_t* base, float frame) {
+    constexpr std::uint32_t kMotion = 0x25cu;
+    const std::optional<std::size_t> player = sceneHasPicture(base);
+    if (!player) return std::nullopt;
+    const std::lock_guard lock(g_mutex);
+    const std::uint32_t actor = g_duel.actors[*player];
+    const auto scene = sceneOf(base, actor);
+    if (!scene || tox2Read32(base, actor + kMotion) != scene->motion || frame < scene->shows || frame >= scene->ends)
+        return std::nullopt;
+    const SceneShot shot = scene->at(frame);
+    const SavageWolf& arte = g_duel.wolf[*player];
+    const std::array<float, 3> middle{0.0f, arte.ground, 0.0f};
+    // The fight has already brought everybody back inside its edge in this frame, and begins the next one with the
+    // guest in the middle again. Only the picture has them further away.
+    putModelTo(base, actor, inArena(scene->placeAt(frame), middle, arte.facing));
+    return SceneView{.view = sceneView(shot, middle, arte.facing), .roll = shot.roll, .lens = shot.lens};
+}
+
+std::uint32_t tox2BurstCameraActor(const std::uint8_t* base) {
+    if (const std::optional<std::size_t> player = sceneHasPicture(base)) return tox2::versusActor(*player);
+    const tox2::BurstMoment moment = tox2::burstMoment(base, 0.0f);
+    return moment.shots != nullptr ? tox2::versusActor(moment.player) : 0u;
+}
+
 tox2::ChaseShot tox2::chaseShot(const std::uint8_t* base) {
     const std::lock_guard lock(g_mutex);
     for (std::size_t player = 0; player < 2u; ++player) {
@@ -1428,9 +1911,10 @@ tox2::ChaseShot tox2::chaseShot(const std::uint8_t* base) {
 void tox2::noteChaseCamera(const std::uint8_t* base, const CameraView& camera, float lens) {
     const std::lock_guard lock(g_mutex);
     if (g_duel.actors[0] == 0u || g_duel.actors[1] == 0u ||
-        (!hasChase(base, g_duel.actors[0]) && !hasChase(base, g_duel.actors[1])))
+        (!hasChase(base, g_duel.actors[0]) && !hasChase(base, g_duel.actors[1]) &&
+         std::ranges::none_of(g_duel.burst_sign, &BurstSign::shown)))
         return forgetChaseView();
-    ChaseView view{.camera = camera, .lens = lens, .links = g_duel.chase, .opponents = {}};
+    ChaseView view{.camera = camera, .lens = lens, .links = g_duel.chase, .signs = g_duel.burst_sign, .opponents = {}};
     for (std::size_t player = 0; player < 2u; ++player) {
         for (std::uint32_t i = 0; i < 3u; ++i)
             view.opponents[player][i] = numberAt(base, g_duel.actors[1u - player] + kPlace + i * 4u);
@@ -1514,10 +1998,19 @@ float tox2TakeStandingHitStun(std::uint32_t actor) {
     return player ? std::exchange(g_duel.standing_hit_stun[*player], 0.0f) : 0.0f;
 }
 
+float tox2MoreHitStun(const std::uint8_t* base, std::uint32_t actor, std::uint32_t hit) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    const std::uint32_t attacker = player ? g_duel.actors[1u - *player] : 0u;
+    if (attacker == 0u || tox2Read32(base, hit + 0x14u) != attacker) return 0.0f;
+    if (tox2Read8(base, hit + kHitBlocked) != 0u) return 0.0f;
+    return tox2::moreHitStun(tox2Read32(base, hit + 0x2cu), tox2Read32(base, attacker + kActionFrame));
+}
+
 // The damage of a hit of Yuri's; anyone else's stays. His files bring hit records with the shares his moves have in
 // Vesperia (RaeveinFG, 2026-12-22), so the game's number is right but for one thing: from a launched or lying opponent
-// it takes a fifth unless the record is marked for ground hits. That is undone for his two pickups and for the artes
-// that break the limits.
+// it takes a fifth unless the record is marked for ground hits. That is undone for both up slashes and for the extra
+// pickup.
 static std::uint32_t yuriDamage(const std::uint8_t* base, std::uint32_t actor, std::uint32_t full, std::uint32_t hit) {
     constexpr std::uint32_t kGroundCut = 5u;
     const std::uint32_t attacker = tox2Read32(base, hit + 0x14u);
@@ -1530,12 +2023,60 @@ static std::uint32_t yuriDamage(const std::uint8_t* base, std::uint32_t actor, s
     const std::uint32_t action = tox2Read32(base, actor + kAction);
     const bool ground_hit = tox2Read8(base, data + 0x66u) != 0u || tox2Read8(base, data + 0x6cu) != 0u;
     const tox2::YuriHit kind = guestHit(*guest, attack);
-    const bool pickup =
-            kind == tox2::YuriHit::LightLaunch || kind == tox2::YuriHit::PickUp || isLimitless(base, attacker, attack);
+    const bool pickup = kind == tox2::YuriHit::LightLaunch || kind == tox2::YuriHit::PickUp ||
+                        kind == tox2::YuriHit::Whirl || takesExtraPickup(base, actor, hit);
     const bool cut = pickup && action >= 0x18u && action <= 0x1bu && !ground_hit;
     const std::uint32_t damage = cut ? full * kGroundCut : full;
     tox2::logInfo("PVP: {} attack {:#x} record {:#x}: {:.0f} %, opponent action {:#x}, {} -> {}", guest->name, attack,
                   tox2Read32(base, hit + 0x38u), share * 100.0f, action, full, damage);
+    return damage;
+}
+
+// All the HP that `player` can have.
+static std::uint32_t ownHp(const std::uint8_t* base, std::uint32_t player) {
+    return tox2Read32(base, tox2Read32(base, g_duel.actors[player] + kStatus) + 0x6ef4u);
+}
+
+// The HP `player` has at the start of a round: all of their own, or the share of them that the fight is set to.
+static std::uint32_t hpAtStart(const std::uint8_t* base, std::uint32_t player) {
+    const std::uint32_t own = ownHp(base, player);
+    const std::uint32_t percent =
+            tox2::pvpTraining() ? tox2::trainingHpPercent(static_cast<int>(player)) : tox2::pvpHpPercent();
+    return percent < 100u ? static_cast<std::uint32_t>(std::uint64_t{own} * percent / 100u) : own;
+}
+
+// The rules for a mystic arte, of the game or of Yuri's; null for every other attack.
+static const tox2::MysticArte* mysticRules(std::uint32_t attack) {
+    if (const tox2::MysticArte* const arte = tox2::mysticArte(attack)) return arte;
+    return tox2::isGuestMystic(attack) ? &tox2::kSavageWolf : nullptr;
+}
+
+// What a hit of a mystic arte takes from `player`. None of the other rules for damage counts here, not even the one for
+// hits from behind: nobody can turn round in the scene.
+static std::uint32_t mysticDamage(const std::uint8_t* base, std::uint32_t player, const tox2::MysticArte& arte,
+                                  std::uint32_t full, std::uint32_t hit) {
+    // The game's tables have the power of an arte and the share of it that each of its hits has.
+    constexpr std::uint32_t kRowPower = 0x34u;
+    const std::uint32_t attack = tox2Read32(base, hit + 0x2cu), row = arteRow(base, attack);
+    const float whole = row != 0u ? std::bit_cast<float>(tox2Read32(base, row + kRowPower)) : 0.0f;
+    const float power = std::bit_cast<float>(tox2Read32(base, hit + 0x74u)) *
+                        std::bit_cast<float>(tox2Read32(base, tox2Read32(base, hit + 0xacu) + 0x24u));
+    SavageWolf& wolf = g_duel.wolf[1u - player];
+    const std::uint32_t attacker = g_duel.actors[1u - player];
+    float share = whole > 0.0f ? power / whole : 1.0f;
+    if (const auto scene = sceneOf(base, attacker))
+        share = scene->share();
+    else if (const auto way = &arte == &tox2::kSavageWolf ? wolfWayOf(base, attacker) : nullptr)
+        share = way->share(tox2Read32(base, attacker + 0x25cu), wolf.frame, wolf.low);
+    const std::uint32_t hp = tox2Read32(base, tox2Read32(base, g_duel.actors[player] + kStatus) + 0x10u);
+    std::uint32_t damage = g_duel.mystic[1u - player].next(arte.percent, share, hpAtStart(base, player), hp);
+    if (&arte == &tox2::kSavageWolf && damage >= hp) {
+        wolf.falls = true;
+        damage = hp - std::min(hp, 1u);
+    }
+    tox2::logInfo("PVP: damage to player {}: {} -> {} of {} HP, attack {:#x} (mystic arte, {:.3f} of it)", player + 1u,
+                  full, damage, hp, attack, share);
+    tox2::noteTrainingDamage(player, std::min(damage, hp));
     return damage;
 }
 
@@ -1549,6 +2090,10 @@ std::uint32_t tox2VersusDamage(const std::uint8_t* base, std::uint32_t actor, st
     if (!player) return full;
     if (between_rounds) return 0;
     const std::uint32_t hp = tox2Read32(base, tox2Read32(base, actor + kStatus) + 0x10u);
+    if (hit != 0u && tox2Read32(base, hit + 0x14u) == g_duel.actors[1u - *player]) {
+        if (const tox2::MysticArte* const arte = mysticRules(tox2Read32(base, hit + kHitAttack)))
+            return mysticDamage(base, *player, *arte, full, hit);
+    }
     if (hit != 0u) full = yuriDamage(base, actor, full, hit);
     tox2::DamagingHit damaging;
     if (hit == 0u) {
@@ -1558,24 +2103,41 @@ std::uint32_t tox2VersusDamage(const std::uint8_t* base, std::uint32_t actor, st
         damaging.attack = tox2Read32(base, hit + kHitAttack);
         damaging.arte = isArte(base, damaging.attack);
         damaging.from_behind = tox2Read8(base, hit + kHitFromBehind) != 0u;
+        damaging.burst = tox2::isYuriBurst(damaging.attack);
         const auto& motion_artes = g_duel.motion_artes[1u - *player];
         damaging.by_motion = std::ranges::find(motion_artes, damaging.attack) != motion_artes.end();
-        damaging.attacker_character = tox2Read32(base, tox2Read32(base, opponent + kStatus) + 0x08u);
+        const std::uint32_t attacker = tox2Read32(base, opponent + kStatus);
+        damaging.attacker_character = tox2Read32(base, attacker + 0x08u);
+        damaging.boosted =
+                tox2::isSpellBoosted(damaging.attacker_character, kindOf(base, damaging.attack).value_or(kNormalAttack),
+                                     tox2Read32(base, attacker + 0x10u), hpAtStart(base, 1u - *player));
         const tox2::ChaseLink& chase = g_duel.chase[1u - *player];
         if (chase.running() || chase.damagePercent() < 100u) damaging.chase_percent = chase.damagePercent();
     }
     const std::uint32_t damage = tox2::versusDamage(full, tox2::pvpDamagePercent(), damaging);
-    tox2::logInfo("PVP: damage to player {}: {} -> {} of {} HP, attack {:#x} ({}{}{}{})", *player + 1u, full, damage,
+    tox2::logInfo("PVP: damage to player {}: {} -> {} of {} HP, attack {:#x} ({}{}{}{}{})", *player + 1u, full, damage,
                   hp, damaging.attack, damaging.arte ? "arte" : "normal attack",
                   damaging.from_behind ? ", from behind" : "", damaging.by_motion ? ", by motion" : "",
+                  damaging.boosted ? ", boosted" : "",
                   damaging.chase_percent ? std::format(", {} % in the link", *damaging.chase_percent) : "");
     if (hit != 0u) tox2::noteTrainingDamage(*player, std::min(damage, hp));
     return damage;
 }
 
-bool tox2BlockedNoAilment(const std::uint8_t* base, std::uint32_t actor, std::uint32_t hit) {
+// The burst that `attack` is, if it is one with an element that Yuri's folder has. Where it lacks one, the plain burst
+// stands for it.
+static std::optional<tox2::BurstElement> elementOf(std::uint32_t attack) {
+    if (!tox2::isYuriBurst(attack)) return std::nullopt;
+    for (std::uint32_t i = 1; i <= tox2::kBurstElements; ++i)
+        if (const auto element = static_cast<tox2::BurstElement>(i); attack == tox2::yuriBurst(element)) return element;
+    return std::nullopt;
+}
+
+bool tox2KeepsAilmentOff(const std::uint8_t* base, std::uint32_t actor, std::uint32_t hit) {
     const std::lock_guard lock(g_mutex);
-    return playerOf(actor) && tox2Read8(base, hit + kHitBlocked) != 0u;
+    if (!playerOf(actor)) return false;
+    const auto burst = elementOf(tox2Read32(base, hit + 0x2cu));
+    return tox2Read8(base, hit + kHitBlocked) != 0u || (burst && !tox2::fillsAilments(*burst));
 }
 
 bool tox2HardKnockdown(std::uint32_t actor) {
@@ -1588,6 +2150,7 @@ bool tox2CritBonusUsed(const std::uint8_t* base, std::uint32_t actor) {
     const std::lock_guard lock(g_mutex);
     const auto player = playerOf(actor);
     if (!player) return false;
+    if (tox2::kAcWaitsForMysticArte && tox2MysticSceneRuns(base)) return true;
     if (!g_duel.on[1u - *player].takeCritBonus()) return true;
     g_duel.crit[*player] = true;
     // The game stacks these bonuses above the max AC (count at +0x6f68). Only one may be held, so with one held the
@@ -1597,21 +2160,601 @@ bool tox2CritBonusUsed(const std::uint8_t* base, std::uint32_t actor) {
     return true;
 }
 
+bool tox2MeterPrice(const std::uint8_t* base, std::uint32_t actor, std::uint32_t attack, std::uint32_t* tp) {
+    const std::lock_guard lock(g_mutex);
+    if (!playerOf(actor)) return false;
+    *tp = meterPrice(base, actor, attack);
+    return true;
+}
+
+bool tox2MeterRefuses(const std::uint8_t* base, std::uint32_t actor, std::int32_t change, std::uint32_t from,
+                      std::uint32_t hit) {
+    constexpr std::uint32_t kStarts = 0x000649e4u, kGoesOn = 0x0005bf1cu;  // an attack begins, or fires once more
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player || change == 0) return false;
+    tox2::SuperMeter& meter = g_meters[*player];
+    const auto tp = static_cast<std::uint32_t>(std::abs(change));
+    if (change < 0 && (from == kStarts || from == kGoesOn)) {
+        meter.payHeavy(tp);
+        return false;
+    }
+    if (hit != 0u && tox2::stealsTp(tox2Read32(base, hit + 0x2cu))) {
+        if (change < 0)
+            meter.robbed(tp);
+        else
+            meter.steal(tp, tox2::fullTpOf(base, tox2Read32(base, actor + kStatus)));
+        return false;
+    }
+    if (change > 0) meter.holdBack(tp);
+    return true;
+}
+
+// Whether the attack of `actor` lets the next one out at this time of its motion. The game has a list of those windows,
+// with a begin and an end for each, and takes the ones that are over out of it.
+static bool letsGoOn(const std::uint8_t* base, std::uint32_t actor, double time) {
+    constexpr std::uint32_t kFirst = 0x364u, kEnd = 0x368u, kSize = 8u;
+    const std::uint32_t end = tox2Read32(base, actor + kEnd);
+    for (std::uint32_t at = tox2Read32(base, actor + kFirst); at < end; at += kSize) {
+        if (time >= numberAt(base, at) && time <= numberAt(base, at + 4u)) return true;
+    }
+    return false;
+}
+
+bool tox2MysticSceneRuns(const std::uint8_t* base) {
+    if (!tox2::pvpLocalVsDuel()) return false;
+    constexpr std::uint32_t kBattleSystem = 0x010aed24u;  // points to the variable that holds it
+    constexpr std::uint32_t kFight = 0x38u;
+    constexpr std::uint32_t kShown = 0x40u;  // whose mystic arte it is, else 0 (the game's own question is fn_000d90ac)
+    const std::uint32_t variable = tox2Read32(base, kBattleSystem);
+    const std::uint32_t system = variable != 0u ? tox2Read32(base, variable) : 0u;
+    const std::uint32_t fight = system != 0u ? tox2Read32(base, system + kFight) : 0u;
+    return (fight != 0u && tox2Read32(base, fight + kShown) != 0u) || tox2GuestMysticRuns(base);
+}
+
+bool tox2GuestMysticRuns(const std::uint8_t*) { return g_wolf_runs; }
+
+bool tox2SceneHoldsKo(const std::uint8_t* base) { return tox2MysticSceneRuns(base) && !g_wolf_felled; }
+
+// Whether the running combo of `player` has had a burst, whichever element.
+static bool hadBurst(std::uint32_t player) {
+    for (std::uint32_t i = 1; i <= tox2::kBurstElements; ++i)
+        if (g_duel.on[1u - player].arteUsed(tox2::yuriBurst(static_cast<tox2::BurstElement>(i)))) return true;
+    return false;
+}
+
+// The same for Yuri. His arcane artes let it come in their window for the next attack, once they have hit and the arte
+// button has been held for long enough.
+static std::uint32_t savageWolfDue(const std::uint8_t* base, std::uint32_t actor, std::size_t player, double time) {
+    if (!g_duel.mystic_hold[player].longEnough() || hadBurst(static_cast<std::uint32_t>(player))) return 0u;
+    const std::uint32_t mystic = tox2::guestMystic(*guestPlace(base, actor));
+    if (mystic == 0u || arteRow(base, mystic) == 0u || !g_duel.contact[player].hasHit() || !letsGoOn(base, actor, time))
+        return 0u;
+    return mystic;
+}
+
+// And for a guest whose mystic arte is a scene: it belongs into the chase, like the Finisher, and comes out of every
+// arte of theirs there that has hit, in its window for the next attack. That is the rule of their own game, only that a
+// blocked hit counts there as well.
+static std::uint32_t guestSceneDue(const std::uint8_t* base, std::uint32_t actor, std::size_t player, double time) {
+    if (!g_duel.chase[player].running() || !g_duel.mystic_hold[player].longEnough()) return 0u;
+    const std::uint32_t mystic = tox2::guestMystic(*guestPlace(base, actor));
+    if (mystic == 0u || arteRow(base, mystic) == 0u || !g_duel.contact[player].hasHit() || !letsGoOn(base, actor, time))
+        return 0u;
+    return mystic;
+}
+
+bool tox2MysticButtonKept(const std::uint8_t* base, std::uint32_t actor) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    return player && guestOf(base, actor) != nullptr && sceneOf(base, actor) &&
+           g_duel.mystic_hold[*player].longEnough();
+}
+
+std::uint32_t tox2MysticArteDue(const std::uint8_t* base, std::uint32_t actor, double time) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player || tox2MysticSceneRuns(base)) return 0u;
+    std::uint32_t mystic = 0;
+    if (const tox2::GuestFighter* const guest = guestOf(base, actor)) {
+        if (sceneOf(base, actor))
+            mystic = guestSceneDue(base, actor, *player, time);
+        else if (guest->isYuri() && wolfWayOf(base, actor))
+            mystic = savageWolfDue(base, actor, *player, time);
+    } else if ((tox2Read32(base, actor + kAttackFlags) & kMayFollow) != 0u) {
+        // The script of an arcane arte sets the flag near its end, after a hit that was not blocked.
+        const std::uint32_t status = tox2Read32(base, actor + kStatus), attack = tox2Read32(base, actor + kAttack);
+        const tox2::MysticArte* const arte = tox2::mysticArteOf(tox2Read32(base, status + 0x08u), attack);
+        if (arte != nullptr && tox2::mysticArte(attack) == nullptr && g_duel.mystic_hold[*player].longEnough())
+            mystic = arte->attack;
+    }
+    if (mystic == 0u || !g_meters[*player].paysMystic()) return 0u;
+    const std::uint32_t opponent = g_duel.actors[1u - *player];
+    if (tox2Read32(base, tox2Read32(base, opponent + kStatus) + 0x10u) == 0u) return 0u;
+    // The scene comes some frames after the start, and the other one may have started theirs in between.
+    if (tox2::isAttacking(tox2Read32(base, opponent + kAction)) &&
+        mysticRules(tox2Read32(base, opponent + kAttack)) != nullptr)
+        return 0u;
+    if (g_duel.on[1u - *player].arteUsed(mystic)) return 0u;
+    g_duel.wolf[*player].due = true;
+    return mystic;
+}
+
+void tox2MysticSceneEnds(std::uint8_t* base, std::uint32_t actor) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player) return;
+    const std::uint32_t attacker = g_duel.actors[1u - *player];
+    const tox2::MysticArte* const arte = tox2::mysticArte(tox2Read32(base, attacker + kAttack));
+    if (arte == nullptr) return;
+    const std::uint32_t at = tox2Read32(base, actor + kStatus) + 0x10u, hp = tox2Read32(base, at);
+    const std::uint32_t rest = g_duel.mystic[1u - *player].rest(arte->percent, hpAtStart(base, *player));
+    if (rest == 0u || hp == 0u) return;
+    tox2::logInfo("MYSTIC: {} HP more from player {}, who has {}, for the hits that did not reach", rest, *player + 1u,
+                  hp);
+    if (rest >= hp) {
+        tox2Write32(base, actor + kMarks, tox2Read32(base, actor + kMarks) | kFallsAfterScene);
+    } else {
+        tox2Write32(base, at, hp - rest);
+    }
+    tox2::noteTrainingDamage(*player, std::min(rest, hp));
+}
+
+// The game puts whoever stands on the ground back onto it, as long as one of these two says that they do.
+static void leaveGround(std::uint8_t* base, std::uint32_t actor) {
+    constexpr std::uint32_t kKeptOnGround = 0x100u, kOnGround = 0x40u, kConditions = kAttackFlags + 4u;
+    tox2Write32(base, actor + kAttackFlags, tox2Read32(base, actor + kAttackFlags) & ~kKeptOnGround);
+    tox2Write32(base, actor + kConditions, tox2Read32(base, actor + kConditions) & ~kOnGround);
+}
+
+void tox2HangInScene(std::uint8_t* base, std::uint32_t actor) {
+    leaveGround(base, actor);
+    putTo(base, actor, {numberAt(base, actor + kPlace),
+                        numberAt(base, actor + kGroundHeight) + tox2::sceneHeight(tox2Read32(base, actor + kActionFrame)),
+                        numberAt(base, actor + kPlace + 8u)});
+}
+
+std::uint32_t tox2SceneMotion(const std::uint8_t* base, std::uint32_t actor) {
+    if (!tox2MysticSceneRuns(base)) return 0u;
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player) return 0u;
+    const tox2::MysticArte* const arte = tox2::mysticArte(tox2Read32(base, g_duel.actors[1u - *player] + kAttack));
+    return arte != nullptr ? std::to_underlying(arte->opponent) : 0u;
+}
+
+constexpr std::uint32_t kShownMotion = 0x25cu;
+
+// The burst with a wait that `player` runs now.
+static std::optional<tox2::BurstElement> waitingBurst(const std::uint8_t* base, std::uint32_t player) {
+    const std::uint32_t actor = g_duel.actors[player];
+    if (!tox2::isAttacking(tox2Read32(base, actor + kAction))) return std::nullopt;
+    const auto element = elementOf(tox2Read32(base, actor + kAttack));
+    return element && tox2::swaysUntil(*element) != 0u ? element : std::nullopt;
+}
+
+constexpr std::uint32_t kSwaying = std::to_underlying(tox2::SceneMotion::Stunned);
+
+static std::uint32_t burstMotion(const std::uint8_t* base, std::uint32_t player) {
+    const std::uint32_t actor = g_duel.actors[player];
+    if (!tox2::isAction(tox2Read32(base, actor + kAction), tox2::ActorAction::HitStun) || !standsOnGround(base, actor))
+        return 0u;
+    const auto element = waitingBurst(base, 1u - player);
+    if (!element) return 0u;
+    const std::uint32_t runs = tox2Read32(base, g_duel.actors[1u - player] + kActionFrame);
+    const std::uint32_t since_hit = tox2Read32(base, actor + kActionFrame);
+    const bool goes_on = tox2Read32(base, actor + kShownMotion) == kSwaying && since_hit < runs;
+    return goes_on || tox2::startsToSway(*element, runs, since_hit) ? kSwaying : 0u;
+}
+
+// Whether `player` sways in a burst just now.
+static bool sways(const std::uint8_t* base, std::uint32_t player) {
+    return tox2Read32(base, g_duel.actors[player] + kShownMotion) == kSwaying && burstMotion(base, player) == kSwaying;
+}
+
+std::uint32_t tox2BurstMotion(const std::uint8_t* base, std::uint32_t actor) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    return player ? burstMotion(base, *player) : 0u;
+}
+
+void tox2KeepsBurstSpeed(std::uint8_t* base, std::uint32_t actor) {
+    const auto address = playbackSpeedAddress(base, actor);
+    if (address && numberAt(base, *address) > 1.0f) tox2Write32(base, *address, std::bit_cast<std::uint32_t>(1.0f));
+}
+
+bool tox2KeepsBurstMotion(const std::uint8_t* base, std::uint32_t actor, std::uint32_t motion) {
+    constexpr std::uint32_t kStance = 0u, kReels = 0xfu, kReelsOtherWay = 0x10u;
+    if (motion != kStance && motion != kReels && motion != kReelsOtherWay) return false;
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player || !sways(base, *player)) return false;
+    if (motion == kStance) return true;
+    const auto element = waitingBurst(base, 1u - *player);
+    return element && tox2Read32(base, g_duel.actors[1u - *player] + kActionFrame) < tox2::swaysUntil(*element);
+}
+
+// Whether a burst of the opponent runs or can come now, which his glyph shows, or has brought `player` where they are now. A recovery between two of its hits
+// let the ones after it miss, and one after the last hit left Yuri open: he is still in the air then.
+static bool heldByBurst(const std::uint8_t* base, std::uint32_t player) {
+    constexpr std::uint32_t kHitBy = 0x3fcu;
+    const std::uint32_t attacker = g_duel.actors[1u - player];
+    if (g_duel.burst_offered[1u - player]) return true;
+    return (tox2::isAttacking(tox2Read32(base, attacker + kAction)) &&
+            tox2::isYuriBurst(tox2Read32(base, attacker + kAttack))) ||
+           tox2::isYuriBurst(tox2Read32(base, g_duel.actors[player] + kHitBy));
+}
+
+bool tox2FallsForGood(const std::uint8_t* base, std::uint32_t actor) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player) return false;
+    return g_duel.on[*player].letsNobodyRecover() || g_duel.scene_for == *player || heldByBurst(base, *player) ||
+           g_duel.struck_by[*player] != 0u;
+}
+
+void tox2StaysDownInScene(std::uint8_t* base, std::uint32_t actor) {
+    constexpr std::uint32_t kNextAction = 0x1cu, kNothing = 0xffffffffu;
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player || !g_duel.scene || g_duel.scene_for != *player) return;
+    if (tox2::isAction(tox2Read32(base, actor + kNextAction), tox2::ActorAction::GettingUp))
+        tox2Write32(base, actor + kNextAction, kNothing);
+}
+
+bool tox2AfterMysticScene() {
+    const std::lock_guard lock(g_mutex);
+    return g_duel.camera_jumps != 0u;
+}
+
+// The burst that the press of `player` is for, if it can start.
+static std::uint32_t burstAskedFor(const std::uint8_t* base, std::uint32_t player) {
+    const auto element = g_duel.burst_window[player].element();
+    const std::uint32_t burst = element ? tox2::yuriBurst(*element) : 0u;
+    const bool starts = burst != 0u && arteRow(base, burst) != 0u && !hadBurst(player) &&
+                        g_duel.burst_rest[player].over() && !isKnockedOut(base, g_duel.actors[1u - player]);
+    return starts ? burst : 0u;
+}
+
+std::uint32_t tox2BurstDue(const std::uint8_t* base, std::uint32_t actor, double time) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player) return 0u;
+    // Only Yuri's press asks, so nothing is read for anybody else.
+    const bool lets_go_on = g_duel.burst[*player].asks() && letsGoOn(base, actor, time);
+    g_duel.lets_go_on[*player] = lets_go_on;
+    if (!g_duel.burst[*player].asks() || !tox2::burstMayCome(lets_go_on) || tox2MysticSceneRuns(base)) return 0u;
+    if (!tox2::isAttacking(tox2Read32(base, actor + kAction))) return 0u;
+    return burstAskedFor(base, *player);
+}
+
+std::uint32_t tox2BurstAfterArte(const std::uint8_t* base, std::uint32_t actor) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player || !g_duel.burst[*player].asks() || !g_duel.burst_window[*player].after() ||
+        tox2MysticSceneRuns(base) || !tox2::canJump(tox2Read32(base, actor + kAction)))
+        return 0u;
+    return burstAskedFor(base, *player);
+}
+
+// Has the opponent of `player`, whose burst or mystic arte begins, stand still for so many frames from now on.
+static void stopOpponent(const std::uint8_t* base, std::uint32_t player, std::uint32_t frames) {
+    const std::uint32_t opponent = g_duel.actors[1u - player];
+    Standing& standing = g_duel.standing[1u - player];
+    standing.left = frames;
+    standing.pull.reset();
+    for (std::uint32_t i = 0; i < 3u; ++i) {
+        standing.place[i] = numberAt(base, opponent + kPlace + i * 4u);
+        standing.speed[i] = numberAt(base, opponent + kSpeed + i * 4u);
+    }
+    standing.action = tox2Read32(base, opponent + kAction);
+    standing.frame = tox2Read32(base, opponent + kActionFrame);
+    standing.seconds = numberAt(base, opponent + kActionSeconds);
+}
+
+// The same for as long as his burst begins, while they are drawn in.
+static void drawOpponentIn(const std::uint8_t* base, std::uint32_t player) {
+    stopOpponent(base, player, 0u);
+    Standing& standing = g_duel.standing[1u - player];
+    const std::uint32_t actor = g_duel.actors[player], opponent = g_duel.actors[1u - player];
+    standing.speed = {};  // the strike comes right after it, wherever they were on their way to
+    standing.pull.emplace(tox2::BurstPull::Place{
+            .from_him = {standing.place[0] - numberAt(base, actor + kPlace),
+                         standing.place[2] - numberAt(base, actor + kPlace + 8u)},
+            .height = std::max(standing.place[1] - numberAt(base, opponent + kGroundHeight), 0.0f)});
+}
+
+void tox2BurstStarts(const std::uint8_t* base, std::uint32_t actor) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player) return;
+    const std::uint32_t status = tox2Read32(base, actor + kStatus), hp = tox2Read32(base, status + 0x10u);
+    g_duel.burst_level[*player] =
+            tox2::burstLevel(hp, tox2::pvpTraining() ? ownHp(base, *player) : hpAtStart(base, *player));
+    drawOpponentIn(base, *player);
+    tox2::logInfo(
+            "BURST: player {} with {} HP goes over to level {} from attack {:#x} in frame {}, {} hits, {} TP{}, {} "
+            "AC left",
+            *player + 1u, hp, g_duel.burst_level[*player], tox2Read32(base, actor + kAttack),
+            tox2Read32(base, actor + kActionFrame), g_duel.on[1u - *player].hits(), g_duel.tension[*player].burstTp(),
+            g_duel.tension[*player].on() ? " with Tension" : "", tox2Read32(base, status + kAcNow));
+}
+
+bool tox2DarkField(float color[3]) {
+    const std::lock_guard lock(g_mutex);
+    if (!g_dark_field.shown()) return false;
+    std::ranges::copy(g_dark_field.color(), color);
+    return true;
+}
+
+void tox2BurstStarted(std::uint32_t actor) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player) return;
+    g_duel.burst[*player].taken();
+    if (const auto element = g_duel.burst_window[*player].element()) g_duel.burst_rest[*player].begins(*element);
+}
+
+std::uint32_t tox2ScriptAnswer(const std::uint8_t* base, std::uint32_t actor, std::uint32_t what) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player) return 0u;
+    switch (what) {
+        case kTox2AsksBurstLevel: return g_duel.burst_level[*player];
+        case kTox2AsksNoHit: return g_duel.contact[*player].hasHit() ? 0u : 1u;
+        case kTox2AsksExtraJabs: return g_duel.extra_jabs[*player].count();
+        case kTox2AsksDistance: {
+            const std::uint32_t opponent = g_duel.actors[1u - *player];
+            return static_cast<std::uint32_t>(
+                    std::hypot(numberAt(base, opponent + kPlace) - numberAt(base, actor + kPlace),
+                               numberAt(base, opponent + kPlace + 8u) - numberAt(base, actor + kPlace + 8u)));
+        }
+        case kTox2AsksWolfTaps: return g_duel.wolf[*player].taps.taps();
+        case kTox2AsksWolfLow: return g_duel.wolf[*player].low ? 1u : 0u;
+        default: return 0u;
+    }
+}
+
+// Near the end of a guest's mystic arte: what the hits that did not land would have taken goes now, and an opponent who
+// has no HP left falls. Gives them in that case, else 0.
+static std::uint32_t settleGuestMystic(std::uint8_t* base, std::uint32_t player) {
+    SavageWolf& arte = g_duel.wolf[player];
+    const std::uint32_t opponent = g_duel.actors[1u - player];
+    const std::uint32_t at = tox2Read32(base, opponent + kStatus) + 0x10u, hp = tox2Read32(base, at);
+    const std::uint32_t rest = g_duel.mystic[player].rest(tox2::kSavageWolf.percent, hpAtStart(base, 1u - player));
+    if (hp == 0u) return 0u;
+    if (!arte.falls && rest < hp) {
+        tox2Write32(base, at, hp - rest);
+        return 0u;
+    }
+    tox2Write32(base, opponent + kMarks, tox2Read32(base, opponent + kMarks) | kFallsAfterScene);
+    g_wolf_felled = true;
+    return opponent;
+}
+
+// A frame of a guest's mystic arte that is a scene. Both stand where it has them, in the middle of the field, so that
+// the edge is nowhere near; the picture shows another place.
+static std::uint32_t guestSceneFrame(std::uint8_t* base, std::uint32_t player, const tox2::GuestScene& scene,
+                                     float frame) {
+    SavageWolf& arte = g_duel.wolf[player];
+    const std::uint32_t actor = g_duel.actors[player], opponent = g_duel.actors[1u - player];
+    if (!arte.in_middle) {
+        arte.facing = facing(base, actor);
+        arte.ground = numberAt(base, actor + kGroundHeight);
+    }
+    if (frame >= scene.moves) {
+        arte.in_middle = true;
+        const std::array<float, 3> middle{0.0f, arte.ground, 0.0f};
+        const std::array<float, 3> there = tox2::inArena({0.0f, 0.0f, scene.stands}, middle, arte.facing);
+        g_duel.standing[1u - player].place = there;
+        putTo(base, actor, middle);
+        putTo(base, opponent, there);
+        setFacing(base, actor, arte.facing);
+        setFacing(base, opponent, tox2::wrapTurn(arte.facing + std::numbers::pi_v<float>));
+        for (std::uint32_t i = 0; i < 3u; ++i) tox2Write32(base, actor + kSpeed + i * 4u, 0u);
+    }
+    if (frame < scene.falls || std::exchange(arte.over, true)) return 0u;
+    return settleGuestMystic(base, player);
+}
+
+std::uint32_t tox2GuestMysticFrame(std::uint8_t* base, std::uint32_t actor, double time) {
+    constexpr std::uint32_t kMotion = 0x25cu;
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player || !tox2::isGuestMystic(tox2Read32(base, actor + kAttack))) return 0u;
+    SavageWolf& wolf = g_duel.wolf[*player];
+    const std::uint32_t motion = tox2Read32(base, actor + kMotion), opponent = g_duel.actors[1u - *player];
+    const float frame = wolf.frame = static_cast<float>(time);
+    const bool finish = motion == tox2::kWolfFinish || motion == tox2::kWolfLowFinish;
+    const std::optional<std::size_t> guest = guestPlace(base, actor);
+    if (!guest) return 0u;
+    g_cut_in_guest = *guest;
+    if (const auto scene = tox2::guestScene(*guest)) {
+        tox2::PictureLook look = g_cast_look.frame(true);  // as for the cast
+        look.below_ground = motion == scene->motion && frame >= scene->shows && frame < scene->ends;
+        setPictureLook(look);
+        if (motion != scene->motion) return 0u;  // its first frame can still have the motion of the arte before it
+        g_cut_in_scene = 0u;
+        g_cut_in = frame;
+        g_cut_in_fades = scene->fades;
+        return guestSceneFrame(base, static_cast<std::uint32_t>(*player), *scene, frame);
+    }
+    const auto way = wolfWayOf(base, actor);
+    if (!way) return 0u;
+    setPictureLook(tox2::guestLookNow(*guest, g_scene_look, motion, frame));
+    const auto in_middle = [&](std::uint32_t who) {
+        return std::array<float, 3>{0.0f, numberAt(base, who + kPlace + 4u), 0.0f};
+    };
+    if (!wolf.in_middle) {
+        wolf.facing = facing(base, actor);
+        if (motion != tox2::kWolfStrikes || frame < way->cut) return 0u;
+        wolf.in_middle = true;
+        const std::uint32_t hp = tox2Read32(base, tox2Read32(base, actor + kStatus) + 0x10u);
+        const auto own = static_cast<std::uint32_t>(*player);
+        wolf.low = tox2::wolfEndsLow(hp, tox2::pvpTraining() ? ownHp(base, own) : hpAtStart(base, own));
+        if (wolf.low) tox2::logInfo("MYSTIC: player {} has {} HP, so it ends with the shot from above", own + 1u, hp);
+        g_duel.standing[1u - *player].place = in_middle(opponent);
+    }
+    if (finish && frame >= way->cut_in_from) {
+        g_cut_in_scene = motion == tox2::kWolfLowFinish ? 1u : 0u;
+        g_cut_in = frame - way->cut_in_from;
+    }
+    // Everything stands still while the cut-in is shown.
+    if (finish && frame >= way->cut_in_from && !std::exchange(wolf.cut_in, true))
+        stopOpponent(base, *player, static_cast<std::uint32_t>(way->cut_in_to - way->cut_in_from));
+    if (motion == tox2::kWolfLowFinish && frame >= way->low_holds_from && !std::exchange(wolf.holds, true))
+        stopOpponent(base, *player, static_cast<std::uint32_t>(way->low_holds_to - way->low_holds_from));
+    putTo(base, opponent, in_middle(opponent));
+    const auto place = way->placeAt(motion, frame, wolf.facing);
+    if (!place) return 0u;
+    if (place->at[1] > 0.0f) leaveGround(base, actor);
+    putTo(base, actor, {place->at[0], numberAt(base, actor + kGroundHeight) + place->at[1], place->at[2]});
+    setFacing(base, actor, place->facing);
+    for (std::uint32_t i = 0; i < 3u; ++i) tox2Write32(base, actor + kSpeed + i * 4u, 0u);
+    // By the motion: older files have only the one finish.
+    const float falls = motion == tox2::kWolfLowFinish ? way->low_falls : way->falls;
+    if (!finish || frame < falls || std::exchange(wolf.over, true)) return 0u;
+    return settleGuestMystic(base, static_cast<std::uint32_t>(*player));
+}
+
+bool tox2GoesBack(const std::uint8_t* base, std::uint32_t actor, std::uint32_t attack) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    const tox2::GuestFighter* const guest = player ? guestOf(base, actor) : nullptr;
+    if (guest == nullptr || !isArte(base, attack)) return false;
+    if (tox2::isGuestMystic(attack)) return !g_duel.wolf[*player].due;
+    if (!guest->isYuri()) return false;
+    if (tox2::isYuriBurst(attack)) return !g_duel.burst[*player].asks();
+    // The computer has a list of all his artes to choose from, and presses no R2.
+    if (*player == 1u && tox2::pvpTrainingCpu() && tox2::yuriArteAltered(attack)) return true;
+    if (!tox2::isAction(tox2Read32(base, actor + kAction), tox2::ActorAction::Attack)) return false;
+    const std::uint32_t running = tox2Read32(base, actor + kAttack);
+    // Artes only go up, but not where the press for a burst counts (RaeveinFG, 2026-12-27).
+    if (g_duel.burst_window[*player].element()) return false;
+    return tox2::isYuriBurst(running) || tox2::isGuestMystic(running) ||
+           tox2::tierOf(tox2::ludgerNumber(attack)) < tox2::tierOf(tox2::ludgerNumber(running));
+}
+
+bool tox2IsMysticArte(std::uint32_t actor, std::uint32_t attack) {
+    if (mysticRules(attack) == nullptr) return false;
+    const std::lock_guard lock(g_mutex);
+    return playerOf(actor).has_value();
+}
+
+// Takes back that `actor` has asked for a recovery out of their fall, which the game would carry out in its next frame.
+static void forgetRecovery(std::uint8_t* base, std::uint32_t actor) {
+    constexpr std::uint32_t kNextAction = 0x1cu, kRecovery = 0x1cu, kNothing = 0xffffffffu;
+    if (tox2Read32(base, actor + kNextAction) == kRecovery) tox2Write32(base, actor + kNextAction, kNothing);
+}
+
+void tox2PayMysticArte(std::uint8_t* base, std::uint32_t actor) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player) return;
+    tox2::logInfo("MYSTIC: player {} goes over to it from attack {:#x} with {} TP left", *player + 1u,
+                  tox2Read32(base, actor + kAttack), g_meters[*player].tp());
+    g_meters[*player].payMystic();
+    tox2Write32(base, tox2Read32(base, actor + kStatus) + kTpNow, g_meters[*player].tp());
+    g_duel.mystic[*player] = {};
+    g_duel.scene_for = 1u - *player;
+    g_duel.scene_late = 0u;
+    forgetRecovery(base, g_duel.actors[1u - *player]);
+    if (g_duel.wolf[*player].due && guestOf(base, actor) != nullptr) {
+        const auto scene = sceneOf(base, actor);
+        const auto way = wolfWayOf(base, actor);
+        const std::uint32_t frames = scene ? static_cast<std::uint32_t>(scene->hits.front()) : way ? way->holds : 0u;
+        stopOpponent(base, *player, frames);
+        g_duel.chase[*player].end();
+        g_duel.flight[1u - *player] = {};
+    }
+    const std::uint32_t opponent = tox2Read32(base, g_duel.actors[1u - *player] + kStatus);
+    for (std::uint32_t i = 0; i < 2u; ++i)
+        g_duel.guard[1u - *player][i] = tox2Read32(base, opponent + kGuardLeft + i * 4u);
+}
+
+void tox2MysticHitLands(std::uint8_t* base, std::uint32_t actor, std::uint32_t damage, std::uint32_t hit) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player || hit == 0u || tox2Read32(base, hit + 0x14u) != g_duel.actors[1u - *player] ||
+        tox2::mysticArte(tox2Read32(base, hit + 0x2cu)) == nullptr)
+        return;
+    const std::uint32_t status = tox2Read32(base, actor + kStatus), marks = tox2Read32(base, actor + kMarks);
+    const bool falls = damage >= tox2Read32(base, status + 0x10u);
+    tox2Write32(base, actor + kMarks, falls ? marks | kFallsAfterScene : marks & ~kFallsAfterScene);
+    // With the mark the game has already broken the guard.
+    for (std::uint32_t i = 0; i < 2u; ++i) tox2Write32(base, status + kGuardLeft + i * 4u, g_duel.guard[*player][i]);
+}
+
 namespace tox2 {
 
-std::uint32_t fullTpOf(std::uint8_t* base, std::uint32_t status) {
+std::uint32_t fullTpOf(const std::uint8_t* base, std::uint32_t status) {
     return fullTp(tox2Read32(base, status + 0x6ef8u), tox2Read32(base, status + 0x28u),
                   pvpTraining() || pvpBalancedRules());
 }
 
-void giveVersusTp(std::uint8_t* base, std::uint32_t actor, std::uint32_t permille) {
-    constexpr std::uint32_t kMaxTp = 9999u;
-    const std::uint32_t status = tox2Read32(base, actor + kStatus);
-    const std::uint32_t tp = tox2Read32(base, status + 0x14u);
-    const std::uint32_t max_tp = fullTpOf(base, status);
-    if (max_tp > kMaxTp || tp >= max_tp) return;
-    const std::uint32_t gain = tpGain(max_tp, isCaster(tox2Read32(base, status + 0x08u)), permille);
-    tox2Write32(base, status + 0x14u, std::min(tp + gain, max_tp));
+// Caller holds g_mutex.
+static void fillMeter(std::uint8_t* base, std::uint32_t player, MeterSource source, std::uint32_t nth = 1u) {
+    if (g_duel.actors[player] == 0u) return;
+    const std::uint32_t status = tox2Read32(base, g_duel.actors[player] + kStatus);
+    g_meters[player].gain(source, fullTpOf(base, status), nth);
+    tox2Write32(base, status + kTpNow, g_meters[player].tp());
+}
+
+void gainMeter(std::uint8_t* base, std::uint32_t player, MeterSource source) {
+    const std::lock_guard lock(g_mutex);
+    fillMeter(base, player, source);
+}
+
+bool versusDodged(const std::uint8_t* base, std::uint32_t player) {
+    const std::lock_guard lock(g_mutex);
+    const std::uint32_t actor = g_duel.actors[player];
+    return actor != 0u && isPerfectDodge(tox2Read32(base, actor + kAction), tox2Read32(base, actor + kAttack),
+                                         g_duel.since_attack[1u - player]);
+}
+
+std::uint32_t holdMeter(std::uint8_t* base, std::uint32_t player, std::uint32_t status) {
+    constexpr std::uint32_t kMostTp = 9999u;
+    MeterFill fill = MeterFill::Never;
+    if (pvpInfiniteTp())
+        fill = MeterFill::Always;
+    else if (pvpTraining() && trainingStartsFull())
+        fill = MeterFill::AtStart;
+    const bool open = matchView().phase == MatchPhase::Open;
+    const std::uint32_t full = fullTpOf(base, status);
+    const std::lock_guard lock(g_mutex);
+    SuperMeter& meter = g_meters[player];
+    if (full <= kMostTp) meter.frame(full, fill, open);
+    if (tox2Read32(base, status + kTpNow) != meter.tp()) tox2Write32(base, status + kTpNow, meter.tp());
+    return meter.tp();
+}
+
+void startMeters() {
+    const std::lock_guard lock(g_mutex);
+    for (SuperMeter& meter : g_meters) meter.start();
+}
+
+void logMeters() {
+    constexpr std::array<const char*, kMeterSources> kNames{
+            "hits", "blocked hits", "artes", "blocked artes", "hard knockdowns", "dodges", "being hit", "stolen"};
+    constexpr double kFramesPerSecond = 60.0;
+    const std::lock_guard lock(g_mutex);
+    for (std::size_t player = 0; player < g_meters.size(); ++player) {
+        const SuperMeter::Report report = g_meters[player].takeReport();
+        std::string text;
+        const auto line = [&text](const char* what, const SuperMeter::Report::Line& of, char sign) {
+            if (of.times != 0u)
+                text += std::format(", {} {}x {}{}", what, of.times, sign, SuperMeter::inTp(of.quarters));
+        };
+        for (std::size_t i = 0; i < kNames.size(); ++i) line(kNames[i], report.in[i], '+');
+        line("heavy artes", report.heavy, '-');
+        line("mystic artes", report.mystic, '-');
+        line("lost to the opponent", report.robbed, '-');
+        const double ready = report.ready_at / kFramesPerSecond;
+        logInfo("METER: player {} in {:.0f} s: {} TP{}, now {}; {} TP {}; held back from the game {}x {}", player + 1u,
+                report.frames / kFramesPerSecond, report.started, text, g_meters[player].tp(), kMysticArteTp,
+                report.ready_at != 0u ? std::format("after {:.0f} s", ready) : std::string("not reached"),
+                report.held_back.times, SuperMeter::inTp(report.held_back.quarters));
+    }
 }
 
 // What an unblocked hit of `player` does to their chase. Caller holds g_mutex.
@@ -1660,6 +2803,24 @@ static void hitInChase(const std::uint8_t* base, std::uint32_t player, std::uint
     g_duel.flight[1u - player] = {.by = *by, .direction = direction, .done = 0.0f, .on = true, .stays = by->stays()};
 }
 
+// Whether `actor` does not recover after this hit of an arte, which knocks them down or throws them straight up.
+static bool endsRecovery(const std::uint8_t* base, std::uint32_t actor, std::uint32_t hit) {
+    constexpr std::uint32_t kPush = 0x10u, kLift = 0x14u, kReaction = 0x20u, kHitRecord = 0x38u;
+    const std::uint32_t record = tox2Read32(base, hit + 0xacu), reaction = tox2Read32(base, record + kReaction);
+    const bool in_air = !standsOnGround(base, actor) || isOnGround(tox2Read32(base, actor + kAction));
+    float lift = numberAt(base, record + kLift);
+    if (throwsStraightUp(reaction, numberAt(base, record + kPush), lift)) return true;
+    if (in_air && isYuri(base, tox2Read32(base, hit + 0x14u))) {
+        // Some of his hits have another speed for whoever is in the air, see tox2YuriAirHit(). One that brings the
+        // opponent to a height holds them there, even where that is further down.
+        if (const std::optional<AirHit> air = yuriAirHit(tox2Read32(base, hit + kHitRecord)))
+            lift = air->level ? 0.0f : air->lift;
+    }
+    return knocksDown(reaction, lift, in_air);
+}
+
+static std::optional<BurstElement> burstOffered(const std::uint8_t* base, std::uint32_t player);
+
 void versusComboHit(std::uint8_t* base, std::uint32_t actor, std::uint32_t hit) {
     const std::lock_guard lock(g_mutex);
     const auto player = playerOf(actor);
@@ -1669,13 +2830,34 @@ void versusComboHit(std::uint8_t* base, std::uint32_t actor, std::uint32_t hit) 
     const bool arte = isArte(base, attack);
     const std::uint32_t attacker = tox2Read32(base, hit + 0x14u);
     // A hit that armor takes without a flinch has touched as well. What attacks pass through never gets here.
-    if (attacker == g_duel.actors[1u - *player]) g_duel.contact[1u - *player].touch(attack, blocked);
+    // Once they do not recover from a hit of an arte, the ones after it in the same use of it change nothing about that:
+    // some slam an opponent down out of the air and then push them away (RaeveinFG, 2026-12-29). A wave or a spell can
+    // still hit when the attacker does something else.
+    const bool same_use = attack == g_duel.struck_by[*player] && (attack != tox2Read32(base, attacker + kAttack) ||
+                                                                  g_duel.contact[1u - *player].hasHit());
+    if (attacker == g_duel.actors[1u - *player]) {
+        g_duel.contact[1u - *player].touch(attack, blocked);
+        const std::uint32_t attacker = g_duel.actors[1u - *player];
+        const tox2::GuestFighter* const by = guestOf(base, attacker);
+        if (by != nullptr && by->isYuri() && !blocked && attack == tox2Read32(base, attacker + kAttack)) {
+            g_duel.burst_window[1u - *player].hit(tox2::ludgerNumber(attack));
+            // Whoever is thrown up asks for the recovery one frame later, before followBurst() has seen this hit.
+            g_duel.burst_offered[1u - *player] = burstOffered(base, 1u - *player).has_value();
+        }
+        if (isYuri(base, attacker) && tox2::ExtraJabs::counts(tox2::ludgerNumber(attack)))
+            g_duel.extra_jabs[1u - *player].touch();
+        g_duel.wolf[1u - *player].landed = true;
+    }
     if (tox2Read8(base, hit + 0x64u) != 0u) return;  // the actor did not flinch
-    g_duel.on[*player].hit(attack, arte, blocked, isLimitless(base, attacker, attack));
+    g_duel.struck_by[*player] = arte && !blocked && (same_use || endsRecovery(base, actor, hit)) ? attack : 0u;
+    const bool fills = !arte || !g_duel.on[*player].arteUsed(attack);  // an arte only once in a combo
+    const bool extra_pickup = takesExtraPickup(base, actor, hit);
+    if (extra_pickup) payForPickup(base, 1u - *player, attack);
+    g_duel.on[*player].hit(attack, arte, blocked, extra_pickup);
     if (arte && !blocked && attacker == g_duel.actors[1u - *player]) g_duel.chase[1u - *player].arteHit(attack);
     // The hook has two hit volumes; the second one does not start the spin again. Any other hit ends it.
     const YuriHit kind = yuriHitOf(base, hit);
-    if (!tox2::yuriTurns(kind)) {
+    if (!tox2::yuriTurns(kind, !standsOnGround(base, actor))) {
         g_duel.spin[*player].reset();
     } else if (!g_duel.spin[*player] || g_duel.spin[*player]->frame > 6u) {
         const float from = facing(base, actor);
@@ -1687,8 +2869,18 @@ void versusComboHit(std::uint8_t* base, std::uint32_t actor, std::uint32_t hit) 
         logInfo("PVP: attack {:#x} hit in frame {}, a step can cancel it", attack,
                 tox2Read32(base, attacker + kActionFrame));
     }
-    if (!arte && attacker == g_duel.actors[1u - *player])
-        giveVersusTp(base, attacker, blocked ? kTpNormalBlockPermille : kTpNormalHitPermille);
+    // A heavy arte is paid for with TP and brings none, neither by its hits nor by a hard knockdown, and so is a mystic
+    // arte.
+    const bool heavy = arte && attacker == g_duel.actors[1u - *player] &&
+                       (meterPrice(base, attacker, attack) != 0u || mysticRules(attack) != nullptr);
+    if (!blocked) g_duel.hit_by_heavy[*player] = heavy;
+    if (fills && !heavy && attacker == g_duel.actors[1u - *player]) {
+        const MeterSource hits = arte ? MeterSource::Arte : MeterSource::Hit;
+        const MeterSource is_blocked = arte ? MeterSource::BlockedArte : MeterSource::BlockedHit;
+        fillMeter(base, 1u - *player, blocked ? is_blocked : hits);
+    }
+    if (!blocked && attacker == g_duel.actors[1u - *player])
+        fillMeter(base, *player, MeterSource::BeingHit, g_duel.on[*player].hits());
     if (!blocked && attacker == g_duel.actors[1u - *player] && hasChase(base, attacker))
         hitInChase(base, 1u - *player, tox2::ludgerNumber(attack));
 }
@@ -1740,6 +2932,225 @@ FighterMoment versusMoment(std::uint32_t index) {
     return index < g_duel.moments.size() ? g_duel.moments[index] : FighterMoment{};
 }
 
+// Follows the button of Yuri's extra pickup, once per frame.
+static void followPickup(const std::uint8_t* base, std::uint32_t player, std::uint32_t action) {
+    constexpr std::uint32_t kPressed = 0x350u;  // what the last press asks for, 0 for nothing
+    const std::uint32_t actor = g_duel.actors[player];
+    const GuestFighter* const guest = guestOf(base, actor);
+    if (guest == nullptr || !guest->isYuri()) {
+        g_duel.pickup[player] = {};
+        return;
+    }
+    g_duel.pickup[player].frame(holdsPickup(player), tox2Read32(base, actor + kPressed) != 0u || runsUp(action),
+                                isAttacking(action), g_duel.contact[player].began(), tox2Read32(base, actor + kAttack));
+}
+
+// The burst that a press of R2 brings Yuri in this frame, if he can pay it.
+static std::optional<BurstElement> burstOffered(const std::uint8_t* base, std::uint32_t player) {
+    const std::uint32_t actor = g_duel.actors[player];
+    const auto element = g_duel.burst_window[player].element();
+    if (!element || hadBurst(player) || !g_duel.burst_rest[player].over() ||
+        isKnockedOut(base, g_duel.actors[1u - player]) || tox2MysticSceneRuns(base))
+        return std::nullopt;
+    const std::uint32_t burst = yuriBurst(*element);
+    if (burst == 0u || arteRow(base, burst) == 0u) return std::nullopt;
+    const bool pays = g_meters[player].pays(g_duel.tension[player].burstTp()) &&
+                      tox2Read32(base, tox2Read32(base, actor + kStatus) + kAcNow) != 0u;
+    return pays ? element : std::nullopt;
+}
+
+// Has the opponent of `player`, whose burst is about to come, fall on if they recover in the air. They were at it for
+// some twenty frames already when it began, landed in the middle of it and blocked the rest of its hits.
+static void takeBackRecovery(std::uint8_t* base, std::uint32_t player) {
+    constexpr std::uint32_t kReaction = 0x3e4u, kLaunches = 3u, kRecovery = 0x1cu;
+    constexpr std::uint32_t kNextAction = 0x1cu, kNextIsNew = 0x28u;
+    const std::uint32_t actor = g_duel.actors[1u - player];
+    if (tox2Read32(base, actor + kAction) != kRecovery || standsOnGround(base, actor)) return;
+    tox2Write32(base, actor + kReaction, kLaunches);
+    tox2Write32(base, actor + kNextAction, static_cast<std::uint32_t>(ActorAction::Launched));
+    base[actor + kNextIsNew] = 1u;
+    logInfo("BURST: player {} does not recover any more", 2u - player);
+}
+
+// Follows the arte button of a player, and Yuri's R2, his Tension and his glyph on the opponent, once per frame.
+static void followBurst(std::uint8_t* base, std::uint32_t player) {
+    const std::uint32_t actor = g_duel.actors[player];
+    const GuestFighter* const guest = guestOf(base, actor);
+    const std::uint32_t action = tox2Read32(base, actor + kAction);
+    const std::uint32_t running = isAttacking(action) ? tox2Read32(base, actor + kAttack) : 0u;
+    if (guest == nullptr || !guest->isYuri()) {
+        g_duel.burst[player] = {};
+        g_duel.tension[player] = {};
+        // Which of the game's artes a mystic arte may follow is known only near their end (kMayFollow). For a scene the
+        // button may stay down from the arte before it on, as in the guest's own game.
+        const bool held = guest != nullptr && sceneOf(base, actor) ? keepsArte(player) : holdsArte(player);
+        g_duel.mystic_hold[player].frame(held, running != 0u);
+        g_duel.burst_sign[player] = {};
+        g_duel.burst_window[player] = {};
+        g_duel.burst_rest[player] = {};
+        g_duel.burst_offered[player] = false;
+        return;
+    }
+    const bool was_tense = g_duel.tension[player].on(), asked = g_duel.burst[player].asks();
+    g_duel.tension[player].frame(g_duel.on[1u - player].hits());
+    g_duel.burst_rest[player].frame(isYuriBurst(running));
+    BurstWindow& window = g_duel.burst_window[player];
+    window.frame(running != 0u ? ludgerNumber(running) : 0u, canJump(action), g_duel.on[1u - player].hits() != 0u);
+    g_duel.burst[player].frame(holdsR2(player), holdsArte(player),
+                               window.element().has_value() && g_duel.burst_rest[player].over(),
+                               window.after() || burstMayCome(g_duel.lets_go_on[player]));
+    g_duel.mystic_hold[player].frame(holdsArte(player), tierOf(ludgerNumber(running)) == ArteTier::Arcane);
+    g_duel.burst_sign[player].frame(burstOffered(base, player), isYuriBurst(running));
+    if (g_duel.tension[player].on() != was_tense)
+        logInfo("BURST: Tension of player {} {}", player + 1u, was_tense ? "is over" : "starts");
+    if (g_duel.burst[player].asks() && !asked)
+        logInfo("BURST: player {} presses R2 in frame {} of attack {:#x}", player + 1u,
+                tox2Read32(base, actor + kActionFrame), running);
+    g_duel.burst_offered[player] = burstOffered(base, player).has_value();
+    if (g_duel.burst_offered[player] && g_duel.burst[player].asks()) takeBackRecovery(base, player);
+}
+
+static void followWolf(const std::uint8_t* base, std::uint32_t player) {
+    SavageWolf& wolf = g_duel.wolf[player];
+    const std::uint32_t actor = g_duel.actors[player];
+    if (!isAttacking(tox2Read32(base, actor + kAction)) || !isGuestMystic(tox2Read32(base, actor + kAttack))) {
+        wolf = {};
+        return;
+    }
+    const std::uint32_t taps = wolf.taps.taps();
+    wolf.due = false;
+    const auto way = wolfWayOf(base, actor);
+    wolf.taps.frame(holdsAttack(player), std::exchange(wolf.landed, false), way ? way->taps : tox2::WolfTapRule{});
+    if (wolf.taps.taps() != taps) logInfo("MYSTIC: player {} gets strike {} more", player + 1u, taps + 1u);
+}
+
+// Keeps `player` where they are, or where a burst draws them, in the middle of whatever they do, while the other one's
+// burst or mystic arte begins. When it is over they go on as if no time had passed.
+static void standStill(std::uint8_t* base, std::uint32_t player) {
+    constexpr std::uint32_t kMotion = 0x25cu;
+    Standing& standing = g_duel.standing[player];
+    if (!standing.stands()) return;
+    const std::uint32_t actor = g_duel.actors[player], other = g_duel.actors[1u - player];
+    const bool begins = isAttacking(tox2Read32(base, other + kAction));
+    if (!begins || isKnockedOut(base, actor)) {
+        standing = {};
+        return;
+    }
+    // A wave or the like that was still on its way has hit them: they stand still in that.
+    const std::uint32_t action = tox2Read32(base, actor + kAction), frame = tox2Read32(base, actor + kActionFrame);
+    if (action != standing.action || frame < standing.frame) {
+        standing.action = action;
+        standing.frame = frame;
+        standing.seconds = numberAt(base, actor + kActionSeconds);
+    }
+    if (standing.pull) {
+        if (!standing.pull->frame(tox2Read32(base, other + kMotion))) {
+            standing.pull.reset();
+        } else {
+            const BurstPull::Place now = standing.pull->now();
+            standing.place = {numberAt(base, other + kPlace) + now.from_him[0],
+                              numberAt(base, actor + kGroundHeight) + now.height,
+                              numberAt(base, other + kPlace + 8u) + now.from_him[1]};
+        }
+    } else {
+        --standing.left;
+    }
+    putTo(base, actor, standing.place);
+    for (std::uint32_t i = 0; i < 3u; ++i)
+        tox2Write32(base, actor + kSpeed + i * 4u, std::bit_cast<std::uint32_t>(standing.speed[i]));
+    tox2Write32(base, actor + kActionFrame, standing.frame);
+    tox2Write32(base, actor + kActionSeconds, std::bit_cast<std::uint32_t>(standing.seconds));
+}
+
+// Notes the arte that `player` has just begun. The moves of a chase have no name to show.
+static void noteArteCall(const std::uint8_t* base, std::uint32_t player) {
+    constexpr std::uint32_t kSystemMove = 13u;
+    const std::uint32_t actor = g_duel.actors[player], attack = tox2Read32(base, actor + kAttack);
+    const std::uint32_t kind = kindOf(base, attack).value_or(kSystemMove);
+    if (kind <= kStrongAttack || kind == kSystemMove) return;
+    for (const ChaseMove move : {ChaseMove::Warp, ChaseMove::Finisher, ChaseMove::Launch}) {
+        if (attack == chaseMove(base, actor, move)) return;
+    }
+    g_duel.calls[player].begins(ludgerNumber(attack), movesByDpad(base, actor, player) && g_duel.by_motion[player]);
+}
+
+ArteCall versusArteCall(std::uint32_t player) {
+    const std::lock_guard lock(g_mutex);
+    return player < g_duel.calls.size() && pvpLocalVsDuel() ? g_duel.calls[player] : ArteCall{};
+}
+
+static void logMysticScene(const std::uint8_t* base, bool begins) {
+    std::string players;
+    for (std::uint32_t i = 0; i < 2u; ++i) {
+        const std::uint32_t actor = g_duel.actors[i], status = tox2Read32(base, actor + kStatus);
+        players += std::format(", player {} at {:.0f} {:.0f} with {} HP, {} TP, {} AC", i + 1u,
+                               std::bit_cast<float>(tox2Read32(base, actor + 0xe8u)),
+                               std::bit_cast<float>(tox2Read32(base, actor + 0xf0u)), tox2Read32(base, status + 0x10u),
+                               tox2Read32(base, status + kTpNow), tox2Read32(base, status + kAcNow));
+    }
+    logInfo("MYSTIC: the scene {}{}", begins ? "begins" : "is over", players);
+}
+
+// The mystic arte that was for `player` is over: they are down from now on, or fall. For whoever has been lying since a
+// hit in the middle of the scene only the time of it begins anew, or they would get up as soon as the fight goes on.
+// The action itself would begin with the landing, which has been seen already.
+static void knockDownAfterScene(std::uint8_t* base, std::uint32_t player) {
+    constexpr std::uint32_t kNextAction = 0x1cu, kNextIsNew = 0x28u;
+    const std::uint32_t actor = g_duel.actors[player], action = tox2Read32(base, actor + kAction);
+    if (isKnockedOut(base, actor)) return;
+    g_duel.on[player].knockDown();
+    if (isAction(action, ActorAction::Launched)) {
+        forgetRecovery(base, actor);
+    } else if (isAction(action, ActorAction::LyingDown)) {
+        tox2Write32(base, actor + kActionFrame, 0u);
+        tox2Write32(base, actor + kActionSeconds, 0u);
+    } else {
+        tox2Write32(base, actor + kNextAction, static_cast<std::uint32_t>(ActorAction::LyingDown));
+        base[actor + kNextIsNew] = 1u;
+    }
+    logInfo("MYSTIC: hard knockdown on player {}, out of action {:#x} in frame {}", player + 1u, action,
+            tox2Read32(base, actor + kActionFrame));
+}
+
+// A mystic arte can end before it gets to its scene. Then whoever it was for may recover again.
+static void forgetSceneThatNeverCame(const std::uint8_t* base) {
+    constexpr std::uint32_t kStarts = 10u;  // so many frames may pass between the press and the arte
+    if (!g_duel.scene_for || g_duel.scene) return;
+    const std::uint32_t attacker = g_duel.actors[1u - *g_duel.scene_for];
+    const bool runs = isAttacking(tox2Read32(base, attacker + kAction)) &&
+                      mysticRules(tox2Read32(base, attacker + kAttack)) != nullptr;
+    g_duel.scene_late = runs ? 0u : g_duel.scene_late + 1u;
+    if (g_duel.scene_late > kStarts) g_duel.scene_for.reset();
+}
+
+// A scene has begun, or it is over: then both are put back to where they fought.
+static void followScene(std::uint8_t* base, bool begins) {
+    constexpr std::uint32_t kJumps = 3u;
+    logMysticScene(base, begins);
+    auto& before = g_duel.before_scene;
+    if (begins) {
+        for (std::uint32_t i = 0; i < 2u; ++i)
+            if (mysticRules(tox2Read32(base, g_duel.actors[i] + kAttack)) != nullptr) g_duel.scene_for = 1u - i;
+        g_duel.scene_of_wolf = g_wolf_runs;
+        for (std::uint32_t i = 0; i < 2u; ++i)
+            before[i] = {numberAt(base, g_duel.actors[i] + kPlace), numberAt(base, g_duel.actors[i] + kGroundHeight),
+                         numberAt(base, g_duel.actors[i] + kPlace + 8u)};
+        return;
+    }
+    if (const auto player = std::exchange(g_duel.scene_for, std::nullopt)) knockDownAfterScene(base, *player);
+    if (g_duel.scene_of_wolf && !kSavageWolfEndsApart) {
+        g_duel.camera_jumps = kJumps;
+        return;
+    }
+    const auto places = placesAfterScene({before[0][0], before[0][2]}, {before[1][0], before[1][2]});
+    for (std::uint32_t i = 0; i < 2u; ++i) {
+        const std::array<float, 2>&here = places[i], &there = places[1u - i];
+        putTo(base, g_duel.actors[i], {here[0], before[i][1], here[1]});
+        setFacing(base, g_duel.actors[i], facingAlong(there[0] - here[0], there[1] - here[1]));
+    }
+    g_duel.camera_jumps = kJumps;
+}
+
 void versusComboFrame(std::uint8_t* base, std::uint32_t player1, std::uint32_t player2) {
     const std::lock_guard lock(g_mutex);
     const std::array<std::uint32_t, 2> actors{player1, player2};
@@ -1747,13 +3158,52 @@ void versusComboFrame(std::uint8_t* base, std::uint32_t player1, std::uint32_t p
         g_duel = Duel{};
         g_duel.actors = actors;
     }
-    if (player1 == 0u || player2 == 0u) return;
+    // Where the bodies did not push each other in the last frame, nothing has ended it yet.
+    for (std::size_t i = 0; i < 2u; ++i) endThrownTurn(base, i);
+    g_wolf_runs = std::ranges::any_of(actors, [&](std::uint32_t actor) {
+        return actor != 0u && isAttacking(tox2Read32(base, actor + kAction)) &&
+               isGuestMystic(tox2Read32(base, actor + kAttack));
+    });
+    const bool scene = player1 != 0u && player2 != 0u && tox2MysticSceneRuns(base);
+    g_scene_shown = scene;
+    if (player1 == 0u || player2 == 0u) {
+        g_dark_field = {};
+        return;
+    }
+    g_dark_field.frame(std::ranges::any_of(actors, [&](std::uint32_t actor) {
+        const std::uint32_t attack = tox2Read32(base, actor + kAttack);
+        if (!isAttacking(tox2Read32(base, actor + kAction))) return false;
+        // The scene of a mystic arte does not show the map at all.
+        return (isGuestMystic(attack) && !sceneOf(base, actor)) || (DarkField::kForBursts && isYuriBurst(attack));
+    }));
+    if (g_duel.camera_jumps != 0u) --g_duel.camera_jumps;
+    if (!g_wolf_runs) {
+        // Nothing of the arte is seen any more when its last frame is over but what fades over the fight.
+        const float shown = g_cut_in + 1.0f;
+        g_cut_in = shown > g_cut_in_fades - kFadesAfter && shown < g_cut_in_fades ? shown : -1.0f;
+        g_wolf_felled = false;
+        g_scene_look = {};
+        setPictureLook(g_cast_look.frame(scene));
+    }
+    for (std::uint32_t j = 0; j < 2u; ++j) {
+        const bool may_follow = (tox2Read32(base, actors[j] + kAttackFlags) & kMayFollow) != 0u;
+        if (may_follow && !g_duel.may_follow[j])
+            logInfo("MYSTIC: one may follow attack {:#x} of player {} in frame {}, with {} TP",
+                    tox2Read32(base, actors[j] + kAttack), j + 1u, tox2Read32(base, actors[j] + kActionFrame),
+                    g_meters[j].tp());
+        g_duel.may_follow[j] = may_follow;
+    }
+    if (scene != std::exchange(g_duel.scene, scene)) followScene(base, scene);
+    forgetSceneThatNeverCame(base);
+    ++g_duel.frames;
     for (std::uint32_t j = 0; j < 2u; j++) {
         followString(base, actors[j], g_duel.strings[j]);
         const std::uint32_t action = tox2Read32(base, actors[j] + kAction);
         const std::uint32_t frame = tox2Read32(base, actors[j] + kActionFrame);
+        g_duel.since_attack[j] = isAttacking(action) ? 0u : std::min(g_duel.since_attack[j] + 1u, kLongAgo);
+        payForStep(base, j);
         // Everybody else keeps the steps of the game, towards the opponent and away from them.
-        if (dpadControls(base, actors[j])) {
+        if (movesByDpad(base, actors[j], j)) {
             g_duel.dash[j].frame(action, frame);
             g_duel.step[j] = {};
         } else {
@@ -1763,19 +3213,26 @@ void versusComboFrame(std::uint8_t* base, std::uint32_t player1, std::uint32_t p
         }
         g_duel.out_of_miss[j].frame(action, frame, g_duel.basic[j] && g_duel.contact[j].missed());
         g_duel.contact[j].frame(action, frame, tox2Read32(base, actors[j] + kAttack));
+        g_duel.extra_jabs[j].frame(g_duel.contact[j].began(), tox2::holdsAttack(j));
+        g_duel.calls[j].frame(isAttacking(action) && !g_duel.contact[j].began());
+        if (g_duel.contact[j].began()) noteArteCall(base, j);
+        followPickup(base, j, action);
+        followBurst(base, j);
+        followWolf(base, j);
         g_duel.basic[j] = g_duel.contact[j].missed() && isBasic(base, actors[j]);
         forgetEarlyPress(base, actors[j], g_duel.contact[j]);
         const bool charges = isAttacking(action) && tox2Read32(base, actors[j] + kAttack) == kAlvinCharge;
         g_duel.charge[j].frame(charges, letsNoStepOut(base, actors[j], g_duel.contact[j]));
         g_duel.moments[j] = momentOf(base, actors[j], g_duel.strings[j].string);
-        applyAttackSpeed(base, actors[j], g_duel.speed[j]);
+        standStill(base, j);
+        applyAttackSpeed(base, actors[j], g_duel.speed[j], g_duel.standing[j].stands());
         readStepInput(base, actors[j]);
         speedUpCharge(base, actors[j], g_duel.charge_wait[j], g_duel.charge_wait[1u - j].script);
         endSpentEffects(base, actors[j], g_duel.effect_hits[j]);
         renewArmor(base, actors[j], g_duel.armor[j]);
     }
     for (std::uint32_t j = 0; j < 2u; j++) {
-        spinPlayer(base, actors[j], g_duel.spin[j]);
+        if (!g_duel.standing[j].stands()) spinPlayer(base, actors[j], g_duel.spin[j]);
         turnAfterRun(base, actors[j], actors[1u - j]);
         aimDash(base, actors[j], j);
         if (!g_duel.on[j].untouchable()) pullOpponent(base, actors[1u - j], actors[j], g_duel.pull_centre[j]);
@@ -1786,19 +3243,34 @@ void versusComboFrame(std::uint8_t* base, std::uint32_t player1, std::uint32_t p
     for (std::uint32_t j = 0; j < 2u; j++) {
         if (hasGauge(base, actors[j])) {
             TcGauge& gauge = g_duel.tc[j];
+            const Footwork feet = feetOf(base, actors[j], actors[1u - j], g_duel.stood[j]);
+            // What brings AC back in threads.cpp: not attacking, pressing a blocking opponent or blocking in the air.
+            const bool earns = !(kAcWaitsForMysticArte && scene) && !isAttacking(actions[j]) &&
+                               !blocksInAir(actions[j], standsOnGround(base, actors[j])) &&
+                               !isAction(actions[1u - j], ActorAction::BlockingHit);
             if (pvpTraining() && trainingMaxAc() == 0u) gauge.start();  // Training's endless AC
-            gauge.frame(tcRests(actions[j]), !isReacting(actions[1u - j]));
+            if (pvpTraining() && trainingInstantAc() && earns) gauge.refill();
+            gauge.frame(tcRests(actions[j]), !isReacting(actions[1u - j]), earns, feet);
             if (gauge.chimes()) g_duel.chime[j] = true;
         }
         if (!isAction(actions[j], ActorAction::Attack)) g_duel.step_cancel[j] = false;
         const std::uint32_t attacker = 1u - j;
+        if (!isReacting(actions[j]))
+            g_duel.fell[j] = false;
+        else if (!standsOnGround(base, actors[j]))
+            g_duel.fell[j] = true;
         const bool was_hard = g_duel.on[j].untouchable();
         if (g_duel.on[j].frame(actions[j], actions[attacker])) {
-            ++g_duel.bonus_ac[attacker];
-            giveVersusTp(base, actors[attacker], kTpHardKnockdownPermille);
+            if (!(kAcWaitsForMysticArte && scene)) ++g_duel.bonus_ac[attacker];
+            if (!g_duel.hit_by_heavy[j]) fillMeter(base, attacker, MeterSource::HardKnockdown);
         }
-        if (g_duel.on[j].untouchable() != was_hard)
-            logInfo("PVP: hard knockdown on player {} {}", j + 1u, was_hard ? "over" : "starts");
+        const bool is_hard = g_duel.on[j].untouchable();
+        if (!is_hard)
+            g_duel.down_by_burst[j] = false;
+        else if (!was_hard)
+            g_duel.down_by_burst[j] = kBurstReachesItsKnockdown && isAttacking(actions[attacker]) &&
+                                      (isYuriBurst(tox2Read32(base, actors[attacker] + kAttack)) || g_wolf_runs);
+        if (is_hard != was_hard) logInfo("PVP: hard knockdown on player {} {}", j + 1u, was_hard ? "over" : "starts");
     }
 }
 
@@ -1807,17 +3279,40 @@ void setMissHoldsGuard(bool holds) { g_miss_holds_guard = holds; }
 void setBlockHoldsGuard(bool holds) { g_block_holds_guard = holds; }
 
 void resetChaseLinks() {
+    // Before the first round of a match, and at every reset in Training, the meters start afresh as well.
+    if (pvpTraining() || pvpScore(0) + pvpScore(1) == 0u) startMeters();
     const std::lock_guard lock(g_mutex);
     for (ChaseLink& chase : g_duel.chase) chase.reset();
+    g_duel.on = {};  // the game counts its hits anew, and the artes from before would bring a mark without one
+    g_duel.scene_for.reset();
+    g_duel.struck_by = {};
     g_duel.flight = {};
     g_duel.tc = {};
     g_duel.chime = {};
+    g_duel.calls = {};
+    g_duel.burst_rest = {};
 }
 
 bool versusHasGauge(const std::uint8_t* base, std::uint32_t actor) {
     const std::lock_guard lock(g_mutex);
     return playerOf(actor) && hasGauge(base, actor);
 }
+
+bool mysticSceneShown() { return g_scene_shown; }
+
+std::uint32_t cutInScene() { return g_cut_in_scene; }
+
+std::size_t cutInGuest() { return g_cut_in_guest; }
+
+PictureLook pictureLookNow() {
+    // Nothing takes the look away when the fight ends in the middle of the arte, so it needs a frame of the fight that
+    // is not older than this.
+    constexpr std::chrono::milliseconds kLasts{500};
+    const std::lock_guard lock(g_picture_look_mutex);
+    return std::chrono::steady_clock::now() - g_picture_look_at < kLasts ? g_picture_look : PictureLook{};
+}
+
+float cutInFrame() { return g_cut_in; }
 
 std::optional<VersusGauge> versusGauge(const std::uint8_t* base, std::uint32_t actor) {
     const std::lock_guard lock(g_mutex);
@@ -1830,9 +3325,21 @@ std::optional<VersusGauge> versusGauge(const std::uint8_t* base, std::uint32_t a
                     .ready = chase.ready(), .waited = chase.waited(), .mark = chase.marked(), .link = chase.running()}};
 }
 
+std::optional<BurstRest> versusBurstRest(std::uint32_t actor) {
+    const std::lock_guard lock(g_mutex);
+    const auto player = playerOf(actor);
+    if (!player || !g_duel.burst_rest[*player].last()) return std::nullopt;
+    return g_duel.burst_rest[*player];
+}
+
 std::uint32_t takeVersusBonusAc(std::uint32_t index) {
     const std::lock_guard lock(g_mutex);
     return std::exchange(g_duel.bonus_ac[index], 0u);
+}
+
+std::uint32_t takeOtherAcSpent(std::uint32_t index) {
+    const std::lock_guard lock(g_mutex);
+    return std::exchange(g_duel.other_ac[index], 0u);
 }
 
 bool takeVersusCrit(std::uint32_t index) {

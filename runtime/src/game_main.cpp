@@ -38,6 +38,7 @@
 #include "core/dispatch.h"
 #include "core/elf_loader.h"
 #include "core/fatal.h"
+#include "core/fighter_packages.h"
 #include "core/game_mode.h"
 #include "core/guest_dump.h"
 #include "core/guest_memory.h"
@@ -77,6 +78,7 @@
 #include "overlay/overlay_sources.h"
 #include "overlay/overlay_stack.h"
 #include "overlay/save_dialog_overlay.h"
+#include "overlay/start_screen.h"
 #include "overlay/ui_font.h"
 #include "render/render_scale.h"
 #include "render/shader_compiler.h"
@@ -87,6 +89,7 @@
 #include "spu/spu_capture.h"
 #include "spu/spu_census.h"
 #include "spu/spu_thread.h"
+#include "tox2/versus_combo.h"
 
 namespace {
 
@@ -156,6 +159,7 @@ public:
         overlays_.add(save_overlay_.get());
         overlays_.add(overlay_.get());
         renderer_->setPresentOverlay(overlay_ || save_overlay_ ? &overlays_ : nullptr);
+        renderer_->setPictureLook(tox2::pictureLookNow);
     }
 
     ~VulkanExecutor() override {
@@ -735,6 +739,38 @@ void applyBuildDirDefaults(tox2::VfsLayout& layout) {
     }
 }
 
+// Where the fighter files are: next to the program, else next to its folder, where the game has "hdd".
+std::filesystem::path fighterFolder() {
+    if (const char* given = std::getenv("TOX2_MODS")) return given;  // NOLINT(concurrency-mt-unsafe): only read
+    std::error_code ec;
+    const std::filesystem::path here = std::filesystem::absolute(tox2::kFighterFolder, ec);
+    if (std::filesystem::is_directory(here, ec)) return here;
+    return tox2::executableDirectory().parent_path() / tox2::kFighterFolder;
+}
+
+// The files in "mods", and their costume packs as files of the game's DLC folder. `layout` is the one that is installed
+// already: the disc's PARAM.SFO says which release this is.
+void addFighterPackages(tox2::VfsLayout layout) {
+    bool read_only = false;
+    std::string game_id;
+    if (const auto path = tox2::resolveGuestPath("/dev_bdvd/PS3_GAME/PARAM.SFO", read_only)) {
+        if (const auto sfo = tox2::readParamSfoFile(*path)) {
+            if (const auto id = sfo->strings.find("TITLE_ID"); id != sfo->strings.end()) game_id = id->second;
+        }
+    }
+    tox2::loadFighterPackages(fighterFolder(), game_id);
+    if (!tox2::fighterPacksBelongTo(game_id)) return;
+    for (const tox2::FighterPackage& fighter : tox2::fighterPackages().ready) {
+        for (const std::uint32_t pack : fighter.packs) {
+            for (const char* name : {"FILEHEADER.EDAT", "TLFILE.EDAT"}) {
+                layout.files.push_back({.guest = std::format("/dev_hdd0/game/{}/USRDIR/{}/{}", game_id, pack, name),
+                                        .host = fighter.pack(pack) / name});
+            }
+        }
+    }
+    tox2::configureVfs(std::move(layout));
+}
+
 // --save-dialog. The interactive dialog needs the window to draw in and a pad that reads host input to answer it.
 // A --pad-script presses buttons by itself, so it only removes the default; an explicit "window" is honoured with one.
 void installSaveDialogDriver(const tox2::GameOptions& opt) {
@@ -808,15 +844,19 @@ int main(int argc, char** argv) {
                       cwd_ec.message());
     }
 
-    // Vanilla or Versus: --mode (or "mode" in config.json) decides, else the start screen in the game window asks.
-    // A run without a window (tests, tools) is never asked and stays Versus.
+    // Every start is the story game (Vanilla), with a hint that says where Versus is. --mode (or "mode" in config.json)
+    // decides without the hint. A run without a window (tests, tools) stays Versus.
     if (const std::optional<tox2::GameMode> given = tox2::parseGameMode(opt.mode)) {
-        tox2::setGameMode(*given);
+        tox2::fixGameMode(*given);
         tox2::logInfo("tox2: game mode: {}", tox2::versusMode() ? "Versus" : "Vanilla");
     } else if (opt.window) {
-        tox2::leaveGameModeOpen();
-        tox2::logInfo("tox2: game mode: asked on the start screen");
+        tox2::setGameMode(tox2::GameMode::Vanilla);
+        tox2::startHint().ask();
+        tox2::logInfo("tox2: game mode: Vanilla, with the hint at the start");
     }
+    // Cross confirms and Circle goes back everywhere outside of a running fight, in the story as in Versus (RaeveinFG,
+    // 2026-12-26).
+    tox2::setEnterButtonAssign(tox2::EnterButtonAssign::Cross);
 
     std::error_code ec;
     tox2::VfsCliOptions cli;
@@ -886,7 +926,8 @@ int main(int argc, char** argv) {
         return static_cast<int>(tox2::ExitCode::LoadError);
     }
     applyBuildDirDefaults(*layout);
-    tox2::configureVfs(std::move(*layout));
+    tox2::configureVfs(*layout);
+    addFighterPackages(std::move(*layout));
 
     std::filesystem::path elf_path = opt.elf;
     if (opt.elf.empty()) {

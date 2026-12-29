@@ -55,21 +55,23 @@ void setRtcLocalOffsetMinutes(std::optional<std::int32_t> minutes);
 // entry opens. In Versus the dialog is the Versus menu.
 std::span<const HleEntry> cellNetCtlHandlers();
 
-// True while the game waits on the network start dialog in Versus: the overlay shows the Versus menu.
+// True while the game waits on the network start dialog and the overlay shows the Versus menu in its place.
 bool versusEntryRequested();
 
 // Closes the Versus menu; the game gets "not connected" and returns to the title. Any thread; ignored when no menu
 // is open.
 void answerVersusEntry();
 // Local VS without the save screen: the next cellSaveDataListLoad2 takes the save `dir_name` (for example
-// "BLJS10188_SAVE1_003") without showing the list or the confirmation. When no listed save has that name the list
+// "BLJS10188_SAVE1_003", see core/region.h) without showing the list or the confirmation. When no listed save has that name the list
 // shows as usual. One-shot; an empty name clears it. Any thread.
 void setNextLoadPick(std::string dir_name);
 // The directory name of the save the last ListLoad2 picked (by the player or by setNextLoadPick); empty before the
 // first. Any thread.
 std::string lastListLoadPick();
+// Whether the list of saves to load has been left without a pick since the last call. Any thread.
+bool takeLoadListLeft();
 
-// Whether there is a save of the game to load. Reads the folder; any thread.
+// Whether there is a save that the game's list offers to load, so no quick save. Reads the folder; any thread.
 bool gameSaveExists();
 
 // Forgets the dialog state. Intended for tests.

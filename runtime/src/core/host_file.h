@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -45,8 +46,8 @@ struct PathInfo {
 inline constexpr std::uint64_t kMaxTransferBytes = 0x40000000;
 
 // An open file; closed when destroyed. Windows opens with every share mode, so the guest can unlink
-// or reopen a file it still holds open; other systems have no such restriction. A path inside a mounted disc image
-// (disc_image.h) opens that file of the image, read-only.
+// or reopen a file it still holds open; other systems have no such restriction. A path inside a mounted disc image or
+// fighter file (disc_image.h) opens that file of the image, read-only.
 class File {
 public:
     File() = default;
@@ -84,6 +85,7 @@ private:
         std::vector<Extent> extents;
         std::uint64_t size = 0;
         std::uint64_t pos = 0;
+        std::shared_ptr<const std::vector<std::uint8_t>> bytes;  // instead of the extents, see ImageNode
     };
 
     explicit File(std::intptr_t native) : native_(native) {}

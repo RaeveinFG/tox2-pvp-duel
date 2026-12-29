@@ -3,8 +3,8 @@
 //
 // The title menu's Download Shop entry asks "Quit game and connect to PlayStation Store?" and, on Yes, opens the
 // network start dialog and waits for the system to report it finished. In Versus the dialog is the Versus menu
-// the overlay draws (versusEntryRequested / answerVersusEntry); in Vanilla it finishes at once. Either way the
-// result is a connection failure, so the game drops its store path and returns to the title.
+// the overlay draws (versusEntryRequested / answerVersusEntry); in Vanilla it finishes at once. Either way the result
+// is a connection failure, so the game drops its store path and returns to the title.
 
 #include <atomic>
 #include <cstdint>

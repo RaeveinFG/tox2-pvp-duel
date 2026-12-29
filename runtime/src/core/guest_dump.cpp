@@ -1054,11 +1054,15 @@ bool savingBlocked() {
 
 namespace {
 std::atomic<std::uint32_t> g_save_loads{0};
+std::atomic<bool> g_save_in_memory{false};
 }  // namespace
 
 std::uint32_t saveLoadCount() { return g_save_loads.load(); }
 
+void mapReached() { g_save_in_memory.store(true); }
+
 void saveLoaded() {
+    g_save_in_memory.store(false);
     g_save_loads.fetch_add(1);
     if (g_pvp_characters.load()) return;  // a load while on is caught by the level and weapon check when switching off
     g_records_unrestored.store(false);
@@ -1069,6 +1073,93 @@ void saveLoaded() {
     g_all_gear.store(false);  // the loaded bag is the save's own
     g_max_ac_changed.store(false);
     g_max_ac_forgotten.store(true);
+}
+
+namespace {
+
+struct Story {
+    std::uint32_t load = 0;  // saveLoadCount() of the save it belongs to
+    std::vector<std::uint8_t> records;
+    std::vector<std::uint8_t> items;
+    std::vector<std::uint32_t> party;
+    // Whether the trainer had changed something before.
+    bool records_unrestored = false;
+    bool records_touched = false;
+    bool items_touched = false;
+    bool all_gear = false;
+    std::vector<std::uint8_t> kept_items;
+};
+std::optional<Story> g_story;
+
+}  // namespace
+
+bool keepStory() {
+    if (g_story && g_story->load == saveLoadCount()) return true;
+    g_story.reset();
+    if (!g_save_in_memory.load()) return false;
+    const std::uint32_t items = itemTable();
+    const std::optional<std::vector<std::uint32_t>> party = readPartyList();
+    if (!allRecordsValid() || items == 0 || !party) return false;
+    const std::uint8_t* const table = process().memory.base() + items;
+    g_story = Story{.load = saveLoadCount(),
+                    .records = copyRecords(),
+                    .items = {table, table + kBuildItemBytes},
+                    .party = *party,
+                    .records_unrestored = g_records_unrestored.load(),
+                    .records_touched = g_records_touched,
+                    .items_touched = g_items_touched,
+                    .all_gear = g_all_gear.load(),
+                    .kept_items = g_kept_items};
+    logInfo("STORY: the save's characters, bag and party are kept");
+    return true;
+}
+
+void putStoryLooksBack() {
+    if (!g_story || g_story->load != saveLoadCount() || !allRecordsValid()) return;
+    for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+        const std::uint8_t* const own = g_story->records.data() + std::size_t{c - 1u} * kCharacterRecordCopyBytes;
+        std::memcpy(process().memory.base() + characterRecord(c) + kWorn, own + kWorn, g_first_look.size());
+    }
+}
+
+bool putStoryBack() {
+    if (!g_story || g_story->load != saveLoadCount()) {
+        g_story.reset();
+        return true;
+    }
+    if (pvpCharactersOn()) setPvpCharacters(false, {});
+    const std::uint32_t items = itemTable();
+    if (!allRecordsValid() || items == 0) {
+        logWarn("STORY: the characters or the bag are not there, nothing put back; saving stays blocked");
+        return false;
+    }
+    for (std::uint32_t c = 1; c <= kCharacterCount; c++) {
+        placeCharacterRecord(c, g_story->records.data() + std::size_t{c - 1u} * kCharacterRecordCopyBytes);
+    }
+    std::uint8_t* const table = process().memory.base() + items;
+    std::ranges::copy(g_story->items, table);
+    if (const auto now = readPartyList(); now && now->size() == g_story->party.size()) {
+        for (std::uint32_t position = 0; position < now->size(); ++position) {
+            if ((*now)[position] != g_story->party[position]) writePartyMember(position, g_story->party[position]);
+        }
+    }
+    if (copyRecords() != g_story->records || !std::ranges::equal(g_story->items, std::span(table, kBuildItemBytes)) ||
+        readPartyList() != g_story->party) {
+        logWarn("STORY: not everything is the save's again; saving stays blocked until a save is loaded");
+        return false;
+    }
+    g_records_unrestored.store(g_story->records_unrestored);
+    g_records_touched = g_story->records_touched;
+    g_items_touched = g_story->items_touched;
+    g_all_gear.store(g_story->all_gear);
+    g_kept_items = std::move(g_story->kept_items);
+    g_ludger_l1_lock.store(false);
+    // The rules would write the max AC of the last match's fighters back into these records.
+    g_max_ac_changed.store(false);
+    g_max_ac_forgotten.store(true);
+    g_story.reset();
+    logInfo("STORY: the save's characters, bag and party are back{}", savingBlocked() ? "" : ", saving works");
+    return true;
 }
 }  // namespace tox2
 

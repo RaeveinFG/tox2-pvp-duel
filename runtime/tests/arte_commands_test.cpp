@@ -740,6 +740,16 @@ void testExtraPlaces() {
     CHECK(plays(0, "252", PadButton::Square).has_value());
     for (int i = 0; i < CommandPad::kPressed; ++i) tox2::notePlayedPad(0, tox2::fightControlsPad(0, {}));
     CHECK(!tox2::extraArtes(0) && !tox2::arteByMotion(0));
+    // An arte on the arte button: the game sees nothing of it after the command, and still it counts as held.
+    controls.commands[1] = tox2::commandFromText("214a");
+    tox2::setFightControls(0, controls);
+    plays(0, "214", PadButton::Cross);
+    NetPad still{};
+    still.buttons = tox2::padButtonBit(PadButton::Cross);
+    for (int i = 0; i < 30; ++i) tox2::notePlayedPad(0, tox2::fightControlsPad(0, still));
+    CHECK(tox2::keepsArte(0) && !tox2::holdsArte(0));
+    tox2::notePlayedPad(0, tox2::fightControlsPad(0, {}));
+    CHECK(!tox2::keepsArte(0));
     // Neither free run nor somebody without these controls has any, wherever their stick is.
     NetPad runs = tox2::motionPad(tox2::kGamePlaces, true);
     runs.buttons |= tox2::padButtonBit(PadButton::L2);
@@ -752,6 +762,15 @@ void testExtraPlaces() {
     tox2::setFightControls(0, {});
     tox2::fightControlsPad(0, {});
     tox2::notePlayedPad(0, {});
+    // Somebody without these controls: the game gets the button as it is, and a stick that stands in the place of the
+    // sign for it is at rest.
+    NetPad down{};
+    down.buttons = tox2::padButtonBit(PadButton::Cross);
+    tox2::notePlayedPad(0, tox2::fightControlsPad(0, down));
+    CHECK(tox2::keepsArte(0) && tox2::holdsArte(0) && !tox2::keepsArte(2));
+    down = {.right_y = 0x7f};
+    tox2::notePlayedPad(0, tox2::fightControlsPad(0, down));
+    CHECK(!tox2::keepsArte(0) && tox2::fightControlsPad(0, down).right_y == 0x80);
 }
 
 // From the D-pad to the arte that the game finds, for every one of the twenty by its own motion.
@@ -819,6 +838,238 @@ void testThroughToTheGame() {
     tox2::setFightControls(1, {});
     tox2::fightControlsPad(1, {});
     tox2::notePlayedPad(1, {});
+    tox2::setSecondPlayerOnRight(true);
+}
+
+// The direction that a motion ended with can go up at any time after the button, and the button at any time as well.
+// For the game it is never a step, which would take the arte away while the fighter still runs up to the opponent.
+// Everything else that the player does with the direction stays.
+void testMotionLeavesNoStep() {
+    constexpr std::uint16_t kRun = tox2::padButtonBit(PadButton::L2), kGuard = tox2::padButtonBit(PadButton::Square);
+    // Frames after the press: the run up begins, sooner out of nothing than out of another attack, and it ends so many
+    // after that. Then the arte itself, and free again.
+    constexpr int kSoon = 2, kLate = 15, kRunUp = 25, kOver = 60;
+    const auto isFar = [](const NetPad& pad) {
+        const int x = static_cast<int>(pad.left_x) - 0x80, y = static_cast<int>(pad.left_y) - 0x80;
+        return x * x + y * y > 100 * 100;
+    };
+    const auto isStep = [&](const NetPad& pad) { return isFar(pad) && (pad.buttons & kRun) == 0; };
+    for (const std::string_view text : {"214n", "236n", "236g", "214a", "421a", "28n", "22g", "46n", "464n", "412364a",
+                                        "632146a", "2363214n", "2141236n", "236236a"}) {
+        const std::string_view digits = text.substr(0, text.size() - 1);
+        const std::uint16_t button = tox2::padButtonBit(text.back() == 'a'   ? PadButton::Cross
+                                                        : text.back() == 'g' ? PadButton::Square
+                                                                             : PadButton::Circle);
+        const bool back = digits.back() == '4', forward = digits.back() == '6';
+        for (const bool right : {true, false}) {
+            tox2::setSecondPlayerOnRight(right);
+            const auto stick = [&](char digit) {
+                const int value = digit - '1', across = (value % 3 - 1) * (right ? 1 : -1), up = value / 3 - 1;
+                NetPad held;
+                if (across != 0) held.buttons |= tox2::padButtonBit(across > 0 ? PadButton::Right : PadButton::Left);
+                if (up != 0) held.buttons |= tox2::padButtonBit(up > 0 ? PadButton::Up : PadButton::Down);
+                return held;
+            };
+            // The button and the last direction are down for so many frames after the press. `attacks`: the press comes
+            // in an attack. `more`: what the player holds besides, by the frame.
+            const auto plays = [&](int button_frames, int way_frames, bool attacks, const auto& more, const auto& see) {
+                tox2::FightControls controls{.dpad = true, .launches = true};
+                controls.commands[5] = tox2::commandFromText(text);  // on the right stick, so the left one rests for it
+                tox2::setFightControls(0, controls);
+                for (int i = 0; i < 40; ++i) tox2::fightControlsPad(0, {});
+                for (std::size_t i = 0; i + 1 < digits.size(); ++i) {
+                    if (i > 0 && digits[i] == digits[i - 1]) {
+                        for (int k = 0; k < 3; ++k) tox2::fightControlsPad(0, {});
+                    }
+                    for (int k = 0; k < 3; ++k) tox2::fightControlsPad(0, stick(digits[i]));
+                }
+                if (digits == "22") {
+                    for (int k = 0; k < 3; ++k) tox2::fightControlsPad(0, {});
+                }
+                for (int k = 0; k < 2; ++k) tox2::fightControlsPad(0, stick(digits.back()));
+                const int begins = attacks ? kLate : kSoon;
+                for (int frame = 0; frame < 90; ++frame) {
+                    NetPad held = frame <= way_frames ? stick(digits.back()) : NetPad{};
+                    if (frame < button_frames) held.buttons |= button;
+                    held.buttons |= more(frame);
+                    tox2::FighterMoment moment;
+                    if (frame >= begins && frame < kOver) {
+                        moment = {.attack_begins = frame < begins + kRunUp, .attacking = true, .free = false};
+                    } else if (attacks && frame < begins) {
+                        moment = {.attacking = true, .listens = frame >= begins - 4, .free = false};
+                    }
+                    see(frame, tox2::fightControlsPad(0, held, moment));
+                }
+            };
+            const auto nothing = [](int) -> std::uint16_t { return 0; };
+            for (const bool attacks : {false, true}) {
+                for (const int button_frames : {1, 3, 4, 5, 6, 7, 8, 9, 12, 25, 50}) {
+                    for (const int way_frames : {0, 3, 4, 5, 6, 7, 8, 10, 14, 25, 45, 80}) {
+                        bool came = false, no_step = true, held_on = true;
+                        plays(button_frames, way_frames, attacks, nothing, [&](int frame, const NetPad& pad) {
+                            if (pad == tox2::motionPad(5, right)) {
+                                came = true;
+                                return;
+                            }
+                            no_step = no_step && !isStep(pad);
+                            // Held on it is what it always is: forward walks, and back runs back, with the button still
+                            // down after a moment.
+                            if (attacks || frame > way_frames || !(back || forward)) return;
+                            if (back && frame < button_frames && frame < tox2::MovePad::kPress) return;
+                            const bool runs = isFar(pad) && (pad.buttons & kRun) != 0;
+                            held_on = held_on && (back ? runs : !runs && std::abs(pad.left_x - 0x80) > 80);
+                        });
+                        CHECK(came && no_step && held_on);
+                    }
+                }
+            }
+            // Another button gets the direction, as for a step that is meant, also while the one of the motion is down.
+            for (const int button_frames : {4, 30}) {
+                if (text.back() == 'g' && button_frames == 30) continue;
+                bool steps = false;
+                plays(
+                        button_frames, 40, false,
+                        [](int frame) -> std::uint16_t { return frame >= 10 && frame < 14 ? kGuard : 0; },
+                        [&](int frame, const NetPad& pad) {
+                            steps = steps || (frame >= 10 && frame < 14 && isFar(pad) && (pad.buttons & kGuard) != 0);
+                        });
+                CHECK(steps);
+            }
+            // Two taps are a step at any time after the motion: in the run up, in the arte and after it, and with the
+            // button of the motion still down.
+            for (const PadButton way : {PadButton::Left, PadButton::Right}) {
+                for (const int button_frames : {4, 80}) {
+                    for (const int from : {6, 9, 15, 24, 40, 62}) {
+                        std::string seen;
+                        plays(
+                                button_frames, 2, false,
+                                [&](int frame) -> std::uint16_t {
+                                    const int at = frame - from;
+                                    return (at >= 0 && at < 3) || (at >= 6 && at < 9) ? tox2::padButtonBit(way) : 0;
+                                },
+                                [&](int frame, const NetPad& pad) {
+                                    if (frame >= from + 6 && frame < from + 12) seen += isStep(pad) ? '1' : '0';
+                                });
+                        CHECK(seen == "111000");
+                    }
+                }
+            }
+            // The end of the motion counts as the first of the two, if it was no longer than a tap.
+            if (back || forward) {
+                std::string seen;
+                const std::uint16_t way = stick(digits.back()).buttons;
+                plays(
+                        4, 4, false, [&](int frame) -> std::uint16_t { return frame >= 8 && frame < 11 ? way : 0; },
+                        [&](int frame, const NetPad& pad) {
+                            if (frame >= 8 && frame < 14) seen += isStep(pad) ? '1' : '0';
+                        });
+                CHECK(seen == "111000");
+            }
+        }
+    }
+    tox2::setFightControls(0, {});
+    tox2::fightControlsPad(0, {});
+    tox2::setSecondPlayerOnRight(true);
+}
+
+// L1 with an attack button while the D-pad is held: whenever L1 comes, and whatever goes up first, the game gets the
+// attack and never a step. L1 alone moves the fighter as the D-pad does without it.
+void testStrongAttackOnTheRun() {
+    constexpr std::uint16_t kRun = tox2::padButtonBit(PadButton::L2), kL1 = tox2::padButtonBit(PadButton::L1),
+                            kAttack = tox2::padButtonBit(PadButton::Circle),
+                            kArte = tox2::padButtonBit(PadButton::Cross);
+    const auto isStep = [](const NetPad& pad) {
+        const int x = static_cast<int>(pad.left_x) - 0x80, y = static_cast<int>(pad.left_y) - 0x80;
+        return x * x + y * y > 100 * 100 && (pad.buttons & kRun) == 0;
+    };
+    tox2::FightControls controls{.dpad = true, .launches = true};
+    controls.commands[5] = tox2::commandFromText("214n");
+    // From 40 frames before the attack button on. `holds`: what the player holds, by the frame.
+    const auto plays = [&](const auto& holds, const auto& see) {
+        tox2::setFightControls(0, controls);
+        for (int i = 0; i < 40; ++i) tox2::fightControlsPad(0, {});
+        for (int frame = -40; frame < 60; ++frame) {
+            tox2::FighterMoment moment;
+            if (frame >= 3) moment = {.attack_begins = frame < 20, .attacking = true, .free = false};
+            NetPad held;
+            held.buttons = holds(frame);
+            see(frame, tox2::fightControlsPad(0, held, moment));
+        }
+    };
+    for (const bool right : {true, false}) {
+        tox2::setSecondPlayerOnRight(right);
+        const std::uint16_t forward = tox2::padButtonBit(right ? PadButton::Right : PadButton::Left),
+                            back = tox2::padButtonBit(right ? PadButton::Left : PadButton::Right);
+        for (const std::uint16_t way : {forward, back}) {
+            for (const std::uint16_t button : {kAttack, kArte}) {
+                for (const int lead : {0, 1, 2, 3, 4, 6, 9, 14, 30}) {
+                    for (const int button_frames : {2, 5, 8, 25}) {
+                        for (const int way_frames : {-1, 0, 2, 4, 6, 9, 30}) {
+                            for (const int l1_frames : {0, 3, 6, 12, 40}) {
+                                int came = 0;
+                                bool no_step = true;
+                                plays(
+                                        [&](int frame) {
+                                            return static_cast<std::uint16_t>(
+                                                    (frame < way_frames ? way : 0) |
+                                                    (frame >= -lead && frame <= l1_frames ? kL1 : 0) |
+                                                    (frame >= 0 && frame < button_frames ? button : 0));
+                                        },
+                                        [&](int frame, const NetPad& pad) {
+                                            no_step = no_step && !isStep(pad);
+                                            const bool launch = pad == tox2::artePlacePad(tox2::kLaunchPlace, right);
+                                            const bool knocks = (pad.buttons & (kL1 | kAttack)) == (kL1 | kAttack) &&
+                                                                pad.left_x == 0x80 && pad.left_y == 0x80;
+                                            if (frame >= 0 && (button == kAttack ? launch : knocks)) ++came;
+                                        });
+                                CHECK(no_step && came >= std::min(button_frames, 4));
+                            }
+                        }
+                    }
+                }
+            }
+            // L1 alone: forward walks, back runs back, as without it.
+            NetPad with, without;
+            for (const bool l1 : {true, false}) {
+                plays([&](int) { return static_cast<std::uint16_t>(way | (l1 ? kL1 : 0)); },
+                      [&](int frame, const NetPad& pad) {
+                          if (frame == 0) (l1 ? with : without) = pad;
+                      });
+            }
+            with.buttons &= static_cast<std::uint16_t>(~kL1);
+            CHECK(with == without && !isStep(with) && with.left_x != 0x80);
+        }
+        // The dodge has its direction as before, also when L1 is down long before it, and the guard button its step.
+        for (const PadButton up_or_down : {PadButton::Up, PadButton::Down}) {
+            for (const int lead : {0, 3, 10}) {
+                int dodges = 0;
+                plays(
+                        [&](int frame) {
+                            return static_cast<std::uint16_t>(
+                                    (frame >= -lead && frame < 8 ? kL1 : 0) |
+                                    (frame >= -2 && frame < 8 ? tox2::padButtonBit(up_or_down) : 0) |
+                                    (frame >= 0 && frame < 5 ? kAttack : 0));
+                        },
+                        [&](int, const NetPad& pad) {
+                            if (isStep(pad) && pad.left_x == 0x80 && (pad.buttons & (kL1 | kAttack)) == (kL1 | kAttack))
+                                ++dodges;
+                        });
+                CHECK(dodges == 5);
+            }
+        }
+        int steps = 0;
+        plays(
+                [&](int frame) {
+                    return static_cast<std::uint16_t>(
+                            kL1 | back | (frame >= 0 && frame < 5 ? tox2::padButtonBit(PadButton::Square) : 0));
+                },
+                [&](int, const NetPad& pad) {
+                    if (isStep(pad) && (pad.buttons & tox2::padButtonBit(PadButton::Square)) != 0) ++steps;
+                });
+        CHECK(steps == 5);
+    }
+    tox2::setFightControls(0, {});
+    tox2::fightControlsPad(0, {});
     tox2::setSecondPlayerOnRight(true);
 }
 
@@ -895,6 +1146,166 @@ void testPlayers() {
 }
 
 // Only the motion itself gets its bonus: not the right stick, with L1 or without.
+// The left stick of a fighter with controls of their own, played with everybody's inputs.
+void testStickPad() {
+    using tox2::StickPad;
+    constexpr std::uint16_t kRun = tox2::padButtonBit(PadButton::L2), kArte = tox2::padButtonBit(PadButton::Cross),
+                            kAttack = tox2::padButtonBit(PadButton::Circle),
+                            kGuard = tox2::padButtonBit(PadButton::Square), kL1 = tox2::padButtonBit(PadButton::L1);
+    const auto pad = [](int x, int y, std::uint16_t buttons = 0) {
+        NetPad out;
+        out.left_x = static_cast<std::uint8_t>(x);
+        out.left_y = static_cast<std::uint8_t>(y);
+        out.buttons = buttons;
+        return out;
+    };
+    for (const bool right : {true, false}) {
+        const int back = right ? 0 : 255, forward = right ? 255 : 0;
+        const NetPad runs_back = pad(right ? 1 : 255, 128, kRun);
+        // Every way but back goes to the game as it is, for as long as it is held.
+        StickPad stick;
+        for (const NetPad& way : {pad(forward, 128), pad(128, 0), pad(128, 255), pad(forward, 20), pad(back, 0),
+                                  pad(right ? 90 : 166, 128)}) {
+            for (int i = 0; i < 40; ++i) CHECK(stick.frame(way, right) == way);
+        }
+        // Back is the game's for as long as a quick push takes, and a run from then on.
+        for (int i = 0; i < StickPad::kQuick; ++i) CHECK(stick.frame(pad(back, 140), right) == pad(back, 140));
+        for (int i = 0; i < 40; ++i) CHECK(stick.frame(pad(back, 140), right) == runs_back);
+        CHECK(stick.frame({}, right) == NetPad{});
+        for (int i = 0; i < 3; ++i) CHECK(stick.frame(pad(back, 128), right) == pad(back, 128));
+        CHECK(stick.frame({}, right) == NetPad{});
+        // A button keeps its direction, and the run waits for it.
+        for (int i = 0; i < 30; ++i) stick.frame(pad(back, 128), right);
+        for (const std::uint16_t button : {kArte, kAttack}) {
+            for (int i = 0; i < StickPad::kPress + StickPad::kQuick; ++i)
+                CHECK(stick.frame(pad(back, 128, button), right) == pad(back, 128, button));
+            CHECK(stick.frame(pad(back, 128, button), right).buttons == (button | kRun));
+            for (int i = 0; i < 30; ++i) stick.frame(pad(back, 128), right);
+        }
+        // The guard and L1 have it for as long as they are held.
+        for (const std::uint16_t button : {kGuard, kL1}) {
+            for (int i = 0; i < 60; ++i) CHECK(stick.frame(pad(back, 128, button), right) == pad(back, 128, button));
+        }
+        // Free run is the player's own, and never the one along the line.
+        for (const int x : {0, 1, 60, 255}) {
+            const NetPad free = stick.frame(pad(x, 128, kRun), right);
+            CHECK(free.buttons == kRun && free.left_x == x && (free.left_y == 128) == (x == 0 || x == 60));
+        }
+    }
+    // A stick at rest gives none of the signs that a pad can carry next to its middle.
+    StickPad rests;
+    for (int x = 121; x < 136; ++x) {
+        for (int y = 121; y < 136; ++y) CHECK(rests.frame(pad(x, y), true) == NetPad{});
+    }
+
+    // The whole way to the game, for both players.
+    for (const std::size_t player : {0u, 1u}) {
+        tox2::setSecondPlayerOnRight(player == 0);  // the opponent is on the right
+        tox2::setFightControls(player, {.stick = true, .launches = true});
+        CHECK(tox2::playsWithStick(player) && !tox2::playsWithStick(1 - player) && !tox2::playsWithStick(2));
+        const tox2::FighterMoment free{};
+        const auto game = [&](const NetPad& held) {
+            const NetPad played = tox2::fightControlsPad(player, held, free);
+            tox2::notePlayedPad(player, played);
+            return played;
+        };
+        const auto rest = [&] {
+            for (int i = 0; i < 40; ++i) game({});
+        };
+        rest();
+        // The arte button with a direction is an arte of the buttons, and nobody sees a motion in it.
+        bool asked = false;
+        for (int i = 0; i < 4; ++i) {
+            const NetPad played = game(pad(128, 0, kArte));
+            if ((played.buttons & kArte) == 0) continue;
+            asked = true;
+            CHECK(played.left_y == 0 && tox2::arteByMotion(player) == false && !tox2::extraArtes(player));
+        }
+        CHECK(asked);
+        rest();
+        // A whole circle of the stick with a button at its end is still only that button.
+        for (const NetPad& way : {pad(128, 255), pad(218, 218), pad(255, 128)}) game(way);
+        for (int i = 0; i < 4; ++i) {
+            game(pad(255, 128, kAttack));
+            CHECK(!tox2::arteByMotion(player).value_or(false) && !tox2::extraArtes(player));
+        }
+        rest();
+        // L1 with the attack button launches, also while the stick leans to the side; L1 with the arte button knocks
+        // away. With up or down it stays the dodge.
+        const NetPad launch = tox2::artePlacePad(tox2::kLaunchPlace, true);
+        const auto gives = [&](const NetPad& held, const auto& is) {
+            bool seen = false;
+            for (int i = 0; i < 4; ++i) seen = is(game(held)) || seen;
+            rest();
+            return seen;
+        };
+        const auto launches = [&](const NetPad& played) { return played == launch; };
+        const auto knocks = [&](const NetPad& played) { return played.buttons == (kL1 | kAttack); };
+        CHECK(gives(pad(128, 128, kL1 | kAttack), launches) && gives(pad(255, 150, kL1 | kAttack), launches));
+        CHECK(!gives(pad(128, 0, kL1 | kAttack), launches) && !gives(pad(150, 255, kL1 | kAttack), launches));
+        CHECK(gives(pad(128, 128, kL1 | kArte), knocks) && gives(pad(128, 0, kL1 | kArte), knocks));
+        // While they are pressed the stick stands in the middle for them, however the player holds it, so no step may
+        // come of that. The dodge and everything else leave the stick alone.
+        const auto takesStick = [&](const NetPad& held) {
+            game(held);
+            return tox2::strongTakesStick(player);
+        };
+        CHECK(!takesStick(pad(255, 128)) && !takesStick(pad(255, 128, kL1)));
+        for (int i = 0; i < 12; ++i) CHECK(takesStick(pad(255, 150, kL1 | kAttack)));
+        CHECK(!tox2::strongTakesStick(1 - player) && !tox2::strongTakesStick(2));
+        CHECK(!takesStick(pad(255, 128, kL1)));
+        rest();
+        for (int i = 0; i < 4; ++i) CHECK(takesStick(pad(0, 128, kL1 | kArte)));
+        rest();
+        for (int i = 0; i < 4; ++i) CHECK(!takesStick(pad(128, 0, kL1 | kAttack)));
+        rest();
+        for (int i = 0; i < 4; ++i) CHECK(!takesStick(pad(255, 128, kArte)));
+        rest();
+        for (int i = 0; i < 4; ++i) CHECK(!takesStick(pad(128, 128, kArte)));
+        rest();
+        for (int i = 0; i < 4; ++i) CHECK(!takesStick(pad(128, 128, kAttack)));
+        rest();
+        // The button of the launch still counts as held afterwards, which is what the end of a chase goes by.
+        for (int i = 0; i < 20; ++i) {
+            game(pad(128, 128, kL1 | kAttack));
+            CHECK(tox2::holdsAttack(player) == (i >= tox2::StrongButtons::kPressed));
+        }
+        game({});
+        CHECK(!tox2::holdsAttack(player));
+        rest();
+        // A press during an attack waits until the attack lets the next one in.
+        const auto attacking = [&](const NetPad& held, bool listens) {
+            tox2::FighterMoment moment;
+            moment.attacking = true;
+            moment.listens = listens;
+            moment.free = false;
+            return tox2::fightControlsPad(player, held, moment).buttons;
+        };
+        for (int i = 0; i < 3; ++i) CHECK((attacking(pad(128, 128, kArte), false) & kArte) == 0);
+        for (int i = 0; i < 5; ++i) CHECK(attacking({}, false) == 0);
+        bool comes = false;
+        for (int i = 0; i < 6; ++i) comes = (attacking({}, true) & kArte) != 0 || comes;
+        CHECK(comes);
+        rest();
+        // Holding back is the run along the line, for the camera and without AC too; any other free run ends there.
+        for (int i = 0; i < 30; ++i) game(pad(0, 128));
+        CHECK(tox2::runsAlongLine(player) && !tox2::holdsDirection(player));
+        const NetPad back = game(pad(0, 128));
+        CHECK(tox2::withoutFreeRun(player, back) == back &&
+              tox2::withoutFreeRun(player, game(pad(0, 128, kRun))) == back);
+        CHECK((tox2::withoutFreeRun(player, game(pad(255, 128, kRun))).buttons & kRun) == 0);
+        CHECK(!tox2::runsAlongLine(player));
+        rest();
+        tox2::setFightControls(player, {});
+        game({});
+        CHECK(!tox2::playsWithStick(player));
+        for (int i = 0; i < 30; ++i) CHECK(game(pad(0, 128)) == pad(0, 128));
+        CHECK(!tox2::runsAlongLine(player));
+        rest();
+    }
+    tox2::setSecondPlayerOnRight(true);
+}
+
 void testMotionBonus() {
     const auto bit = [](PadButton button) { return static_cast<int>(tox2::padButtonBit(button)); };
     const auto held = [](int buttons) {
@@ -1125,9 +1536,12 @@ void testDash() {
         MovePad held;
         CHECK(!running(hold(held, attack, MovePad::kPress, right)));
         CHECK(running(hold(held, attack, 2, right)));
+        NetPad with_l1 = attack;
+        with_l1.buttons |= tox2::padButtonBit(PadButton::L1);
+        CHECK(running(held.frame(with_l1, right)));  // L1 is no button that takes a direction
         // A second button gets the direction again, the one towards the opponent keeps it, and so does a guard.
         NetPad second = attack;
-        second.buttons |= tox2::padButtonBit(PadButton::L1);
+        second.buttons |= tox2::padButtonBit(PadButton::Triangle);
         CHECK(held.frame(second, right) == tox2::movePad(second));
         NetPad towards = pressed(right ? PadButton::Right : PadButton::Left);
         towards.buttons |= tox2::padButtonBit(PadButton::Circle);
@@ -1420,7 +1834,45 @@ void testJump() {
 
 }  // namespace
 
+// R1 is a button of the fight only for whoever has the extra pickup.
+void testPickupButton() {
+    constexpr std::uint16_t kR1 = tox2::padButtonBit(PadButton::R1);
+    for (const std::size_t player : {0u, 1u}) {
+        const auto holds = [&](std::uint16_t buttons) {
+            tox2::notePlayedPad(player, {.buttons = buttons});
+            return tox2::holdsPickup(player);
+        };
+        tox2::setFightControls(player, {});
+        CHECK(!tox2::picksUpWithR1(player) && !holds(kR1));
+        tox2::setFightControls(player, {.extra_pickup = true});
+        CHECK(tox2::picksUpWithR1(player) && !tox2::picksUpWithR1(1 - player) && !tox2::picksUpWithR1(2));
+        CHECK(holds(kR1) && holds(static_cast<std::uint16_t>(0xffff)) && !tox2::holdsPickup(1 - player));
+        CHECK(!holds(0) && !holds(static_cast<std::uint16_t>(~kR1)) && !tox2::holdsPickup(2));
+        tox2::setFightControls(player, {});
+        CHECK(!holds(kR1));
+    }
+}
+
+// R2 and the arte button as the game gets them, for whoever plays.
+void testAlteredButton() {
+    constexpr std::uint16_t kR2 = tox2::padButtonBit(PadButton::R2), kArte = tox2::padButtonBit(PadButton::Cross);
+    for (const std::size_t player : {0u, 1u}) {
+        tox2::notePlayedPad(1 - player, {});
+        tox2::notePlayedPad(player, {.buttons = kArte});
+        CHECK(tox2::holdsArte(player) && !tox2::holdsArte(1 - player) && !tox2::holdsArte(2));
+        tox2::notePlayedPad(player, {.buttons = static_cast<std::uint16_t>(~kArte)});
+        CHECK(!tox2::holdsArte(player));
+        tox2::notePlayedPad(1 - player, {});
+        tox2::notePlayedPad(player, {.buttons = kR2});
+        CHECK(tox2::holdsR2(player) && !tox2::holdsR2(1 - player) && !tox2::holdsR2(2));
+        tox2::notePlayedPad(player, {.buttons = static_cast<std::uint16_t>(~kR2)});
+        CHECK(!tox2::holdsR2(player));
+        tox2::notePlayedPad(player, {});
+    }
+}
+
 int main() {
+    testAlteredButton();
     testText();
     testEveryMotion();
     testNothingElseChanges();
@@ -1439,9 +1891,13 @@ int main() {
     testJump();
     testExtraPlaces();
     testThroughToTheGame();
+    testMotionLeavesNoStep();
+    testStrongAttackOnTheRun();
     testPlayers();
+    testStickPad();
     testMotionBonus();
     testStrongButtons();
+    testPickupButton();
     std::printf("arte command tests: %d passed, %d failed\n", g_passed, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

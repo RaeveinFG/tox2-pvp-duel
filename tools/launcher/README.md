@@ -1,25 +1,27 @@
 # tox2-pvp-launcher
 
-Builds the game from a player's decrypted disc folder and firmware update file in one run.
+Builds the game from a player's own decrypted copy in one run: pick your copy, press Play.
 
 ## What it does
 
-`tox2-pvp-launcher.exe` builds *Tales of Xillia 2* (BLJS10188) from your own copy of the game and puts the
-result in your game folder. In one run it:
+`tox2-pvp-launcher.exe` builds *Tales of Xillia 2* from your own copy of the game, the Japanese (BLJS10188) or the
+North American one (BLUS31397), and puts the result in your game folder. In one run it:
 
-1. Asks for the decrypted disc folder (the folder that contains `PS3_GAME`) and for `PS3UPDAT.PUP`, and
-   checks both before it downloads anything: the title ID in `PS3_GAME/PARAM.SFO`, and the size and
-   SHA-256 of `PS3_GAME/USRDIR/EBOOT.BIN` and of the PUP. Only the Japanese release and PS3 system
-   software 4.93 are accepted. Your files are opened read-only.
-2. Shows what it will download and asks once for the licences it needs (see
-   [Licences](#licences)).
-3. Downloads the build tools into a work directory, fetches the game's source code, and builds the game
-   there. Outside that directory it installs only the GameInput runtime, after an administrator
-   prompt (see [Administrator prompt](#administrator-prompt)).
-4. Places the game in `<game-dir>/tox2-pvp/` and deletes the work directory.
+1. Looks for your decrypted copy of the game in the [usual places](#where-it-looks), a disc folder or an `.iso`.
+   Only if it finds none does it open one dialog to pick it. It checks the copy before it downloads anything: the
+   title ID in `PS3_GAME/PARAM.SFO`, and the size and SHA-256 of `PS3_GAME/USRDIR/EBOOT.BIN`. Any other
+   release is refused. Your files are opened read-only.
+2. Shows what it will do and download, with the licences (see [Licences](#licences)), and asks once.
+3. Downloads the PS3 system software 4.93 from Sony's own update server (see [System software](#system-software)) and
+   the build tools into a work directory, fetches the game's source code, and builds the game there. Outside that
+   directory it installs only the GameInput runtime, after an administrator prompt (see
+   [Administrator prompt](#administrator-prompt)).
+4. Places the game in `<game-dir>/tox2-pvp/` (`<game-dir>/tox2-pvp-usa/` for the North American copy) and deletes the
+   work directory.
 
 The game is then `<game-dir>/tox2-pvp/bin/tox2_game.exe`. Start it by double-click or from a shortcut; it
-needs no arguments.
+needs no arguments. It starts as the story game, and **Versus** on the title screen opens the duel mode. A save is not
+needed for that.
 
 The launcher builds the source commit it was released from, so each launcher release gives one fixed
 version of the game. It never uploads anything. The build tools and the output are not redistributed:
@@ -30,9 +32,8 @@ the output contains files decrypted from your copy of the game and must not be s
 - Windows 10 or 11, 64-bit. The launcher does not run on other systems yet.
 - A GPU and driver with Vulkan 1.3 to run the game.
 - A network connection for the downloads.
-- The disc folder (decrypted, with `PS3_GAME` inside) and `PS3UPDAT.PUP` of PS3 system software 4.93
-  (206197916 bytes). Sony publishes only the latest firmware, so the file has to come from an earlier
-  download. The launcher refuses any other version.
+- Your own copy of the Japanese (BLJS10188) or the North American disc (BLUS31397), decrypted: a folder with `PS3_GAME`
+  inside, or an `.iso`. A game folder that runs in RPCS3 is decrypted. The launcher does not decrypt a copy.
 - Disk space, download size, memory and CPU time as in the table below.
 - Visual Studio is not required. If Visual Studio 2026 (version 18) with the C++ tools and a complete
   Windows SDK is installed, the launcher uses it. Otherwise it downloads the Microsoft C++ runtime
@@ -40,9 +41,10 @@ the output contains files decrypted from your copy of the game and must not be s
 
 | Resource | Approximate figure |
 | --- | --- |
-| Download | about 1.1 GB when the Microsoft toolchain is downloaded; less when Visual Studio is used |
+| Download | about 1.4 GB when the Microsoft toolchain is downloaded, about 1.1 GB when Visual Studio is used; 0.2 GB of it is the PS3 system software, if you do not have it |
 | Disk, work directory, at its largest | about 8 GB, 7.8 GiB (the launcher requires about 9.2 GB, 8.6 GiB, free, which includes a 10 % margin) |
 | Disk, game folder | about 0.2 GB (the launcher requires about 0.2 GB free) |
+| Disk, save location | about 3 GB more for the [English text](#english-text) of the Japanese game |
 | RAM | at least about 2 GB (unpacking LLVM alone uses about 1.3 GB), plus about 0.45 GB for each parallel compile job |
 | CPU time | about 950 CPU-seconds for the build; about 1,000 for the whole run with Visual Studio, about 1,250 when the Microsoft toolchain is downloaded |
 
@@ -53,25 +55,71 @@ memory (`--jobs` overrides it). Wall time depends on the number of CPU cores and
 
 ## Running it
 
-Double-click `tox2-pvp-launcher.exe`. It opens a folder dialog for the disc folder, then a file dialog for
-`PS3UPDAT.PUP`. Selecting the `PS3_GAME` folder itself also works.
+Double-click `tox2-pvp-launcher.exe`. What is left to do for you:
 
-The PvP launcher first asks whether your game is a disc folder or an `.iso` file. A **decrypted** disc
-image (`.iso`) is read in place: the launcher checks it and takes `EBOOT.BIN` out of it, the game is
-placed in a `tox2-pvp` folder next to the image, and the game reads its disc files straight from the
-image every time it starts. Nothing is unpacked, so no extra disk space is needed for the disc, but the
-`.iso` has to stay where it is (move it, and the game folder with it, together). An encrypted image (a
-1:1 disc dump) is refused: only its folder list is readable without the disc key. Only the Japanese disc
-(BLJS10188) is supported; another region's disc or image is refused right away. `--game-dir` also
-accepts the path of an `.iso`. After the checks it prints the download plan and asks for the licences
-with `y`. The build then runs without further questions, so you can leave the computer after the first
-minutes.
+1. If the launcher does not find your copy: pick it. It is one dialog for both forms. Walk into the folder of the
+   disc, and the dialog closes by itself, or choose the `.iso`.
+2. Press **Accept and build** in the one question. It names your copy, the place of the game, the downloads, the
+   time and the licences. **Use another copy** opens the dialog.
+3. If the GameInput runtime is missing, say yes to the Windows prompt (see
+   [Administrator prompt](#administrator-prompt)).
+4. Press **Play**.
+
+A **decrypted** disc image (`.iso`) is read in place: the launcher checks it and takes `EBOOT.BIN` out of it, the
+game is placed in a `tox2-pvp` folder next to the image, and the game reads its disc files straight from the image
+every time it starts. Nothing is unpacked, so no extra disk space is needed for the disc, but the `.iso` has to stay
+where it is (move it, and the game folder with it, together). An encrypted image (a 1:1 disc dump) is refused: only
+its folder list is readable without the disc key. The dialog says so when another
+region is picked, and opens again.
+
+### Japanese or North American copy
+
+Each gives a game of its own, and one copy is enough:
+
+| | Japanese (BLJS10188) | North American (BLUS31397) |
+| --- | --- | --- |
+| Text | Japanese, or [English](#english-text) with a North American copy as well | English |
+| The game's folder, next to the disc | `tox2-pvp` | `tox2-pvp-usa` |
+| Saves and remembered files in `%LOCALAPPDATA%` | `tox2-pvp` | `tox2-pvp-usa` |
+| Desktop shortcut | Tales of Xillia 2 PvP | Tales of Xillia 2 PvP (American) |
+| Online | with other Japanese copies | with other North American copies |
+
+The two do not play against each other online: they are built from different programs of the game. Where this page says
+`tox2-pvp` further down, it is `tox2-pvp-usa` for the North American copy. Only the system software is kept once, for
+both, in the folder named there.
+
+You can have both. If the launcher finds both copies, it proposes the Japanese one with English text; **Use another
+copy** picks the other. The build tools and the system software are downloaded only once.
+
+You can also drop files on `tox2-pvp-launcher.exe`: the copy of the game, the North American copy, the DLC and
+`PS3UPDAT.PUP`, one or several at once. The launcher sees what is what.
+
+### Where it looks
+
+The launcher looks for copies in its own folder and the one above, in your downloads, documents and desktop, at the
+top of every built-in drive (three levels deep, without the Windows and program folders), and in the game list of an
+RPCS3 it finds there. It reads folder names and the title ID of each PS3 disc, for at most eight seconds. Nothing
+about it leaves your PC. Several copies: the one that lies nearest to the top is proposed.
+
+### System software
+
+The game needs one library out of the PS3 system software 4.93 (`PS3UPDAT.PUP`, 206197916 bytes). The launcher first
+looks whether you already have the file: from the last run, next to the game, in the disc's `PS3_UPDATE` folder, next
+to the launcher and in your downloads. If not, it reads Sony's own update list
+(`fus01.ps3.update.playstation.net`, the one a PS3 asks) and downloads the file it names from Sony's server. It is
+used only if its SHA-256 is the pinned one. The launcher knows no other address for it and ships nothing of it.
+
+The file is kept in `%LOCALAPPDATA%\tox2-pvp\PS3UPDAT.PUP` for later updates, because Sony only offers the newest
+version. If Sony has moved on to another version one day, or the server cannot be reached, the launcher says so and
+lets you pick the file yourself.
 
 ### English text
 
-The Japanese disc has Japanese text only. The PvP launcher can build English text (Japanese voices stay)
-from your own **North American** copy (BLUS31397), as a decrypted disc folder or `.iso`. After the
-Japanese disc it asks for it; type `s` to skip and keep the Japanese text, or pass `--usa-dir`. It
+This is for the Japanese copy only; the North American game is in English anyway and skips this step. The Japanese disc
+has Japanese text only. The PvP launcher can build English text (Japanese voices stay) from your own **North American**
+copy (BLUS31397), as a decrypted disc folder or `.iso`. If that copy lies in one of
+the [usual places](#where-it-looks), it is used without a question, and the one question says so. Otherwise drop both
+copies on the launcher together or pass `--usa-dir`. `--no-english` keeps the Japanese text. The launcher
 checks both discs' text archives (`FILEHEADER.TOFHDB` by SHA-256, `TLFILE.TLDAT` by size), then takes
 the English string of every text key from the North American archive and rebuilds the Japanese text
 tables with it; about 84 % of the text becomes English, the rest has no English counterpart and stays
@@ -88,26 +136,34 @@ the archive format follows [TLTool](https://github.com/DaZombieKiller/TalesOfToo
 
 The downloadable content (costumes and items) has text that neither disc has in English. **DLC English
 translation by Raven**: her translation of its 76 text lines is part of the launcher, with her
-permission. After the North American copy the PvP launcher asks for your own DLC; type `s` to skip,
-or pass `--dlc-dir`. Give it one of these:
+permission. To add your own DLC, drop it on the launcher or pass `--dlc-dir`. Give it one of these:
 
 - **Your DLC, already decrypted**: the `BLJS10188` folder with `PARAM.SFO` and `USRDIR/<number>/`
   holding `FILEHEADER.EDAT` and `TLFILE.EDAT` as plain archives. The launcher does not decrypt
   anything and holds no key: an encrypted file is refused, so decrypt your DLC first with a tool of
-  your choice. Any subset of the 14 packs works.
+  your choice. Any subset of the 14 packs works. Both games take it, the Japanese and the North American one.
 - **The DLC English patch's zip**, if you already have it. The launcher does not download it and
   does not say where to get it.
+- **Decrypted DLC of the North American release** (the `BLUS31397` folder), for the North American game only. It is
+  taken as it is.
 
-Each pair is checked by SHA-256 against the original and against the English build, so only the
+Each Japanese pair is checked by SHA-256 against the original and against the English build, so only the
 known release of the DLC is accepted. The Japanese text tables of each pair are rebuilt with the
 English lines and appended in the same way as for the disc, and the result is checked against the
 English build. The DLC is written to `dev_hdd0/game/BLJS10188` in the save location; other files
-there are kept. The English DLC needs the English text: without a North American copy it is skipped.
+there are kept. In the Japanese game the English DLC needs the English text: without a North American copy it is
+skipped.
+
+For the North American game the same packs go to `dev_hdd0/game/BLUS31397`, with its title ID in `PARAM.SFO`. That
+game looks for the texts in the English tables, which the Japanese packs have without content, so their entries in
+`FILEHEADER.EDAT` point at the tables with Raven's text. If the Japanese game was built with DLC on the same PC, the
+North American one gets it too, without being asked for it.
+
 The decrypted DLC files and the English result are game data and must not be shared.
 
 At the end the PvP launcher puts a copy of itself next to the game and a **Tales of Xillia 2 PvP** shortcut on
-your desktop (both replaced on every run) and asks whether to start the game now. The window stays open until
-you press Enter.
+your desktop (both replaced on every run; for the North American game **Tales of Xillia 2 PvP (American)**) and shows a
+window with one button, **Play**.
 
 ### Updates
 
@@ -126,8 +182,8 @@ hand looks for a newer one too, and asks in its console. Launchers up to v1.5.0 
 next one by hand once.
 
 The PvP launcher remembers the disc folder, the PUP, the North American copy and the DLC of the last run in
-`%LOCALAPPDATA%\tox2-pvp\launcher-inputs.json`. A later release shows them and asks
-`Use the same files again?`; answer `n` to pick others. `--game-dir` and `--pup` always win over them.
+`%LOCALAPPDATA%\tox2-pvp\launcher-inputs.json`. A later release proposes the same copy; **Use another copy** picks
+another one. Files given as options or dropped on the launcher always win over them.
 
 From a terminal, pass the paths and skip the dialogs:
 
@@ -137,13 +193,15 @@ tox2-pvp-launcher.exe --game-dir "<game-dir>" --pup "<path>\PS3UPDAT.PUP"
 
 | Option | Meaning |
 | --- | --- |
-| `--game-dir DIR` | The decrypted disc folder, or a decrypted `.iso`. A folder dialog opens if it is omitted. |
-| `--pup FILE` | `PS3UPDAT.PUP`. A file dialog opens if it is omitted. |
+| `--game-dir DIR` | The decrypted disc folder, or a decrypted `.iso`. The launcher [looks for it](#where-it-looks) if it is omitted. |
+| `--pup FILE` | `PS3UPDAT.PUP`. It is [found or downloaded from Sony](#system-software) if it is omitted. |
 | `--usa-dir DIR` | The North American disc (BLUS31397), folder or `.iso`, for the [English text](#english-text). Without it, and with `--no-dialogs`, the text stays Japanese. |
-| `--dlc-dir DIR` | Your decrypted DLC (the `BLJS10188` folder) or the DLC English patch's zip, for the [English DLC](#english-dlc). It needs `--usa-dir`. |
+| `--no-english` | Keep the Japanese text, also when a North American copy is found. |
+| `--region japan\|usa` | With `--update`: which game to build, if you have both. The desktop shortcuts pass it. |
+| `--dlc-dir DIR` | Your decrypted DLC (the `BLJS10188` folder) or the DLC English patch's zip, for the [English DLC](#english-dlc). The Japanese game needs `--usa-dir` for it. |
 | `--play` | Start the game next to this launcher, after [asking about an update](#updates) if there is one. |
 | `--update` | Build this version with the files of the last run without asking for them again, then start the game. |
-| `--no-dialogs` | Never open a dialog. A missing `--game-dir` or `--pup` is then a usage error. |
+| `--no-dialogs` | Never open a dialog. A missing `--game-dir` is then a usage error, and the licences are asked about on the console. |
 | `--work-dir DIR` | The work directory. It must follow [the path rule](#the-work-directory). |
 | `--jobs N` | The number of parallel compile jobs. The default depends on the CPU count and the memory. |
 | `--force-xwin` | Download the Microsoft C++ runtime and Windows SDK even if Visual Studio is installed. |
@@ -161,12 +219,14 @@ Exit codes: 0 success, 1 failure, 2 usage error, 3 an input was refused by the c
 ## What it downloads
 
 Every file the launcher downloads itself is checked against a fixed SHA-256 (and size) built into the
-launcher. HTTPS is used throughout.
+launcher. HTTPS is used throughout, except for Sony's update server, which has none; its file counts only with the
+pinned SHA-256.
 
 | Item | From |
 | --- | --- |
 | LLVM (compiler and linker, 276 MB), CMake, Ninja, MinGit | GitHub releases of the projects |
 | Python (embeddable package) | python.org |
+| PS3 system software 4.93 (197 MB), only if you do not have it | Sony's update server, `*.ps3.update.playstation.net` |
 | Vulkan SDK files (the shader compiler library and headers, taken from LunarG's installer) | sdk.lunarg.com |
 | Source code of the game, with its submodules | the repository the launcher was released from, at one fixed commit |
 | FFmpeg libraries | GitHub release named in the source's `cmake/ffmpeg.cmake` |
@@ -180,7 +240,9 @@ The launcher asks once, before any download, whether you accept the licences of 
 
 - the Microsoft C++ runtime and Windows SDK terms (https://go.microsoft.com/fwlink/?LinkId=2086102),
   only when it downloads that toolchain;
-- the LunarG Vulkan SDK terms.
+- the LunarG Vulkan SDK terms;
+- Sony's licence agreement for the PS3 system software (https://doc.dl.playstation.net/doc/ps3-eula/), only when it
+  downloads that file.
 
 A "no" ends the run before anything is downloaded. `--accept-licenses` answers "yes" in advance, for
 unattended runs; use it only if you have read the terms. The licence notices of the launcher itself
@@ -204,14 +266,20 @@ the end. This is the only system-wide change.
   start.
 - Save data: `%LOCALAPPDATA%\tox2-pvp\hdd`, created by the game on its first start. The launcher writes
   this absolute path into `config.json`. The disc folder must not contain it, so a game folder that
-  includes `%LOCALAPPDATA%\tox2-pvp\hdd` is refused.
+  includes `%LOCALAPPDATA%\tox2-pvp\hdd` is refused. On its first run the Japanese game gets a copy of the saves of a
+  normal TOX2-recomp install, if there is one; the North American game starts without saves. Versus needs none.
+- Guest fighters: `<game-dir>/tox2-pvp/mods/`, one `.fighter` file each. This release comes without a tool that makes
+  them; the new Fighter Maker follows as an update. Such a file is made on your own PC from your own copies of the
+  games. It holds game data and must not be shared or uploaded; every player makes their own. The launcher neither
+  makes, downloads nor changes them. With fighter files the title screen shows a **Roster Sync ID**. Online, two
+  players can pick these fighters when both see the same ID; the other fighters always work.
 - `config.json` is never overwritten. The launcher creates it only if it does not exist. If an existing
   one lacks a setting that the placed layout needs, or holds a different value, the launcher prints one
   line naming the settings and leaves the file as it is. The game rewrites it when you change settings
   in its debug overlay.
 - Updating: run a newer launcher release with the same inputs. It replaces the files it placed (it
-  records them in `tox2/bin/.launcher-files`), and leaves your `config.json`, your save data and the
-  shader cache alone.
+  records them in `<game-dir>/tox2-pvp/bin/.launcher-files`), and leaves your `config.json`, your save data, your
+  fighter files and the shader cache alone. Online, both players need the same version.
 
 ## The work directory
 
@@ -264,7 +332,13 @@ the disk space of the table above until you delete it.
   release from the releases page of the repository named by `tox2-pvp-launcher.exe --version`. Nothing can
   be done with the old release.
 
-## Known limitation
+## Known limitations
+
+- The launcher cannot decrypt a copy of the game or its DLC.
+- The Japanese and the North American game cannot play each other online.
+- With the Japanese copy alone the text of the game stays Japanese; the Versus pages are in English.
+- The North American game is new: Versus has been tested with it, but its story has not been played to the end.
+- This launcher has only been tried on a few PCs so far. If it stops, see [If it stops](#if-it-stops).
 
 If the game folder, or `%LOCALAPPDATA%` (which holds the save data), contains characters that the
 system's ANSI code page cannot represent, for example Japanese folder names on a Windows with a Western
@@ -282,7 +356,9 @@ next to it on the release page; compare it with the file you downloaded before y
 
 Delete `<game-dir>/tox2-pvp/` and the desktop shortcut for the game, `%LOCALAPPDATA%\tox2-launcher\` for a kept
 work directory, and `%LOCALAPPDATA%\tox2-pvp\` for the save data and the remembered folders (this deletes your
-Versus saves). `%LOCALAPPDATA%\tox2\` belongs to the normal game: keep it, your normal saves are there. The
+Versus saves). For the North American game the two folders are `tox2-pvp-usa`. `%LOCALAPPDATA%\tox2-pvp\` also keeps
+the PS3 system software for both.
+`%LOCALAPPDATA%\tox2\` belongs to the normal game: keep it, your normal saves are there. The
 GameInput runtime is a Windows component and stays installed; remove it in the Windows settings if you do not
 want it.
 

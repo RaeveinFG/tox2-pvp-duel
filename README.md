@@ -4,48 +4,35 @@
 > TOX2-recomp with a two-player duel mode (Local VS, Training and Online) and a launcher that builds it:
 > download `tox2-pvp-launcher.exe` from the
 > [latest release](https://github.com/RaeveinFG/tox2-pvp-duel/releases/latest). Tools only: no game data
-> is included or downloaded, you bring your own discs and everything is built on your computer. It works like the normal launcher
-> below, but places the game in `<game-dir>/tox2-pvp/` and keeps its saves in
-> `%LOCALAPPDATA%\tox2-pvp\hdd`, a copy of your normal saves made on the first run, so a normal install
-> and its saves stay untouched. Versus needs one save of the story to start from; without one, see
-> [Versus without a save](#versus-without-a-save). At every start the game asks whether to play **Tales of Xillia 2**
-> (Vanilla: the story game, with a small F2 trainer) or **Tales of Xillia 2 Versus** (the duel mode). The
-> PvP launcher also reads a decrypted `.iso` in place and can build English text from your own North
-> American copy, with the DLC in English from your own decrypted DLC (see
-> [English text](tools/launcher/README.md#english-text)). The modes, controls and Training settings are
-> described in the [main branch](https://github.com/RaeveinFG/tox2-pvp-duel#training). Original project:
+> is included or downloaded, you bring your own disc and everything is built on your computer. One copy is enough, the
+> Japanese or the North American one. It works like the normal launcher below, but places the game in
+> `<game-dir>/tox2-pvp/` (`tox2-pvp-usa` for the North American copy) and keeps its saves in a folder of the same name
+> in `%LOCALAPPDATA%`, so a normal install and its saves stay untouched. The game starts as **Tales of Xillia 2**, the
+> story game with a small F2 trainer; **Versus** on the title screen opens the duel mode, and it needs no save. The
+> PvP launcher also reads a decrypted `.iso` in place, gets the PS3 system software from Sony's own update server, and
+> can build English text for the Japanese game from your own North American copy, with the DLC in English from your own
+> decrypted DLC (see [English text](tools/launcher/README.md#english-text)). To play each other online, both players
+> need the same version and the same kind of copy, both Japanese or both North American. The modes, controls and
+> Training settings are described in the [main branch](https://github.com/RaeveinFG/tox2-pvp-duel#training). Original project:
 > [yuias/TOX2-recomp](https://github.com/yuias/TOX2-recomp).
 
 Static recompilation of the PS3 title *テイルズ オブ エクシリア2* (*Tales of Xillia 2*, title ID
 BLJS10188) for Windows and for macOS on Apple Silicon, built from your own copy of the game.
 
-Only the Japanese release, BLJS10188, is supported. The North American release, BLUS31397, is not.
+The North American release, BLUS31397, is supported as well, on Windows. The files that differ for it are in
+[`usa/`](usa); the launcher lays them over the source when you pick that copy. The manual steps below are for the
+Japanese release.
 
 This repository contains no game data, executables, keys or decrypted binaries (see
 [Licence and legal notice](#licence-and-legal-notice)). You supply your own `EBOOT.BIN` and the
-firmware's `PS3UPDAT.PUP` (see [Game and firmware files](#game-and-firmware-files)).
-
-## Versus without a save
-
-Versus starts its fights from a save of the story, so somebody new to the game has to make one first. Any save
-will do, and one is enough: every fighter is the same for everybody, no matter how far the story in the save is.
-The first place to save is about six minutes in:
-
-1. Pick **New Game** on the title. On the settings page press **Start** and say yes.
-2. Run up to Julius, hit him a few times and let him beat you. The story needs you to lose this one.
-3. Skip the scenes: **Start**, the second entry, yes. At a choice press **L1** or **R1**; it does not matter which.
-4. Say no to the tutorial (the lower entry) and beat the two birds.
-5. Close the page with the controls and walk to the glowing save point right next to you. Close its explanation and
-   save there with Cross.
-6. Return to the title: **Start**, the last entry, yes. Then open **Versus**.
-
-In every yes/no question of the game the upper entry is yes. The menus confirm with Cross and go back with Circle.
+firmware's `PS3UPDAT.PUP` (see [Game and firmware files](#game-and-firmware-files)). The launcher gets the firmware from
+Sony's own update server.
 
 ## Status
 
 Work in progress. The game's executable, the firmware's SPURS module (`libsre`) and all SPU programs
 are recompiled. The game can be started from the title screen and played, with picture and sound; a
-full play-through has not been checked, and the attract movie is still drawn with a placeholder
+full play-through has not been checked with either release, and the attract movie is still drawn with a placeholder
 texture. On macOS it has been run from boot into the opening scenes. See [Status](docs/status.md).
 
 ## Features
@@ -109,7 +96,8 @@ the rest with `brew install llvm cmake ninja python ffmpeg`. Install the Vulkan 
   is the directory that contains `PS3_GAME`.
 - `PS3UPDAT.PUP` of PS3 system software 4.93 (206197916 bytes, SHA-256
   `158471fd834f8ea8036136b6aab43cd86c7ba73d79ca30e0af3c0fe0001cf365`). Another firmware version is
-  refused. Sony publishes only the latest firmware, so the file must come from an earlier download.
+  refused. The launcher finds this file or downloads it from Sony's own update server; for the manual steps below it
+  must be there already.
 
 ## Building
 
@@ -294,4 +282,5 @@ registered trademarks of their respective owners. They are used here only to ide
 platform this project works with.
 
 No game files, keys or other copyrighted game data are included in this repository, and none
-will be provided. Please do not ask for them.
+will be provided. Please do not ask for them. That also goes for guest fighters: a `.fighter` file is made on each
+player's own PC from their own games, and it must not be shared or uploaded.

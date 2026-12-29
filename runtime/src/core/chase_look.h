@@ -8,6 +8,7 @@
 #include <numbers>
 #include <optional>
 
+#include "core/burst_arte.h"
 #include "core/chase_link.h"
 #include "core/duel_camera.h"
 
@@ -134,6 +135,7 @@ struct ChaseView {
     CameraView camera;
     float lens = 0.0f;  // the angle from the top of the picture to its bottom, in radians
     std::array<ChaseLink, 2> links{};
+    std::array<BurstSign, 2> signs{};  // the glyph that each player has on the opponent
     std::array<std::array<float, 3>, 2> opponents{};
 };
 

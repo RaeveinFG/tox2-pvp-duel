@@ -15,6 +15,7 @@
 #include "core/game_archive.h"
 #include "core/game_items.h"
 #include "core/level_stats.h"
+#include "core/region.h"
 
 namespace {
 
@@ -155,6 +156,9 @@ void brokenListsAreEmpty() {
     CHECK(tox2::readWeaponItems(items, {}).empty());
 }
 
+// The game's own texts are in the language of its release.
+const std::string kTexts(tox2::kRegion.texts);
+
 // An archive with these files: (name hash, extension, contents), stored as they are.
 struct ArchiveFile {
     std::uint32_t hash = 0;
@@ -199,9 +203,9 @@ void installAndPacksAreRead() {
     const std::filesystem::path dlc = folder / "dlc";
     writeArchive(usrdir / "FILEHEADER.TOFHDB", usrdir / "TLFILE.TLDAT",
                  {{0x7ca3b20b, "ITMDB", itemList({{0x01000002, "ITEM_NO_KNUCKLE_000", "K0"}}, kWeaponRecord)},
-                  {0xf06a3597, "SDBJPN", stringTable({{"K0", "Fist"}})},
+                  {tox2::kRegion.weapon_names, kTexts, stringTable({{"K0", "Fist"}})},
                   {0x78dfb206, "ITMDB", itemList({{0x400004c, "COSTUME_JUR_DEF", "C", 0x20, 2}}, kVisualRecord)},
-                  {0x8d88248b, "SDBJPN", stringTable({{"C", "Usual"}})}});
+                  {tox2::kRegion.visual_names, kTexts, stringTable({{"C", "Usual"}})}});
     writeArchive(dlc / "111" / "FILEHEADER.EDAT", dlc / "111" / "TLFILE.EDAT",
                  {{1, "SDBENG", stringTable({{"P", "English"}, {"Q", "Only English"}})},
                   {2, "SDBJPN", stringTable({{"P", "Own"}})},
@@ -220,7 +224,7 @@ void installAndPacksAreRead() {
     CHECK(weapons == (std::vector<tox2::GameWeapon>{{2, 1, true, "Fist", ""}}));
     const std::vector<tox2::GameCostume> costumes = tox2::loadGameCostumes(usrdir, dlc);
     CHECK(costumes == (std::vector<tox2::GameCostume>{{0x400004c, 0, 1, 0, "Usual"},
-                                                      {0x40001bc, 0, 1, 111, "Own"},
+                                                      {0x40001bc, 0, 1, 111, kTexts == "SDBENG" ? "English" : "Own"},
                                                       {0x40001bd, 0, 2, 111, "Only English"}}));
     CHECK(tox2::loadGameCostumes(usrdir, folder / "nowhere").size() == 1);
     CHECK(tox2::loadGameWeapons(folder / "nowhere").empty());
@@ -274,9 +278,9 @@ void swimwearIsLeftOutOfVersus() {
             {{0x78dfb206, "ITMDB",
               itemList({{0x400004c, "COSTUME_JUR_DEF", "C", 0x20, 2}, {0x400004d, "COSTUME_GAI", "S", 0x20, 1u << 7}},
                        kVisualRecord)},
-             {0x8d88248b, "SDBJPN", stringTable({{"C", "Usual"}, {"S", "水着"}})}});
+             {tox2::kRegion.visual_names, kTexts, stringTable({{"C", "Usual"}, {"S", "水着"}})}});
     writeArchive(pack / "FILEHEADER.EDAT", pack / "TLFILE.EDAT",
-                 {{1, "SDBJPN", stringTable({{"N", "First"}, {"M", "Second"}, {"O", "Third"}})},
+                 {{1, kTexts, stringTable({{"N", "First"}, {"M", "Second"}, {"O", "Third"}})},
                   {2, "SDBDUE", stringTable({{"N", "Badeanzug"}, {"O", "Anzug"}})},
                   {3, "SDBENG", stringTable({{"T", "For a day at the beach."}, {"U", "For a day at the office."}})},
                   {4, "ITMDB",

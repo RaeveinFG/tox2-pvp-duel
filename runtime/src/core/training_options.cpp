@@ -14,6 +14,8 @@ namespace {
 
 constexpr std::array<std::uint32_t, 4> kRecover = {kRecoverOpponent, kRecoverBoth, kRecoverPlayer1, kRecoverOff};
 constexpr std::array<std::uint32_t, 3> kDodgeCounts = {1, 2, 3};
+// The choices for the super meter, in their order.
+enum : std::size_t { kFullAfterReset, kAlwaysFull, kAsInAMatch, kMeterChoices };
 // The last choice of the max AC: no AC rule, each fighter keeps the AC of their save.
 constexpr std::size_t kOwnAc = kTrainingMaxAcChoices.size();
 
@@ -25,10 +27,10 @@ std::size_t placeOf(const std::array<std::uint32_t, kCount>& values, std::uint32
 
 const char* onOff(bool on) { return on ? "On" : "Off"; }
 
-// The display options. The meter is on at first, so that players find it; the other two are for those who look for
-// them.
+// The display options. The meter is on at first, so that players find it, and so are the names of the artes, which show
+// in a match too; the other two are for those who look for them.
 std::array<std::atomic<bool>, kTrainingOptionCount - static_cast<std::size_t>(TrainingOption::FrameMeter)> g_shown = {
-        true, false, false};
+        true, false, false, true};
 // The rest of the dummy's options is older than this file and lives in core/threads.h.
 std::atomic<std::uint8_t> g_playback{0};
 std::atomic<std::uint8_t> g_slot{0};  // kDummySlots: by chance
@@ -50,7 +52,7 @@ const char* trainingOptionName(TrainingOption option) {
         case TrainingOption::Player2Hp: return "P2 HP";
         case TrainingOption::Damage: return "Damage";
         case TrainingOption::MaxTp: return "Max TP";
-        case TrainingOption::InfiniteTp: return "Infinite TP";
+        case TrainingOption::SuperMeter: return "Super Meter";
         case TrainingOption::AcRefill: return "AC Refill";
         case TrainingOption::MaxAc: return "Max AC";
         case TrainingOption::Stance: return "Stance";
@@ -64,6 +66,7 @@ const char* trainingOptionName(TrainingOption option) {
         case TrainingOption::FrameMeter: return "Frame Meter";
         case TrainingOption::AttackData: return "Attack Data";
         case TrainingOption::InputHistory: return "Input History";
+        case TrainingOption::ArteNames: return "Arte Names";
     }
     return "";
 }
@@ -76,7 +79,7 @@ const char* trainingOptionNote(TrainingOption option) {
         case TrainingOption::Player2Hp: return "The HP player 2 has when full.";
         case TrainingOption::Damage: return "Auto: the share for the fighters' level, as in a match.";
         case TrainingOption::MaxTp: return "As in a match: by the fighter's level.";
-        case TrainingOption::InfiniteTp: return "Artes use up no TP.";
+        case TrainingOption::SuperMeter: return "The TP bar. In a match it starts at 50 and the fight fills it.";
         case TrainingOption::AcRefill: return "Instant: all AC is back once the attacks stop.";
         case TrainingOption::MaxAc: return "A match starts with 6. Save's own: no AC rules at all.";
         case TrainingOption::Stance: return "Jump: the dummy jumps again and again.";
@@ -92,6 +95,7 @@ const char* trainingOptionNote(TrainingOption option) {
             return "Green: start-up, red: can hit, blue: recovery, yellow: hit or blocking, grey: step.";
         case TrainingOption::AttackData: return "The damage of the last hit and of the combo.";
         case TrainingOption::InputHistory: return "What you pressed, the newest on top.";
+        case TrainingOption::ArteNames: return "The arte each player uses, next to their life bar, in every match.";
     }
     return "";
 }
@@ -104,7 +108,7 @@ std::size_t trainingChoiceCount(TrainingOption option) {
         case TrainingOption::Player2Hp: return kLocalVsHpPercents.size();
         case TrainingOption::Damage: return kLocalVsDamagePercents.size();
         case TrainingOption::MaxTp: return kTrainingMaxTpChoices.size();
-        case TrainingOption::InfiniteTp:
+        case TrainingOption::SuperMeter: return kMeterChoices;
         case TrainingOption::AcRefill: return 2;
         case TrainingOption::MaxAc: return kTrainingMaxAcChoices.size() + 1;
         case TrainingOption::Stance: return 2;
@@ -117,7 +121,8 @@ std::size_t trainingChoiceCount(TrainingOption option) {
         case TrainingOption::AirTech:
         case TrainingOption::FrameMeter:
         case TrainingOption::AttackData:
-        case TrainingOption::InputHistory: return 2;
+        case TrainingOption::InputHistory:
+        case TrainingOption::ArteNames: return 2;
     }
     return 1;
 }
@@ -130,7 +135,9 @@ std::size_t trainingChoice(TrainingOption option) {
         case TrainingOption::Player2Hp: return placeOf(kLocalVsHpPercents, trainingHpPercent(1));
         case TrainingOption::Damage: return pvpDamageAuto() ? 0 : placeOf(kLocalVsDamagePercents, pvpDamagePercent());
         case TrainingOption::MaxTp: return placeOf(kTrainingMaxTpChoices, trainingMaxTp());
-        case TrainingOption::InfiniteTp: return pvpInfiniteTp() ? 1 : 0;
+        case TrainingOption::SuperMeter:
+            if (pvpInfiniteTp()) return kAlwaysFull;
+            return trainingStartsFull() ? kFullAfterReset : kAsInAMatch;
         case TrainingOption::AcRefill: return trainingInstantAc() ? 1 : 0;
         case TrainingOption::MaxAc: return pvpAcLimit() ? placeOf(kTrainingMaxAcChoices, trainingMaxAc()) : kOwnAc;
         case TrainingOption::Stance: return std::min<std::size_t>(trainingStance(), 1);
@@ -143,7 +150,8 @@ std::size_t trainingChoice(TrainingOption option) {
         case TrainingOption::InputDelay: return g_input_delay.load();
         case TrainingOption::FrameMeter:
         case TrainingOption::AttackData:
-        case TrainingOption::InputHistory: return trainingShows(option) ? 1 : 0;
+        case TrainingOption::InputHistory:
+        case TrainingOption::ArteNames: return trainingShows(option) ? 1 : 0;
     }
     return 0;
 }
@@ -162,12 +170,17 @@ std::string trainingChoiceText(TrainingOption option) {
             constexpr std::array<const char*, 4> kTogether = {"P2", "Both", "P1", "Off"};
             return pvpTrainingTogether() ? kTogether[choice] : kAlone[choice];
         }
+        case TrainingOption::SuperMeter: {
+            constexpr std::array<const char*, kMeterChoices> kTexts = {"Full after a reset", "Always full",
+                                                                       "As in a match"};
+            return kTexts[choice];
+        }
         case TrainingOption::EvenStats:
-        case TrainingOption::InfiniteTp:
         case TrainingOption::AirTech:
         case TrainingOption::FrameMeter:
         case TrainingOption::AttackData:
-        case TrainingOption::InputHistory: return onOff(choice != 0);
+        case TrainingOption::InputHistory:
+        case TrainingOption::ArteNames: return onOff(choice != 0);
         case TrainingOption::Player1Hp:
         case TrainingOption::Player2Hp: return std::format("{}%", kLocalVsHpPercents[choice]);
         case TrainingOption::Damage:
@@ -212,7 +225,10 @@ void setTrainingChoice(TrainingOption option, std::size_t choice) {
             break;
         }
         case TrainingOption::MaxTp: setTrainingMaxTp(kTrainingMaxTpChoices[choice]); break;
-        case TrainingOption::InfiniteTp: setPvpInfiniteTp(choice != 0); break;
+        case TrainingOption::SuperMeter:
+            setPvpInfiniteTp(choice == kAlwaysFull);
+            setTrainingStartsFull(choice != kAsInAMatch);
+            break;
         case TrainingOption::AcRefill: setTrainingInstantAc(choice != 0); break;
         case TrainingOption::MaxAc:
             setPvpAcLimit(choice != kOwnAc);
@@ -228,7 +244,8 @@ void setTrainingChoice(TrainingOption option, std::size_t choice) {
         case TrainingOption::InputDelay: g_input_delay.store(static_cast<std::uint8_t>(choice)); break;
         case TrainingOption::FrameMeter:
         case TrainingOption::AttackData:
-        case TrainingOption::InputHistory: shown(option).store(choice != 0); break;
+        case TrainingOption::InputHistory:
+        case TrainingOption::ArteNames: shown(option).store(choice != 0); break;
     }
 }
 
@@ -286,6 +303,7 @@ TrainingRules togetherTrainingRules() {
     choose(TrainingOption::RecoverHp, placeOf(kRecover, kRecoverBoth));
     choose(TrainingOption::Damage, placeOf(kLocalVsDamagePercents, kDamageAuto));
     choose(TrainingOption::MaxTp, placeOf(kTrainingMaxTpChoices, kTrainingTpByLevel));
+    choose(TrainingOption::SuperMeter, kAsInAMatch);
     choose(TrainingOption::MaxAc, placeOf(kTrainingMaxAcChoices, kLocalVsStartAc));
     return rules;
 }

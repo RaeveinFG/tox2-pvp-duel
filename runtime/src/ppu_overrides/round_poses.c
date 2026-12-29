@@ -47,11 +47,12 @@ TOX2_PPU_FUNC(fn_0003d694) {
 TOX2_PPU_FUNC(fn_0006ed34);
 // Behind the number of Ludger's motions stands a letter for the weapon in his hand. The poses have none, so for the
 // call he is somebody with one weapon.
+// All his other motions keep it.
 static bool startMotion(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor, uint32_t motion) {
     enum { kHasThreeWeapons = 0x4954u };
     const uint32_t weapons = tox2Read32(base, actor + kActorStatus) + kHasThreeWeapons;
     const uint8_t own = tox2Read8(base, weapons);
-    tox2Write8(base, weapons, 0);
+    if (isPose(motion)) tox2Write8(base, weapons, 0);
     ctx->fpr[1].f64 = kPoseBlend;
     ctx->gpr[3] = actor;
     ctx->gpr[4] = motion;
@@ -64,7 +65,7 @@ static bool startMotion(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor, uint
 // The face of the game's own stunned action, whose eyes and mouth are in the table of all actions.
 TOX2_PPU_FUNC(fn_009b4c78);
 TOX2_PPU_FUNC(fn_009b4c68);
-static void putOnTiredFace(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor) {
+static void putOnStunnedFace(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor) {
     enum { kActions = 0x01050d28u, kActionSize = 0x14u, kStunned = 0x1fu, kEyes = 0xcu, kMouth = 0x10u };
     enum { kModelHandle = 0x2cu };
     const uint32_t stunned = kActions + kStunned * kActionSize;
@@ -98,7 +99,7 @@ void tox2ShowRoundPose(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor) {
     const Tox2Fpr number = ctx->fpr[1];
     const uint64_t lr = ctx->lr;
     if (wanted == kTox2TiredPose) {
-        if (startMotion(ctx, base, actor, kOutOfBreath)) putOnTiredFace(ctx, base, actor);
+        if (startMotion(ctx, base, actor, kOutOfBreath)) putOnStunnedFace(ctx, base, actor);
     } else {
         // The game's own random number picks the pose, so both sides of an online match see the same one.
         ctx->gpr[3] = 0;
@@ -111,4 +112,41 @@ void tox2ShowRoundPose(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor) {
     memcpy(&ctx->gpr[2], registers, sizeof registers);
     ctx->fpr[1] = number;
     ctx->lr = lr;
+}
+
+void tox2ShowSceneMotion(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor) {
+    enum { kHitStun = 0x17u, kStance = 0u, kFalls = 0x12u };
+    if (tox2Read32(base, actor + kActorAction) != kHitStun) return;
+    const uint32_t shown = tox2Read32(base, actor + kActorMotion);
+    uint32_t motion = tox2BurstMotion(base, actor);
+    if (motion != 0u) {
+        // In a burst it takes the place of the reeling as well, which goes on for almost as long as the wait. From then
+        // on nothing starts it anew: a second start was a flinch (tox2KeepsBurstMotion()).
+        if (shown == motion) {
+            tox2KeepsBurstSpeed(base, actor);
+            return;
+        }
+    } else {
+        if (shown != kStance && shown != kFalls) return;
+        motion = tox2SceneMotion(base, actor);
+        if (motion == 0u) return;
+        if (motion == kFalls) tox2HangInScene(base, actor);
+        // Once the motion of a hit is over, the game shows the stance until the hit stun ends, and in a scene it does
+        // not.
+        if (shown != kStance) return;
+    }
+    const Tox2PpuContext before = *ctx;
+    const bool starts = startMotion(ctx, base, actor, motion);
+    ctx->gpr[2] = before.gpr[2];
+    if (starts) putOnStunnedFace(ctx, base, actor);
+    *ctx = before;
+}
+
+// For every ailment the game asks in each frame whether its effect (r6) belongs on a fighter (r3) now (r5), and puts it
+// up or takes it away. Whoever sways in a burst has the stars of somebody who is stunned, without being it.
+TOX2_PPU_FUNC(fn_0005d7fc_generated);
+TOX2_PPU_FUNC(fn_0005d7fc) {
+    enum { kStars = 0x62u };
+    if ((uint32_t)ctx->gpr[6] == kStars && tox2BurstMotion(base, (uint32_t)ctx->gpr[3]) != 0u) ctx->gpr[5] = 1u;
+    TOX2_TAIL(fn_0005d7fc_generated);
 }

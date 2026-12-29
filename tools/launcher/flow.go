@@ -13,8 +13,8 @@ import (
 	"strings"
 
 	"tox2-recomp/tools/launcher/internal/build"
-	"tox2-recomp/tools/launcher/internal/english"
 	"tox2-recomp/tools/launcher/internal/fetch"
+	"tox2-recomp/tools/launcher/internal/locate"
 	"tox2-recomp/tools/launcher/internal/output"
 	"tox2-recomp/tools/launcher/internal/pins"
 	"tox2-recomp/tools/launcher/internal/source"
@@ -30,14 +30,19 @@ import (
 // check the order without downloading or building anything. newSteps binds the
 // real ones; the ones that exist only on Windows are bound by bindPlatform.
 type steps struct {
-	resolvePaths func(gameDir, pup string, interactive, noDialogs bool) (string, string, error)
-	interactive  func() bool
-	hddDir       func() (string, error)
-	check        func(disc validate.Disc, pup, hddDir string, t pins.Target, p ui.Progress) []validate.Problem
-	resolveWork  func(override string) (workdir.Dir, error)
-	checkSpace   func(d workdir.Dir, gameDir string) error
-	confirm      func(question string) (bool, error)
-	elevated     func() bool
+	interactive func() bool
+	findCopies  func(ctx context.Context) []locate.Copy
+	downloads   func() string // the player's download folder
+	pickCopy    func(title string, isDisc func(folder string) bool) (string, error)
+	pickFile    func(title string, filter [][2]string) (string, error)
+	window      func(w ui.Window) (int, error)
+	fetchPup    func(ctx context.Context, dest string, t pins.Target, p ui.Progress) error
+	hddDir      func(folder string) (string, error)
+	check       func(disc validate.Disc, pup, hddDir string, r pins.Region, p ui.Progress) []validate.Problem
+	resolveWork func(override string) (workdir.Dir, error)
+	checkSpace  func(d workdir.Dir, gameDir string) error
+	confirm     func(question string) (bool, error)
+	elevated    func() bool
 
 	detectVS        func(clangMajor int) (*toolchain.MSVC, error)
 	provision       func(ctx context.Context, d workdir.Dir, tools []pins.Tool, names []string, p ui.Progress) error
@@ -46,6 +51,7 @@ type steps struct {
 	xwinLicenseURL  string
 
 	checkout      func(ctx context.Context, git, repo, commit, dest string, env []string) error
+	overlay       func(dest, folder string) error
 	checkTarget   func(dest string, t pins.Target) error
 	fetchRepoDeps func(ctx context.Context, src string, d workdir.Dir, p ui.Progress) (string, error)
 
@@ -54,28 +60,34 @@ type steps struct {
 
 	defaultJobs func() (int, error)
 	runBuild    func(ctx context.Context, cmds []build.Command, env []string, s *workdir.State, log io.Writer, p ui.Progress) error
-	place       func(src, gameDir, image, hddDir string, crtDLLs []string, p ui.Progress) ([]string, error)
+	place       func(src, gameDir, folder, image, hddDir string, crtDLLs []string, p ui.Progress) ([]string, error)
 
 	// After the build, Windows only; nil skips them (tests, other systems).
 	// shortcut makes the desktop shortcut to launcher, with the game's icon, and returns its path.
-	shortcut  func(launcher, exe string) (string, error)
-	keep      func(gameDir string) (string, error) // puts a copy of the launcher next to the game and returns its path
-	startGame func(exe string) error               // starts the game without waiting for it
+	shortcut  func(name, launcher, exe string) (string, error)
+	keep      func(dir string) (string, error) // puts a copy of the launcher into the game's folder and returns its path
+	startGame func(exe string) error           // starts the game without waiting for it
 }
 
 func newSteps() *steps {
 	s := &steps{
-		resolvePaths: ui.ResolvePaths,
-		interactive:  ui.IsInteractive,
-		hddDir:       output.HddDir,
-		check:        validate.Check,
-		resolveWork:  workdir.Resolve,
-		checkSpace:   func(d workdir.Dir, gameDir string) error { return d.CheckFreeSpace(gameDir) },
-		confirm:      ui.Confirm,
-		elevated:     func() bool { return false },
+		interactive: ui.IsInteractive,
+		findCopies:  func(ctx context.Context) []locate.Copy { return locate.Find(ctx, locate.UsualPlaces()) },
+		downloads:   locate.Downloads,
+		pickCopy:    ui.PickCopy,
+		pickFile:    ui.PickFile,
+		window:      ui.ShowWindow,
+		fetchPup:    downloadPup,
+		hddDir:      output.HddDir,
+		check:       validate.Check,
+		resolveWork: workdir.Resolve,
+		checkSpace:  func(d workdir.Dir, gameDir string) error { return d.CheckFreeSpace(gameDir) },
+		confirm:     ui.Confirm,
+		elevated:    func() bool { return false },
 
 		provision:     toolchain.Provision,
 		checkout:      source.Checkout,
+		overlay:       source.Overlay,
 		checkTarget:   source.CheckTarget,
 		fetchRepoDeps: build.FetchRepoDeps,
 
@@ -99,15 +111,16 @@ func newSteps() *steps {
 
 // flow holds the inputs of one run and what the steps have produced so far.
 type flow struct {
-	o      options
-	repo   string // the repository to clone: --source-repo, else the injected one
-	ref    string // the commit to build, lower case
-	target pins.Target
-	tools  []pins.Tool
-	s      *steps
-	out    io.Writer // progress and messages
-	errOut io.Writer // problems that end the run
-	p      ui.Progress
+	o       options
+	repo    string        // the repository to clone: --source-repo, else the injected one
+	ref     string        // the commit to build, lower case
+	regions []pins.Region // the releases this launcher builds
+	region  pins.Region   // the one of this run, by the copy
+	tools   []pins.Tool
+	s       *steps
+	out     io.Writer // progress and messages
+	errOut  io.Writer // problems that end the run
+	p       ui.Progress
 
 	// launcherCommit is the commit this launcher was built from, for messages.
 	launcherCommit string
@@ -116,11 +129,13 @@ type flow struct {
 	releasesURL string
 
 	// Set while the run advances.
+	game     string       // the disc of this run
 	work     *workdir.Dir // nil until the work directory is locked
 	logPath  string       // empty until the log file is open
 	warnings []string
 	reboot   bool
 	shortcut string // the desktop shortcut, empty until it is made
+	playing  bool   // the game was started
 	kept     string // what stays in the work directory, for the summary
 }
 
@@ -141,10 +156,13 @@ const pinnedClang = "llvm"
 // run executes the flow and turns its outcome into an exit code and a message.
 func (f *flow) run(ctx context.Context) int {
 	err := f.execute(ctx)
-	if err == nil {
-		return exitOK
+	switch {
+	case err != nil:
+		return f.report(ctx, err)
+	case f.playing:
+		return exitPlaying
 	}
-	return f.report(ctx, err)
+	return exitOK
 }
 
 // outdatedURL finds the URL in the error of a pinned download that is gone or
@@ -164,14 +182,7 @@ func (f *flow) report(ctx context.Context, err error) int {
 		}
 		return exitInterrupted
 	case errors.As(err, &refused):
-		fmt.Fprintln(f.errOut, "The inputs cannot be used:")
-		for _, p := range refused.problems {
-			if p.Path != "" {
-				fmt.Fprintf(f.errOut, "  - %s (%s)\n", p.Message, p.Path)
-			} else {
-				fmt.Fprintf(f.errOut, "  - %s\n", p.Message)
-			}
-		}
+		fmt.Fprintf(f.errOut, "The inputs cannot be used:\n%s", f.listProblems(refused.problems))
 		return exitInputRefuse
 	case errors.As(err, &usage):
 		fmt.Fprintf(f.errOut, "tox2-launcher: %v\n", usage)
@@ -191,6 +202,18 @@ func (f *flow) report(ctx context.Context, err error) int {
 		}
 	}
 	return exitFailure
+}
+
+func (f *flow) listProblems(problems []validate.Problem) string {
+	var b strings.Builder
+	for _, p := range problems {
+		if p.Path != "" {
+			fmt.Fprintf(&b, "  - %s (%s)\n", p.Message, f.shown(p.Path))
+		} else {
+			fmt.Fprintf(&b, "  - %s\n", p.Message)
+		}
+	}
+	return b.String()
 }
 
 // outdatedMessage is the one message of a launcher release whose pins no longer
@@ -226,67 +249,68 @@ func toolNames(xwin bool) []string {
 	return names
 }
 
-func (f *flow) execute(ctx context.Context) error {
-	s, p := f.s, f.p
-	if s.elevated() {
-		p.Warn("The launcher is running with administrator rights. It does not need them; continuing.")
-	}
+// The player's wish to start over: from another copy than the one the launcher
+// proposed, or from the same one after something else was put right.
+var (
+	errOtherCopy = errors.New("another copy")
+	errSameCopy  = errors.New("the same copy")
+)
 
-	// The player's inputs, checked before anything is downloaded.
-	hddDir, err := s.hddDir()
+func (f *flow) execute(ctx context.Context) error {
+	if f.s.elevated() {
+		f.p.Warn("The launcher is running with administrator rights. It does not need them; continuing.")
+	}
+	last, err := f.lastInputs()
 	if err != nil {
 		return err
 	}
-	last, err := f.offerLastInputs(ctx, hddDir)
-	if err != nil {
-		return err
-	}
-	gameDir, pup, err := s.resolvePaths(last.GameDir, last.Pup, s.interactive(), f.o.noDialogs)
-	if err != nil {
-		return err
-	}
-	disc, closeDisc, err := f.openDisc(gameDir)
-	if err != nil {
-		return err
-	}
-	defer closeDisc()
-	// The game is placed in <gameDir>/tox2-pvp: in the disc folder, or next to the disc image.
-	gameDir = disc.Root
-	if problems := s.check(disc, pup, hddDir, f.target, p); len(problems) > 0 {
-		return &inputsRefusedError{problems}
-	}
-	usa, err := f.resolveUSA(last.USA)
-	if err != nil {
-		return err
-	}
-	var eng *englishText
-	var dlc *english.DLC
-	dlcIn := ""
-	if usa != "" {
-		e, closeEnglish, err := f.prepareEnglish(disc, usa)
-		if err != nil {
+	for pick := false; ; {
+		f.warnings = nil
+		// The player's inputs, checked before anything is downloaded.
+		in, err := f.gather(ctx, last, pick)
+		if err == nil {
+			err = f.make(ctx, in, last)
+			in.Close()
+		}
+		var refused *inputsRefusedError
+		if errors.As(err, &refused) && f.canAsk() {
+			err = f.afterRefusal(ctx, refused)
+		}
+		switch {
+		case errors.Is(err, errOtherCopy):
+			pick = true
+		case errors.Is(err, errSameCopy):
+			f.o.gameDir, pick = f.game, false
+		default:
 			return err
 		}
-		defer closeEnglish()
-		eng = e
-		if dlcIn, err = f.resolveDLC(last.DLC); err != nil {
-			return err
-		}
-		if dlcIn != "" {
-			if dlc, err = f.prepareDLC(dlcIn); err != nil {
-				return err
-			}
-		}
-	} else {
-		f.say("English text: no North American copy given, the game text stays Japanese.")
-		if f.o.dlcDir != "" {
-			f.warn("The English DLC needs the English text (--usa-dir); the DLC is not installed.")
-		}
 	}
-	inputs := lastInputs{GameDir: disc.Path, Pup: pup, USA: usa, DLC: dlcIn, Licences: last.Licences}
-	if err := saveLastInputs(hddDir, inputs); err != nil {
-		f.warn("The chosen files could not be remembered for the next update (%v).", err)
+}
+
+// afterRefusal shows why the files were refused. It returns errSameCopy or
+// errOtherCopy when the player goes on, else refused.
+func (f *flow) afterRefusal(ctx context.Context, refused *inputsRefusedError) error {
+	answer, err := f.show(ctx, ui.Window{
+		Title: windowTitle, Heading: "This does not work yet",
+		Text:    strings.TrimSuffix(f.listProblems(refused.problems), "\n"),
+		Buttons: []string{"Try again", "Pick another copy", "Cancel"},
+	})
+	switch {
+	case err == nil && answer == 0:
+		return errSameCopy
+	case err == nil && answer == 1:
+		return errOtherCopy
 	}
+	return refused
+}
+
+// make builds the game from in and places it.
+func (f *flow) make(ctx context.Context, in *inputs, last lastInputs) error {
+	s, p := f.s, f.p
+	disc, hddDir := in.disc, in.hddDir
+	// The game gets a folder of its own in gameDir: in the disc folder, or next to the disc image.
+	gameDir := disc.Root
+	placed := filepath.Join(gameDir, f.region.Folder)
 
 	// The work directory.
 	d, err := s.resolveWork(f.o.workDir)
@@ -341,7 +365,7 @@ func (f *flow) execute(ctx context.Context) error {
 	if xwin {
 		toolchainKind = "xwin"
 	}
-	state, err := d.LoadState(f.ref+"+"+toolchainKind, f.target.EbootBin.SHA256)
+	state, err := d.LoadState(f.ref+"+"+toolchainKind, f.region.EbootBin.SHA256)
 	if err != nil {
 		return err
 	}
@@ -352,18 +376,30 @@ func (f *flow) execute(ctx context.Context) error {
 			f.warn("The amount of memory is unknown (%v); building with one job.", jerr)
 		}
 	}
-	licences := licencesOf(xwin, s.xwinLicenseURL)
-	if err := f.consent(ctx, d, gameDir, xwin, jobs, last.Licences == licences); err != nil {
+	plan := plan{work: d, in: in, xwin: xwin, jobs: jobs}
+	if err := f.consent(ctx, plan, last.Licences); err != nil {
 		return err
 	}
-	inputs.Licences = licences
-	if err := saveLastInputs(hddDir, inputs); err != nil {
-		f.warn("The answer about the licences could not be remembered for the next update (%v).", err)
-	}
 
-	// The inputs are copied while the player is still here: a file that changed
-	// after validation is found now, not after the downloads.
-	if err := f.copyInputs(d, disc, pup, state); err != nil {
+	// What Sony and the player have to give comes first, while the player is
+	// still here: a file that is missing or that changed after the checks is
+	// found now, not after the downloads.
+	licences := rememberLicences(last.Licences, plan.licences(s.xwinLicenseURL))
+	first := "Getting the game's source code"
+	if in.pup == "" {
+		first += " and the PS3 system software"
+	}
+	f.stage(1, first, "")
+	if in.pup == "" {
+		if in.pup, err = f.fetchPup(ctx); err != nil {
+			return err
+		}
+	}
+	remember := lastInputs{GameDir: disc.Path, Pup: in.pup, USA: in.usa, DLC: in.dlcIn, Licences: licences}
+	if err := saveLastInputs(hddDir, remember); err != nil {
+		f.warn("The chosen files could not be remembered for the next update (%v).", err)
+	}
+	if err := f.copyInputs(d, disc, in.pup, state); err != nil {
 		return err
 	}
 
@@ -374,15 +410,22 @@ func (f *flow) execute(ctx context.Context) error {
 		return err
 	}
 	p.Step("Fetching the source")
-	if err := s.checkout(ctx, paths.Git, f.repo, f.ref, d.Src(), gitEnv); err != nil {
+	src := d.Src()
+	if err := source.DropOtherOverlay(src, f.region.Overlay); err != nil {
 		return err
 	}
-	if err := s.checkTarget(d.Src(), f.target); err != nil {
+	if err := s.checkout(ctx, paths.Git, f.repo, f.ref, src, gitEnv); err != nil {
+		return err
+	}
+	if err := s.overlay(src, f.region.Overlay); err != nil {
+		return err
+	}
+	if err := s.checkTarget(src, f.region.Target); err != nil {
 		return fmt.Errorf("the source checked out at commit %s does not match this launcher (built from commit %s): %w",
 			f.ref, orNone(f.launcherCommit), err)
 	}
 	p.Done()
-	msi, err := s.fetchRepoDeps(ctx, d.Src(), d, p)
+	msi, err := s.fetchRepoDeps(ctx, src, d, p)
 	if err != nil {
 		return err
 	}
@@ -391,6 +434,7 @@ func (f *flow) execute(ctx context.Context) error {
 	}
 
 	// The remaining tools.
+	f.stage(2, "Getting the build tools", "")
 	if err := s.provision(ctx, d, f.tools, []string{"llvm", "cmake", "ninja", "python"}, p); err != nil {
 		return err
 	}
@@ -409,39 +453,44 @@ func (f *flow) execute(ctx context.Context) error {
 	}
 
 	// The build.
-	cfg := build.Config{Work: d, Src: d.Src(), Tools: paths, MSVC: msvc, VulkanSDK: sdk, Jobs: jobs}
+	f.stage(3, "Building the game", plan.buildTime()+". You can do something else meanwhile")
+	cfg := build.Config{Work: d, Src: src, Tools: paths, MSVC: msvc, VulkanSDK: sdk, Jobs: jobs}
 	cfg.Env = build.Environment(cfg)
 	if err := s.runBuild(ctx, build.Plan(cfg), cfg.Env, state, logFile, p); err != nil {
 		return err
 	}
 
 	// The output.
+	f.stage(4, "Putting everything in place", "")
 	image := ""
 	if disc.Image {
 		image = filepath.Base(disc.Path)
 	}
-	placeWarnings, err := s.place(d.Src(), gameDir, image, hddDir, msvc.CRTDLLs, p)
+	placeWarnings, err := s.place(src, gameDir, f.region.Folder, image, hddDir, msvc.CRTDLLs, p)
 	if err != nil {
 		return err
 	}
 	for _, w := range placeWarnings {
 		f.warn("%s", w)
 	}
-	if eng != nil {
-		if err := f.installEnglish(ctx, hddDir, eng); err != nil {
+	if in.eng != nil {
+		if err := f.installEnglish(ctx, hddDir, in.eng); err != nil {
 			return err
 		}
 	}
-	if dlc != nil {
-		if err := f.installDLC(hddDir, dlc); err != nil {
+	if in.dlc != nil {
+		if err := f.installDLC(hddDir, in.dlc); err != nil {
 			return err
 		}
 	}
-	// The PvP build keeps its own saves, started as a copy of the normal build's.
-	if msg, err := output.CopySaves(hddDir); err != nil {
-		f.warn("%v. The PvP build starts without saves; copy them into %s by hand.", err, hddDir)
-	} else if msg != "" {
-		f.say("%s", msg)
+	// The PvP build keeps its own saves, started as a copy of the normal build's. That one is Japanese, and the game
+	// looks for saves under the name of its own region.
+	if f.region.TitleID == f.regions[0].TitleID {
+		if msg, err := output.CopySaves(hddDir); err != nil {
+			f.warn("%v. The PvP build starts without saves; copy them into %s by hand.", err, hddDir)
+		} else if msg != "" {
+			f.say("%s", msg)
+		}
 	}
 
 	// Cleanup and summary. The log and the lock are released first,
@@ -453,140 +502,97 @@ func (f *flow) execute(ctx context.Context) error {
 	} else if err := d.Clear(); err != nil {
 		f.warn("The work directory %s could not be cleared (%v). It can be deleted by hand.", d.Root, err)
 	} else if size := d.DownloadSize(); size > 0 {
-		f.kept = fmt.Sprintf("Kept for the next update: %s of build tools in %s. You can delete them.", formatMiB(size), d.Downloads())
+		f.kept = fmt.Sprintf("Kept for the next update: %s of build tools in %s. You can delete them.", formatMiB(size), f.shown(d.Downloads()))
 	}
-	exe := filepath.Join(gameDir, "tox2-pvp", "bin", "tox2_game.exe")
-	launcher, err := s.keep(gameDir)
+	exe := filepath.Join(placed, "bin", "tox2_game.exe")
+	launcher, err := s.keep(placed)
 	if err != nil {
 		f.warn("The launcher could not be copied next to the game (%v), so the shortcut cannot look for updates.", err)
 		launcher = ""
 	}
 	if s.shortcut != nil {
-		if lnk, err := s.shortcut(launcher, exe); err != nil {
+		if lnk, err := s.shortcut(f.region.Shortcut, launcher, exe); err != nil {
 			f.warn("The desktop shortcut could not be made (%v). Start the game from %s.", err, exe)
 		} else {
 			f.shortcut = lnk
 		}
 	}
-	f.summary(gameDir, hddDir)
+	f.summary(exe, hddDir)
 	f.offerStart(ctx, exe)
 	return nil
 }
 
-// offerLastInputs returns the inputs to use: the ones given as arguments, else the ones of the last
-// run when the player keeps them, else empty (the dialogs open). Without a console to ask on, the
-// remembered ones are used as they are.
-func (f *flow) offerLastInputs(ctx context.Context, hddDir string) (lastInputs, error) {
-	if f.o.gameDir != "" || f.o.pup != "" {
-		return lastInputs{GameDir: f.o.gameDir, Pup: f.o.pup}, nil
+// lastInputs returns the files of the last run, or nothing when the player names a disc. An update by a launcher that
+// knew no regions names none and means the Japanese game.
+func (f *flow) lastInputs() (lastInputs, error) {
+	var newest lastInputs
+	if f.o.gameDir != "" {
+		return newest, nil
 	}
-	last, ok := loadLastInputs(hddDir)
-	if !ok {
-		return lastInputs{}, nil
+	only := f.o.region
+	if only == "" && f.o.update {
+		only = f.regions[0].Key
 	}
-	last.USA = existing(last.USA)
-	last.DLC = existing(last.DLC)
-	if last.USA == "" {
-		last.DLC = ""
+	for _, r := range f.regions {
+		if only != "" && r.Key != only {
+			continue
+		}
+		hddDir, err := f.s.hddDir(r.Folder)
+		if err != nil {
+			return newest, err
+		}
+		if last, ok := loadLastInputs(hddDir); ok && (newest.GameDir == "" || last.when.After(newest.when)) {
+			newest = last
+		}
 	}
-	f.say("Files from the last run:")
-	f.say("  disc:          %s", last.GameDir)
-	f.say("  PS3UPDAT.PUP:  %s", last.Pup)
-	if last.USA != "" {
-		f.say("  English from: %s", last.USA)
+	if newest.GameDir != "" {
+		f.say("Using the files from the last run.")
 	}
-	if last.DLC != "" {
-		f.say("  DLC from:     %s", last.DLC)
-	}
-	if f.o.update || !f.s.interactive() {
-		return last, nil
-	}
-	same, err := f.ask(ctx, "Use the same files again?")
-	if err != nil || !same {
-		return lastInputs{}, err
-	}
-	return last, nil
+	return newest, nil
 }
 
-// offerStart asks whether to start the game now. It only asks on a console; a failed start is shown
+// offerStart shows the one button that is left: Play. An update starts the game without it. A failed start is shown
 // and does not change the outcome of the run.
 func (f *flow) offerStart(ctx context.Context, exe string) {
 	if f.s.startGame == nil || !f.s.interactive() {
 		return
 	}
-	if !f.o.update {
-		if start, err := f.ask(ctx, "Start the game now?"); err != nil || !start {
+	if f.canAsk() {
+		text := "Next time, start it with the shortcut on your desktop."
+		if f.shortcut == "" {
+			text = "Next time, start it from " + f.shown(exe) + "."
+		}
+		if f.reboot {
+			text += "\n\nIf your controller does not work, restart Windows once."
+		}
+		for _, w := range f.warnings {
+			text += "\n\n" + w
+		}
+		answer, err := f.show(ctx, ui.Window{
+			Title: windowTitle, Heading: "Xillia 2 Versus is ready", Text: text, Buttons: []string{"Play"},
+		})
+		if err != nil || answer != 0 {
 			return
 		}
-	}
-	if err := f.s.startGame(exe); err != nil {
-		f.say("The game could not be started (%v). Start it from %s.", err, exe)
+	} else if !f.o.update {
 		return
 	}
-	f.say("The game is starting. This window can be closed.")
+	if err := f.s.startGame(exe); err != nil {
+		f.say("The game could not be started (%v). Start it from %s.", err, f.shown(exe))
+		return
+	}
+	f.playing = true
 }
 
-// licencesOf names the licences of a run, to tell later whether the player has accepted these before.
-func licencesOf(xwin bool, xwinURL string) string {
-	if xwin {
-		return "LunarG Vulkan SDK; Microsoft " + xwinURL
-	}
-	return "LunarG Vulkan SDK"
-}
+// stages is the number of parts a run is told to the player in.
+const stages = 4
 
-// consent prints what the run will download and use, and asks once for the
-// licences that apply. Nothing has been downloaded when it declines. An update does not ask again for
-// licences the player accepted in an earlier run.
-func (f *flow) consent(ctx context.Context, d workdir.Dir, gameDir string, xwin bool, jobs int, accepted bool) error {
-	var total int64
-	f.say("")
-	f.say("The launcher downloads the build tools into %s and builds the game from them.", d.Root)
-	f.say("Downloads:")
-	for _, name := range toolNames(xwin) {
-		t, err := pins.Find(f.tools, name)
-		if err != nil {
-			return err
-		}
-		total += t.Size
-		f.say("  %s %s (%s)", t.Name, t.Version, formatMiB(t.Size))
+// stage starts one of these parts. The steps inside it print their own lines.
+func (f *flow) stage(n int, what, more string) {
+	if more != "" {
+		more = " (" + more + ")"
 	}
-	f.say("  FFmpeg and the GameInput package, as pinned by the source (sizes are known after the source download)")
-	f.say("Total of the listed files: %s", formatMiB(total))
-	if xwin {
-		f.say("C++ toolchain: downloaded from Microsoft")
-	} else {
-		f.say("C++ toolchain: the installed Visual Studio")
-	}
-	f.say("Disk space: %s in the work directory, %s in %s", formatGiB(workdir.WorkPeak+workdir.WorkPeak/10),
-		formatGiB(workdir.OutputSize+workdir.OutputSize/10), gameDir)
-	f.say("Build jobs: %d", jobs)
-	if f.o.skipGameInput {
-		f.say("GameInput runtime: skipped")
-	} else {
-		f.say("GameInput runtime: checked after the source download; a UAC prompt may follow")
-	}
-
-	f.say("Licences that apply:")
-	if xwin {
-		f.say("  Microsoft C++ runtime and Windows SDK: %s", f.s.xwinLicenseURL)
-	}
-	f.say("  LunarG Vulkan SDK terms (the SDK files are taken from the installer downloaded from vulkan.lunarg.com)")
-	if f.o.acceptLicenses {
-		f.say("Accepted with --accept-licenses.")
-		return nil
-	}
-	if f.o.update && accepted {
-		f.say("You accepted them in an earlier run.")
-		return nil
-	}
-	ok, err := f.ask(ctx, "Do you accept these licences and want to continue?")
-	if err != nil {
-		return fmt.Errorf("the answer could not be read (%w); use --accept-licenses to run without a prompt", err)
-	}
-	if !ok {
-		return errConsentDeclined
-	}
-	return nil
+	f.say("\n[%d/%d] %s%s", n, stages, what, more)
 }
 
 // ask puts a yes/no question to the player. A read of stdin cannot be
@@ -626,7 +632,7 @@ func (f *flow) copyInputs(d workdir.Dir, disc validate.Disc, pup string, state *
 		}
 	}
 	eboot := func() (io.ReadCloser, int64, error) { return disc.Open("PS3_GAME/USRDIR/EBOOT.BIN") }
-	if err := d.CopyInputs(eboot, pup, f.target, f.p); err != nil {
+	if err := d.CopyInputs(eboot, pup, f.region.Target, f.p); err != nil {
 		return err
 	}
 	return state.MarkDone(step)
@@ -664,13 +670,13 @@ func (f *flow) gameInput(msi string) {
 	}
 }
 
-func (f *flow) summary(gameDir, hddDir string) {
+func (f *flow) summary(exe, hddDir string) {
 	f.say("")
-	f.say("Done. Start the game with %s", filepath.Join(gameDir, "tox2-pvp", "bin", "tox2_game.exe"))
+	f.say("Done. Start the game with %s", f.shown(exe))
 	if f.shortcut != "" {
-		f.say("Desktop shortcut: %s", f.shortcut)
+		f.say("Desktop shortcut: %s", f.shown(f.shortcut))
 	}
-	f.say("Save data: %s", hddDir)
+	f.say("Save data: %s", f.shown(hddDir))
 	if f.kept != "" {
 		f.say("%s", f.kept)
 	}

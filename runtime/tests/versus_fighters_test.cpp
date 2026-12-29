@@ -113,7 +113,7 @@ void artesAreLearned() {
 }
 
 void skillsAreFixed() {
-    constexpr std::array<std::size_t, 9> kSkillsOn = {22, 26, 22, 18, 16, 25, 32, 28, 46};
+    constexpr std::array<std::size_t, 9> kSkillsOn = {22, 26, 22, 18, 16, 25, 32, 27, 46};
     for (std::uint32_t character = 1; character <= 9; ++character) {
         Record record = savedRecord(character, 77);
         tox2::makeVersusFighter(record, kArtes);
@@ -123,6 +123,8 @@ void skillsAreFixed() {
             count += on(record, skill) ? 1 : 0;
         }
         CHECK(count == kSkillsOn[character - 1]);
+        // The computer may use artes, whatever the TP, and attacks whatever the HP.
+        CHECK(word(record, 0x467c) == 9 && word(record, 0x4680) == 15 && word(record, 0x4684) == 19);
         for (const std::uint32_t skill : {0x31u, 0x48u, 0x49u, 0x4bu, 0x54u, 0x90u, 0xd2u, 0xd8u}) {
             CHECK(on(record, skill));
         }
@@ -131,6 +133,7 @@ void skillsAreFixed() {
         // Dash: Jude, Milla, Leia and Ludger, whose skills Yuri has too.
         CHECK(on(record, 0x4e) == (character == 1u || character == 2u || character == 6u || character == kLudger));
         // Alvin's charges go by the level, the attacks of two linked characters have no place in a duel.
+        CHECK(!on(record, 0xebu));  // Spell Boost, whose strength goes by the TP
         for (const std::uint32_t skill : {0x7au, 0x7bu, 0x7cu, 0x1fbu, 0x1fcu}) CHECK(!on(record, skill));
         // The Second Artes of Ludger's three weapons.
         for (const std::uint32_t skill : {0x100u, 0x101u, 0x102u, 0x108u, 0x10cu})

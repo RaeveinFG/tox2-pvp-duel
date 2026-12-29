@@ -5,13 +5,14 @@
 
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+
+#include "core/host_file.h"
 
 namespace tox2 {
 
@@ -41,13 +42,17 @@ private:
     std::size_t records_ = 0;  // where the file records begin
     std::uint32_t record_count_ = 0;
     std::unordered_map<std::uint32_t, std::uint32_t> by_hash_;
-    std::ifstream data_;
+    host::File data_;
 };
+
+// Where the file records begin in the archive's index (FILEHEADER.TOFHDB), which every release has at another place.
+// 0 when `index` is too short to say.
+std::size_t archiveRecordsAt(std::span<const std::uint8_t> index);
 
 // A NUL-terminated string at `at`, or empty when there is none.
 std::string readGameString(std::span<const std::uint8_t> data, std::size_t at);
 
-// The texts of a string table (.SDBJPN) by their names. The Japanese ones mark readings as
+// The texts of a string table (.SDBJPN, .SDBENG) by their names. The Japanese ones mark readings as
 // <Ruby text="...">word</Ruby>; only the word is kept.
 std::unordered_map<std::string, std::string> readStringTable(std::span<const std::uint8_t> table);
 

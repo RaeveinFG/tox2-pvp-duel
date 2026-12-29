@@ -76,8 +76,10 @@ constexpr std::array<std::uint16_t, 14> kSkillsLeia = {0x1c, 0x1f, 0x28, 0x29, 0
 constexpr std::array<std::uint16_t, 21> kSkillsGaius = {0x1c, 0x23, 0x28, 0x2d,  0x32,  0x45,  0x68,
                                                         0x73, 0x8a, 0xc4, 0xc8,  0xd1,  0xd7,  0xdc,
                                                         0xdd, 0xde, 0xe0, 0x12a, 0x12b, 0x12c, 0x12d};
-constexpr std::array<std::uint16_t, 17> kSkillsMuzet = {0x24, 0x29, 0x33, 0x5b, 0x5d, 0x68, 0xa3, 0xad, 0xc3,
-                                                        0xd3, 0xe3, 0xe4, 0xe5, 0xe6, 0xea, 0xeb, 0x1f8};
+// Not in this list although the save had it: 0xeb, Spell Boost. It makes her artes up to twice as strong the fewer TP
+// she has, and since 2026-12-27 a match starts with none.
+constexpr std::array<std::uint16_t, 16> kSkillsMuzet = {0x24, 0x29, 0x33, 0x5b, 0x5d, 0x68, 0xa3, 0xad,
+                                                        0xc3, 0xd3, 0xe3, 0xe4, 0xe5, 0xe6, 0xea, 0x1f8};
 // Ludger's Second Artes are not from that save (RaeveinFG, 2026-12-24): with the button held, 0x100 gives Double Swift
 // Strike and Reverse Falling Snow, 0x101 Double Demon Fang, 0x102 Tiger Rage, 0x108 Ultra Rapid Burst and 0x10c
 // Outlander Plus. They do nothing else.
@@ -85,25 +87,30 @@ constexpr std::array<std::uint16_t, 35> kSkillsLudger = {
         0x1c, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x28, 0x29, 0x2d, 0x32, 0x33,  0x47,  0x4e,  0x70,  0x71,  0xad, 0xc8,
         0xc9, 0xe4, 0xee, 0xef, 0xf1, 0xf2, 0xf3, 0xfc, 0xfd, 0xfe, 0xff, 0x100, 0x101, 0x102, 0x108, 0x10c, 0x114};
 
+// What the computer goes by when it plays a fighter, the choices of the game's Strategy menu: the nearest enemy, as it
+// sees fit, without concern for HP and for TP, no links and no linked artes, items as they are set. The same for
+// everybody (RaeveinFG, 2026-12-27). In the save the fighters come from only Ludger had these. The others were set
+// never to use an arte (23), and Milla, Gaius and Muzet to guard (14) and to keep their distance from 75 % HP down
+// (18).
+constexpr std::array<std::uint8_t, 8> kStrategy = {1, 9, 15, 19, 28, 31, 35, 37};
+
 struct Fighter {
     std::span<const std::uint16_t> skills;
-    // What the computer goes by when it plays the character: one choice for each of its eight tactics.
-    std::array<std::uint8_t, 8> tactics;
     std::array<std::uint8_t, 2> place;
     // On the arte button (neutral, up, side, down) until the player picks others. Ludger has them for each weapon.
     std::array<std::uint16_t, 4> artes;
 };
 
 constexpr std::array<Fighter, 9> kFighters = {{
-        {kSkillsJude, {1, 9, 15, 23, 28, 31, 35, 37}, {2, 1}, {0xd, 0xf, 0xe, 0xf}},
-        {kSkillsMilla, {8, 14, 18, 23, 28, 30, 35, 37}, {2, 3}, {0x3b, 0x30, 0x3f, 0x30}},
-        {kSkillsAlvin, {1, 9, 15, 23, 28, 31, 35, 37}, {3, 0}, {0x54, 0x54, 0x53, 0x57}},
-        {kSkillsElize, {1, 9, 15, 23, 28, 31, 35, 37}, {0, 1}, {0x6e, 0x5e1, 0x6f, 0x77}},
-        {kSkillsRowen, {1, 9, 15, 23, 28, 31, 35, 37}, {0, 3}, {0x8a, 0x93, 0x8f, 0x5e3}},
-        {kSkillsLeia, {1, 9, 15, 23, 28, 31, 35, 37}, {1, 0}, {0x537, 0xb6, 0xae, 0xb2}},
-        {kSkillsGaius, {8, 14, 18, 23, 28, 31, 35, 37}, {3, 4}, {0x3f8, 0x3ff, 0x406, 0x69a}},
-        {kSkillsMuzet, {4, 14, 18, 23, 28, 31, 35, 37}, {1, 4}, {0x417, 0x426, 0x6a3, 0x663}},
-        {kSkillsLudger, {1, 9, 15, 19, 28, 31, 35, 37}, {3, 2}, {0x505, 0x4d1, 0x4d1, 0x505}},
+        {kSkillsJude, {2, 1}, {0xd, 0xf, 0xe, 0xf}},
+        {kSkillsMilla, {2, 3}, {0x3b, 0x30, 0x3f, 0x30}},
+        {kSkillsAlvin, {3, 0}, {0x54, 0x54, 0x53, 0x57}},
+        {kSkillsElize, {0, 1}, {0x6e, 0x5e1, 0x6f, 0x77}},
+        {kSkillsRowen, {0, 3}, {0x8a, 0x93, 0x8f, 0x5e3}},
+        {kSkillsLeia, {1, 0}, {0x537, 0xb6, 0xae, 0xb2}},
+        {kSkillsGaius, {3, 4}, {0x3f8, 0x3ff, 0x406, 0x69a}},
+        {kSkillsMuzet, {1, 4}, {0x417, 0x426, 0x6a3, 0x663}},
+        {kSkillsLudger, {3, 2}, {0x505, 0x4d1, 0x4d1, 0x505}},
 }};
 // Ludger's sets in the order of his record: dual swords, hammer, guns, Chromatus. The first three weapons come with the
 // pick; the last is the one the story gives him.
@@ -183,7 +190,7 @@ void makeVersusFighter(std::span<std::uint8_t> record, std::span<const std::uint
             setBit(record, kSkillsOn, skill);
         }
     }
-    for (std::size_t i = 0; i < fighter->tactics.size(); ++i) setWord(record, kTactics + i * 4, fighter->tactics[i]);
+    for (std::size_t i = 0; i < kStrategy.size(); ++i) setWord(record, kTactics + i * 4, kStrategy[i]);
     for (std::size_t i = 0; i < fighter->place.size(); ++i) setWord(record, kPlace + i * 4, fighter->place[i]);
     setArtes(record, kActiveArtes, fighter->artes);
     if (word(record, kCharacter) != kLudger) return;

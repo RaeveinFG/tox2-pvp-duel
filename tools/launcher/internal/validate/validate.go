@@ -30,7 +30,7 @@ type Problem struct {
 type Disc struct {
 	// Path is the folder that contains PS3_GAME, or the .iso file.
 	Path string
-	// Root is the folder the game is placed in, as <Root>/tox2-pvp: Path for a
+	// Root is the folder the game is placed in, as <Root>/<folder of its region>: Path for a
 	// folder, the folder of the .iso for an image.
 	Root string
 	// Image is true for a disc image.
@@ -95,8 +95,9 @@ const copyBufferSize = 1 << 20
 // Check validates the disc folder, the PUP and the output locations. It does
 // not stop at the first problem, so the player sees everything to fix at once.
 // hddDir is the save data directory the placed game will use; the game
-// directory must not contain it. Hashing the 200 MB PUP reports through p.
-func Check(disc Disc, pup, hddDir string, t pins.Target, p ui.Progress) []Problem {
+// directory must not contain it. An empty pup is not checked: the launcher
+// fetches it later. Hashing the 200 MB PUP reports through p.
+func Check(disc Disc, pup, hddDir string, t pins.Region, p ui.Progress) []Problem {
 	var problems []Problem
 	add := func(path, format string, args ...any) {
 		problems = append(problems, Problem{Path: path, Message: fmt.Sprintf(format, args...)})
@@ -117,18 +118,20 @@ func Check(disc Disc, pup, hddDir string, t pins.Target, p ui.Progress) []Proble
 			add(disc.FilePath(ebootRel), "%s", msg)
 		}
 
-		if msg := checkWritable(gameDir); msg != "" {
+		if msg := checkWritable(gameDir, t.Folder); msg != "" {
 			add(gameDir, "%s", msg)
 		}
-		exePath := filepath.Join(gameDir, "tox2-pvp", "bin", "tox2_game.exe")
+		exePath := filepath.Join(gameDir, t.Folder, "bin", "tox2_game.exe")
 		if msg := checkNotRunning(exePath); msg != "" {
 			add(exePath, "%s", msg)
 		}
 	}
 
 	notPup := "PS3UPDAT.PUP is not the firmware 4.93 update file"
-	if msg := checkFile(pup, "PS3UPDAT.PUP", notPup, t.Pup, p); msg != "" {
-		add(pup, "%s", msg)
+	if pup != "" {
+		if msg := checkFile(pup, "PS3UPDAT.PUP", notPup, t.Pup, p); msg != "" {
+			add(pup, "%s", msg)
+		}
 	}
 
 	if hddDir == "" {
@@ -216,6 +219,16 @@ func checkOpened(open func(rel string) (io.ReadCloser, int64, error), rel, name,
 	return ""
 }
 
+// IsPinned reports whether path is a file with the size and SHA-256 of pin. A
+// file of another size is not read.
+func IsPinned(path, name string, pin pins.FilePin, p ui.Progress) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != pin.Size {
+		return false
+	}
+	return checkFile(path, name, "differs", pin, p) == ""
+}
+
 // hashProgress hashes what is written to it and reports the byte count.
 type hashProgress struct {
 	h     io.Writer
@@ -232,19 +245,19 @@ func (w *hashProgress) Write(b []byte) (int, error) {
 }
 
 // checkWritable creates and removes a temporary file where the launcher will
-// write: <gameDir>/tox2-pvp when it exists, else gameDir itself. The read-only
+// write: <gameDir>/<folder> when it exists, else gameDir itself. The read-only
 // attribute of a directory does not block file creation, so only an actual
 // create and delete detects a folder the player cannot write. It returns an
 // empty string on success.
-func checkWritable(gameDir string) string {
+func checkWritable(gameDir, folder string) string {
 	dir := gameDir
-	if info, err := os.Stat(filepath.Join(gameDir, "tox2-pvp")); err == nil && info.IsDir() {
-		dir = filepath.Join(gameDir, "tox2-pvp")
+	if info, err := os.Stat(filepath.Join(gameDir, folder)); err == nil && info.IsDir() {
+		dir = filepath.Join(gameDir, folder)
 	}
 	f, err := os.CreateTemp(dir, ".tox2-write-test-*")
 	if err != nil {
-		return fmt.Sprintf("The launcher cannot write to %s (%v). The game is placed in a tox2-pvp folder in the "+
-			"folder of the disc folder or disc image, so that folder must be writable.", dir, err)
+		return fmt.Sprintf("The launcher cannot write to %s (%v). The game is placed in a folder %s in the "+
+			"disc folder, or next to the disc image, so that place must be writable.", dir, err, folder)
 	}
 	name := f.Name()
 	f.Close()

@@ -8,8 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
+
+	"tox2-recomp/tools/launcher/internal/validate"
 )
 
 // testPair returns an archive pair with one stored .SDBJPN table holding key.
@@ -75,7 +79,7 @@ func TestOpenDLCRefusesEncryptedFiles(t *testing.T) {
 		"BLJS10188/USRDIR/107/FILEHEADER.EDAT": {Data: []byte("NPD\x00\x00\x00\x00\x04")},
 		"BLJS10188/USRDIR/107/TLFILE.EDAT":     {Data: []byte("NPD\x00\x00\x00\x00\x04")},
 	}
-	if _, err := OpenDLC(fsys); !errors.Is(err, ErrEncrypted) {
+	if _, err := OpenDLC(fsys, dlcTitleID); !errors.Is(err, ErrEncrypted) {
 		t.Fatalf("got %v, want ErrEncrypted", err)
 	}
 }
@@ -85,7 +89,7 @@ func TestOpenDLCRefusesADiscParamSFO(t *testing.T) {
 		"PARAM.SFO":                  {Data: dlcSFO("DG")},
 		"USRDIR/107/FILEHEADER.EDAT": {Data: []byte("x")},
 	}
-	if _, err := OpenDLC(fsys); err == nil {
+	if _, err := OpenDLC(fsys, dlcTitleID); err == nil {
 		t.Fatal("a disc PARAM.SFO was accepted")
 	}
 }
@@ -97,20 +101,21 @@ func TestOpenDLCRefusesAnUnknownPair(t *testing.T) {
 		"USRDIR/107/FILEHEADER.EDAT": {Data: header},
 		"USRDIR/107/TLFILE.EDAT":     {Data: data},
 	}
-	if _, err := OpenDLC(fsys); err == nil {
+	if _, err := OpenDLC(fsys, dlcTitleID); err == nil {
 		t.Fatal("a pair with unknown hashes was accepted")
 	}
 }
 
 func TestOpenDLCWithoutUSRDIR(t *testing.T) {
-	if _, err := OpenDLC(fstest.MapFS{"PARAM.SFO": {Data: dlcSFO("GD")}}); err == nil {
+	if _, err := OpenDLC(fstest.MapFS{"PARAM.SFO": {Data: dlcSFO("GD")}}, dlcTitleID); err == nil {
 		t.Fatal("a folder without USRDIR was accepted")
 	}
 }
 
 func TestInstallDLCKeepsOtherFiles(t *testing.T) {
 	hdd := t.TempDir()
-	dir := DLCDir(hdd)
+	d := &DLC{titleID: dlcTitleID, Files: []DLCFile{{"USRDIR/107/TLFILE.EDAT", []byte("data")}}, params: dlcSFO("GD")}
+	dir := d.Dir(hdd)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +123,6 @@ func TestInstallDLCKeepsOtherFiles(t *testing.T) {
 	if err := os.WriteFile(other, []byte("keep"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	d := &DLC{Files: []DLCFile{{"USRDIR/107/TLFILE.EDAT", []byte("data")}}, params: dlcSFO("GD")}
 	if err := InstallDLC(hdd, d); err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +134,110 @@ func TestInstallDLCKeepsOtherFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "PARAM.SFO")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// twoTables returns a pair with a Japanese and an English table of the same keys, behind another Japanese one. Like in the
+// real packs the English one has no texts.
+func twoTables() (header, data []byte) {
+	tables := []struct {
+		ext   string
+		pairs []pair
+	}{
+		{"SDBJPN", []pair{{"STR_OTHER_NAME", "x", true}}},
+		{"SDBJPN", []pair{{"STR_A_NAME", "Costume", true}, {"STR_A_EXPL", "An outfit.", true}}},
+		{"SDBENG", []pair{{"STR_A_NAME", "", true}, {"STR_A_EXPL", "", true}}},
+	}
+	const hashes = 0x28
+	be := binary.BigEndian
+	files := hashes + 8*len(tables)
+	header = make([]byte, files+entrySize*len(tables))
+	be.PutUint32(header[0x08:], hashes-0x08)
+	be.PutUint32(header[0x0C:], uint32(len(tables)))
+	be.PutUint32(header[0x18:], uint32(files-0x18))
+	be.PutUint32(header[0x1C:], uint32(len(tables)))
+	for i, t := range tables {
+		be.PutUint32(header[hashes+8*i:], uint32(i+1))
+		be.PutUint32(header[hashes+8*i+4:], uint32(i))
+		table := buildSDB(t.pairs)
+		r := header[files+entrySize*i:]
+		be.PutUint64(r[0x00:], uint64(len(table)))
+		be.PutUint64(r[0x08:], uint64(len(table)))
+		be.PutUint64(r[0x10:], uint64(len(data)))
+		copy(r[0x1C:], t.ext)
+		r[0x26] = 6
+		data = append(data, table...)
+	}
+	return header, data
+}
+
+func TestNorthAmericanGameReadsTheTextsOfTheJapaneseTables(t *testing.T) {
+	header, data := twoTables()
+	before := bytes.Clone(header)
+	d := &DLC{titleID: dlcTitleID, params: dlcSFO("GD")}
+	d.addPack("107", header, data)
+	if err := d.forNorthAmerica(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(header, before) {
+		t.Error("the header the player gave was changed")
+	}
+	h, err := parseHeader(d.Files[0].Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := h.entry(2)
+	raw, err := read(byteReaderAt(d.Files[1].Data), int64(len(d.Files[1].Data)), e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseSDB(raw)
+	if err != nil || len(got) != 2 || got[0].value != "Costume" || got[1].value != "An outfit." || e.ext != "SDBENG" {
+		t.Errorf("the English table holds %v (%v), ending %s", got, err, e.ext)
+	}
+	if !bytes.Equal(d.Files[1].Data, data) {
+		t.Error("the data file was changed")
+	}
+	hdd := t.TempDir()
+	if err := InstallDLC(hdd, d); err != nil {
+		t.Fatal(err)
+	}
+	sfo, err := os.ReadFile(filepath.Join(hdd, "dev_hdd0", "game", NorthAmericanTitleID, "PARAM.SFO"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strs, err := validate.SFOStrings(sfo); err != nil || strs["TITLE_ID"] != NorthAmericanTitleID || strs["CATEGORY"] != "GD" {
+		t.Errorf("PARAM.SFO says %v (%v)", strs, err)
+	}
+}
+
+// DLC of the North American release is taken as it is, but only for that release.
+func TestNorthAmericanDLC(t *testing.T) {
+	header, data := twoTables()
+	sfo := bytes.ReplaceAll(dlcSFO("GD"), []byte(dlcTitleID), []byte(NorthAmericanTitleID))
+	fsys := fstest.MapFS{
+		"BLUS31397/PARAM.SFO":                  {Data: sfo},
+		"BLUS31397/USRDIR/115/FILEHEADER.EDAT": {Data: header},
+		"BLUS31397/USRDIR/115/TLFILE.EDAT":     {Data: data},
+		"BLUS31397/USRDIR/116/other":           {Data: []byte("x")},
+		"BLUS31397/USRDIR/notes/x":             {Data: []byte("x")},
+	}
+	d, err := OpenDLC(fsys, NorthAmericanTitleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(d.Packs, []string{"115"}) || !slices.Equal(d.Ignored, []string{"116", "notes"}) || d.Translated != 0 {
+		t.Errorf("packs %v, ignored %v, translated %d", d.Packs, d.Ignored, d.Translated)
+	}
+	if !bytes.Equal(d.Files[0].Data, header) || !bytes.Equal(d.Files[1].Data, data) || !bytes.Equal(d.params, sfo) {
+		t.Error("the pack was changed")
+	}
+	if _, err := OpenDLC(fsys, dlcTitleID); err == nil {
+		t.Error("the Japanese game took North American DLC")
+	}
+	fsys["BLUS31397/USRDIR/115/TLFILE.EDAT"].Data = []byte("NPD\x00\x00\x00\x00\x04")
+	if _, err := OpenDLC(fsys, NorthAmericanTitleID); !errors.Is(err, ErrEncrypted) {
+		t.Errorf("an encrypted pack: %v", err)
 	}
 }
 
@@ -147,12 +255,32 @@ func TestRealDLC(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer zr.Close()
-	fromZip, err := OpenDLC(zr)
+	fromZip, err := OpenDLC(zr, dlcTitleID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(fromZip.Packs) != len(dlcPairs) || fromZip.Translated != 0 {
 		t.Fatalf("zip: %d packs, %d translated", len(fromZip.Packs), fromZip.Translated)
+	}
+
+	// The same for the North American game: only the headers and PARAM.SFO are different.
+	forUSA, err := OpenDLC(zr, NorthAmericanTitleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(forUSA.Files) != len(fromZip.Files) {
+		t.Fatalf("%d files for the North American game, %d for the Japanese one", len(forUSA.Files), len(fromZip.Files))
+	}
+	for i, f := range forUSA.Files {
+		if same := bytes.Equal(f.Data, fromZip.Files[i].Data); same == strings.HasSuffix(f.Path, "FILEHEADER.EDAT") {
+			t.Errorf("%s: same as in the Japanese DLC: %v", f.Path, same)
+		}
+		// A folder that somebody made by hand the same way, to compare with.
+		if made := os.Getenv("TOX2_DLC_USA"); made != "" {
+			if want, err := os.ReadFile(filepath.Join(made, filepath.FromSlash(f.Path))); err != nil || !bytes.Equal(f.Data, want) {
+				t.Errorf("%s differs from the one in TOX2_DLC_USA (%v)", f.Path, err)
+			}
+		}
 	}
 
 	orig := fstest.MapFS{}
@@ -174,7 +302,7 @@ func TestRealDLC(t *testing.T) {
 		}
 		orig[name] = &fstest.MapFile{Data: data}
 	}
-	fromOrig, err := OpenDLC(orig)
+	fromOrig, err := OpenDLC(orig, dlcTitleID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -14,6 +14,7 @@
 
 #include "core/game_archive.h"
 #include "core/log.h"
+#include "core/region.h"
 #include "lv2/vfs.h"
 
 namespace tox2 {
@@ -74,7 +75,6 @@ std::optional<FaceAtlas> loadFaceAtlas(const std::filesystem::path& usrdir) {
 namespace {
 
 constexpr std::uint32_t kArteDatabase = 0x61c84d2a;     // BTLDB: one 0x70-byte record per attack
-constexpr std::uint32_t kArteNameStrings = 0x009a5b1d;  // STR_BTL_MA_..._NAME and the other battle strings
 constexpr std::size_t kArteRecord = 0x70;
 
 }  // namespace
@@ -85,9 +85,10 @@ std::optional<ArteCatalog> loadArteCatalog(const std::filesystem::path& usrdir) 
     const auto database = archive.readHash(kArteDatabase);
     if (!database || database->size() < 8) return std::nullopt;
     std::unordered_map<std::string, std::string> names;
-    if (const auto strings = archive.readHash(kArteNameStrings)) names = readStringTable(*strings);
+    if (const auto strings = archive.readHash(kRegion.arte_names)) names = readStringTable(*strings);
     // Code names are BTL_MA_PC_<character>_<group>_<nn> (Ludger: BTL_MA_PC_RUT_<weapon>_<group>_<nn>). Group A is
-    // martial artes, M arcane artes, B Mystic Artes; word 2 is the kind (2 martial, 4 to 6 arcane), word 12 the TP.
+    // martial artes, M spells, B arcane artes; word 2 is the kind (2 martial, 4 to 6 spells, 3 and 7 arcane), word 12
+    // the TP.
     // The codes are in the order of the character ids: LOE is Rowen (5), REI is Leia (6).
     constexpr std::array<std::string_view, 9> kCodes = {"JUR", "MIR", "ALV", "ELI", "LOE", "REI", "GAI", "MUS", "RUT"};
     ArteCatalog catalog;
@@ -95,7 +96,7 @@ std::optional<ArteCatalog> loadArteCatalog(const std::filesystem::path& usrdir) 
     for (std::uint32_t i = 0; i < count && 8 + (std::size_t{i} + 1) * kArteRecord <= database->size(); ++i) {
         const std::size_t record = 8 + std::size_t{i} * kArteRecord;
         const std::uint32_t kind = readBe32(*database, record + 8);
-        if (kind != 2 && (kind < 4 || kind > 6)) continue;
+        if (kind < 2 || kind > 7) continue;
         const std::string code = readGameString(*database, record + 4 + readBe32(*database, record + 4));
         if (!code.starts_with("BTL_MA_PC_") || code.size() < 14) continue;
         const auto found = std::find(kCodes.begin(), kCodes.end(), std::string_view(code).substr(10, 3));
@@ -126,7 +127,7 @@ std::optional<std::vector<std::uint8_t>> readGameFileByHash(const std::filesyste
 }
 
 std::optional<std::filesystem::path> gameUsrdir() {
-    for (const std::string_view guest : {"/dev_hdd0/game/BLJS10188_INSTALL/USRDIR", "/dev_bdvd/PS3_GAME/USRDIR"}) {
+    for (const std::string_view guest : {kRegion.install_usrdir, std::string_view("/dev_bdvd/PS3_GAME/USRDIR")}) {
         const VfsResolution resolved = resolveVfs(guest);
         std::error_code ec;
         if (resolved.status == VfsStatus::Ok && std::filesystem::exists(resolved.host / "TLFILE.TLDAT", ec)) {

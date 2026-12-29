@@ -77,12 +77,12 @@ func Extract(archive, destDir, format, strip string) (err error) {
 		return err
 	}
 	hadOld := true
-	if err := os.Rename(destDir, old); errors.Is(err, fs.ErrNotExist) {
+	if err := Rename(destDir, old); errors.Is(err, fs.ErrNotExist) {
 		hadOld = false
 	} else if err != nil {
 		return err
 	}
-	if err := os.Rename(staging, destDir); err != nil {
+	if err := Rename(staging, destDir); err != nil {
 		if hadOld {
 			os.Rename(old, destDir)
 		}

@@ -30,6 +30,11 @@ constexpr std::uint8_t kArtesMessage = kPageMessage + 3;
 constexpr std::uint8_t kStartMessage = kPageMessage + 4;
 constexpr std::uint8_t kContentMessage = kPageMessage + 5;
 constexpr std::uint8_t kBuildMessage = kPageMessage + 6;
+constexpr std::uint8_t kFightersMessage = kPageMessage + 7;
+
+// So that all of them fit into one message.
+constexpr std::size_t kMostFighters = 16;
+constexpr std::size_t kLongestText = 25;
 
 // Numbers travel with the low byte first, whatever PC sends them.
 class Writer {
@@ -42,6 +47,11 @@ public:
     void putHash(std::uint64_t hash) {
         put(hash & 0xffffffffu, 4);
         put(hash >> 32, 4);
+    }
+    void putText(std::string_view text) {
+        text = text.substr(0, kLongestText - 1);
+        put(text.size(), 1);
+        bytes_.insert(bytes_.end(), text.begin(), text.end());
     }
     Bytes take() { return std::move(bytes_); }
 
@@ -74,6 +84,15 @@ public:
         if (value < count) return value;
         good_ = false;
         return 0;
+    }
+    // For the screen: a letter that the fonts may not have, or that is none, becomes a question mark.
+    std::string getText() {
+        std::string text;
+        for (std::size_t left = getBelow(kLongestText); left > 0; --left) {
+            const std::uint32_t letter = get(1);
+            text += letter >= 0x20 && letter < 0x7f ? static_cast<char>(letter) : '?';
+        }
+        return text;
     }
     // Everything that is left.
     std::span<const std::uint8_t> rest() { return bytes_.subspan(std::exchange(at_, bytes_.size())); }
@@ -117,6 +136,7 @@ void putPick(Writer& out, const PlayerPick& pick) {
     out.put(pick.skin_index, 2);
     out.put(pick.costume_index, 2);
     out.put(pick.control, 1);
+    out.put(pick.inputs, 1);
     out.put(pick.row, 1);
     out.put(pick.ready, 1);
 }
@@ -132,6 +152,7 @@ PlayerPick getPick(Reader& in) {
     pick.skin_index = in.get(2);
     pick.costume_index = in.get(2);
     pick.control = static_cast<ControlMode>(in.getBelow(kControlModeCount));
+    pick.inputs = static_cast<InputStyle>(in.getBelow(kInputStyleCount));
     pick.row = static_cast<SelectRow>(in.getBelow(static_cast<std::size_t>(SelectRow::Ready) + 1));
     pick.ready = in.getBelow(2) != 0;
     return pick;
@@ -232,9 +253,41 @@ void OnlineLobby::open() {
         out.put(page_, 1);
         send(kPageMessage, out.take());
     }
-    if (fight_ == 1) sendContent();
+    if (fight_ == 1) {
+        sendFighters();  // first, so that the other side knows them when it has compared the rest
+        sendContent();
+    }
     std::deque<Message> early = std::exchange(early_, {});
     for (const Message& message : early) take(message);
+}
+
+void OnlineLobby::sendFighters() {
+    Writer out;
+    out.putText(content_.roster);
+    const std::size_t count = std::min(content_.fighters.size(), kMostFighters);
+    out.put(count, 1);
+    for (const OnlineContent::Fighter& fighter : std::span(content_.fighters).first(count)) {
+        out.put(fighter.id, 4);
+        out.putText(fighter.name);
+        out.putHash(fighter.hash);
+    }
+    send(kFightersMessage, out.take());
+}
+
+void OnlineLobby::compareFighters(const std::vector<OnlineContent::Fighter>& others) {
+    using Kind = FighterDifference::Kind;
+    fighter_differences_.clear();
+    for (const OnlineContent::Fighter& own : content_.fighters) {
+        const auto same = std::ranges::find(others, own.id, &OnlineContent::Fighter::id);
+        if (same == others.end())
+            fighter_differences_.push_back({.name = own.name, .kind = Kind::OnlyHere});
+        else if (same->hash != own.hash)
+            fighter_differences_.push_back({.name = own.name, .kind = Kind::Other});
+    }
+    for (const OnlineContent::Fighter& other : others) {
+        if (std::ranges::find(content_.fighters, other.id, &OnlineContent::Fighter::id) == content_.fighters.end())
+            fighter_differences_.push_back({.name = other.name, .kind = Kind::OnlyThere});
+    }
 }
 
 void OnlineLobby::sendContent() {
@@ -419,6 +472,19 @@ bool OnlineLobby::take(const Message& message) {
             compareContent(hashes, yuri, costumes);
             build_hash_ = host_ ? content_.build.hash : build;
             if (host_ && build != content_.build.hash) sendBuild();
+            break;
+        }
+        case kFightersMessage: {
+            if (compared_) return false;
+            other_roster_ = in.getText();
+            std::vector<OnlineContent::Fighter> fighters(in.getBelow(kMostFighters + 1));
+            for (OnlineContent::Fighter& fighter : fighters) {
+                fighter.id = in.get(4);
+                fighter.name = in.getText();
+                fighter.hash = in.getHash();
+            }
+            if (!in.finished()) break;
+            compareFighters(fighters);
             break;
         }
         case kBuildMessage: {

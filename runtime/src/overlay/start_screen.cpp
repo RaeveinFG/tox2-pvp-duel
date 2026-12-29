@@ -3,193 +3,181 @@
 #include <algorithm>
 #include <array>
 #include <cfloat>
+#include <string>
+#include <string_view>
+#include <vector>
 
+#include "core/fighter_packages.h"
 #include "imgui.h"
+#include "overlay/game_look.h"
 
 namespace tox2 {
 namespace {
 
-constexpr float kBaseFontSize = 13.0f;  // the overlay's font size before DPI scaling
-constexpr float kPanelWidth = 560.0f;   // in base units, like the mockup's 520 px plus room for the larger text
+constexpr double kPatience = 4.0;  // for the pictures of the menus, which take about a second to read
+constexpr double kUnread = 0.5;    // a press this early was meant for something else, like the shortcut on the desktop
+constexpr double kFade = 0.25;
 
-constexpr ImU32 rgba(int r, int g, int b, float a = 1.0f) {
-    return IM_COL32(r, g, b, static_cast<int>(a * 255.0f + 0.5f));
-}
+// The title screen writes the row in capitals.
+constexpr std::array<std::string_view, 3> kWhere = {"Versus: pick ", "VERSUS", " on the title screen."};
+constexpr std::string_view kWhereWhole = "Versus: pick VERSUS on the title screen.";
+constexpr std::string_view kUnder = "Your story stays as it is.";
+constexpr std::string_view kClose = "Any button closes this.";
 
-struct Card {
-    GameMode mode;
-    const char* title;
-    const char* badge;
-    ImU32 title_color;
-    ImU32 badge_color;
-    ImU32 badge_text;
-    ImU32 border;
-    ImU32 fill;
-    const char* text;
-};
+constexpr ImU32 rgba(int r, int g, int b, int a = 255) { return IM_COL32(r, g, b, a); }
 
-constexpr std::array<Card, 2> kCards = {{
-        {GameMode::Vanilla, "Tales of Xillia 2", "VANILLA", rgba(0x7f, 0xb2, 0xff), rgba(0x7f, 0xb2, 0xff),
-         rgba(0x13, 0x08, 0x26), rgba(0x7f, 0xb2, 0xff), rgba(0x7f, 0xb2, 0xff, 0.06f),
-         "The story game from your Japanese disc, fully translated from Japanese to English, DLC included. F2 opens a "
-         "trainer: all items, and any character in your party."},
-        {GameMode::Versus, "Tales of Xillia 2", "VERSUS", rgba(0xff, 0xd9, 0x4d), rgba(0xe7, 0x54, 0x80),
-         rgba(0xff, 0xff, 0xff), rgba(0xe7, 0x54, 0x80), rgba(0xe6, 0x54, 0x80, 0.07f),
-         "The 1v1 mod on your Japanese disc, also fully translated to English, DLC included. Fight a friend on this PC "
-         "or online, or practise in Training. F2 opens the Versus menu with the rules and a trainer for extras."},
-}};
+void drawInGameLook(const ImGuiViewport& viewport, float left, const LocalVsFonts& fonts) {
+    constexpr float kMiddle = 640, kTop = 246;
+    constexpr float kBig = 40, kSmall = 27, kClosing = 21, kFighters = 23, kFighterRow = 30;
+    const std::vector<std::string> fighters = fighterLines(fighterPackages());
+    const float bottom = 474 + kFighterRow * static_cast<float>(fighters.size());
+    constexpr ImU32 kGrey = rgba(200, 200, 200);
+    constexpr ImU32 kPurple = rgba(130, 56, 240), kPink = rgba(208, 60, 150);
+    constexpr TextColours kLit = {IM_COL32_WHITE, IM_COL32_WHITE, kPurple};
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    const GamePage page(draw, viewport, fonts, ImGui::GetTime());
+    const ImVec2 from(viewport.Pos.x, page.at(0, kTop).y);
+    const ImVec2 to(viewport.Pos.x + viewport.Size.x, page.at(0, bottom).y);
+    // A strip of the menus' page across the window. Some of the logos are white, so it gets darker than the page.
+    draw->PushClipRect(from, to, true);
+    draw->AddRectFilled(from, to, rgba(0, 0, 0, 190));
+    page.backdrop();
+    draw->PopClipRect();
+    const float line = 2.0f * page.scale();
+    draw->AddRectFilledMultiColor(from, ImVec2(to.x, from.y + line), kPurple, kPink, kPink, kPurple);
+    // The lower edge is the time that is left.
+    draw->AddRectFilled(ImVec2(from.x, to.y - line), to, rgba(130, 56, 240, 70));
+    const float half = viewport.Size.x * 0.5f * left;
+    const float middle = viewport.Pos.x + viewport.Size.x * 0.5f;
+    draw->AddRectFilledMultiColor(ImVec2(middle - half, to.y - line), ImVec2(middle + half, to.y), kPurple, kPink,
+                                  kPink, kPurple);
 
-constexpr ImU32 kGold = rgba(0xf0, 0xb4, 0x29);
-
-constexpr const char* kFanNotice = "Unofficial fan project. Not made or endorsed by Bandai Namco.";
-constexpr ImU32 kBannerGold = rgba(0xff, 0xd9, 0x4d);
-
-// The default font has no bold face; the text drawn twice, one pixel apart, stands in for it.
-void boldText(ImDrawList* draw, float size, ImVec2 at, ImU32 color, const char* text) {
-    draw->AddText(ImGui::GetFont(), size, at, color, text);
-    draw->AddText(ImGui::GetFont(), size, ImVec2(at.x + 1.0f, at.y), color, text);
-}
-
-ImVec2 textSize(float size, const char* text, float wrap = 0.0f) {
-    return ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, wrap, text);
-}
-
-// One line centred in [left, right] at `y`; returns the y below it.
-float centredLine(ImDrawList* draw, float size, float left, float right, float y, ImU32 color, const char* text,
-                  bool bold) {
-    const ImVec2 extent = textSize(size, text);
-    const ImVec2 at(left + (right - left - extent.x) * 0.5f, y);
-    if (bold) {
-        boldText(draw, size, at, color, text);
-    } else {
-        draw->AddText(ImGui::GetFont(), size, at, color, text);
+    const float whole = page.width(kBig, kWhereWhole);
+    float x = kMiddle - whole * 0.5f;
+    constexpr float kWhereTop = kTop + 48;
+    x += page.shadedText(kBig, x, kWhereTop, IM_COL32_WHITE, kWhere[0]);
+    constexpr float kAround = 12;
+    page.wordLight(x - kAround, kWhereTop - 1, page.width(kBig, kWhere[1]) + 2 * kAround, kBig + 6);
+    x += page.text(kBig, x, kWhereTop, kLit, kWhere[1]);
+    page.shadedText(kBig, x, kWhereTop, IM_COL32_WHITE, kWhere[2]);
+    page.shadedText(kSmall, kMiddle, kWhereTop + 66, IM_COL32_WHITE, kUnder, Align::Middle);
+    float row = kWhereTop + 108;
+    for (const std::string& line_of_fighters : fighters) {
+        page.shadedText(kFighters, kMiddle, row, IM_COL32_WHITE, line_of_fighters, Align::Middle);
+        row += kFighterRow;
     }
-    return y + extent.y;
+    page.shadedText(kClosing, kMiddle, row + 8, kGrey, kClose, Align::Middle);
+}
+
+// Raven's colours, for an install whose menu pictures cannot be read.
+void drawOnPanel(const ImGuiViewport& viewport, float left, const LocalVsFonts& fonts) {
+    constexpr ImU32 kPanel = rgba(0x1c, 0x0d, 0x35, 240), kGold = rgba(0xf0, 0xb4, 0x29);
+    const float unit = viewport.Size.y / 1080.0f;
+    ImFont* const strong = fonts.bold != nullptr ? fonts.bold : ImGui::GetFont();
+    ImFont* const plain = fonts.regular != nullptr ? fonts.regular : ImGui::GetFont();
+    struct Line {
+        ImFont* font;
+        float size;
+        ImU32 colour;
+        std::string_view text;
+    };
+    std::vector<Line> lines = {{strong, 40.0f * unit, rgba(0xff, 0xd9, 0x4d), kWhereWhole},
+                               {plain, 28.0f * unit, IM_COL32_WHITE, kUnder}};
+    const std::vector<std::string> fighters = fighterLines(fighterPackages());
+    for (const std::string& line : fighters) lines.push_back({plain, 24.0f * unit, IM_COL32_WHITE, line});
+    lines.push_back({plain, 22.0f * unit, rgba(0xb9, 0xa8, 0xd9), kClose});
+    const auto extent = [](const Line& line) {
+        return line.font->CalcTextSizeA(line.size, FLT_MAX, 0.0f, line.text.data(),
+                                        line.text.data() + line.text.size());
+    };
+    const float pad = 36.0f * unit, gap = 16.0f * unit;
+    float width = 0.0f, height = 2.0f * pad - gap;
+    for (const Line& line : lines) {
+        width = std::max(width, extent(line).x);
+        height += extent(line).y + gap;
+    }
+    // On a narrow window the lines shrink together.
+    const float room = viewport.Size.x - 4.0f * pad;
+    const float fitting = width > room ? room / width : 1.0f;
+    const ImVec2 middle(viewport.Pos.x + viewport.Size.x * 0.5f, viewport.Pos.y + viewport.Size.y * 0.5f);
+    const float half = width * fitting * 0.5f + pad;
+    const ImVec2 from(middle.x - half, middle.y - height * 0.5f);
+    const ImVec2 to(middle.x + half, middle.y + height * 0.5f);
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+    draw->AddRectFilled(from, to, kPanel, 10.0f * unit);
+    draw->AddRect(from, to, kGold, 10.0f * unit, 0, 2.0f * unit);
+    float y = from.y + pad;
+    for (const Line& line : lines) {
+        const ImVec2 size = extent(line);
+        draw->AddText(line.font, line.size * fitting, ImVec2(middle.x - size.x * fitting * 0.5f, y), line.colour,
+                      line.text.data(), line.text.data() + line.text.size());
+        y += size.y + gap;
+    }
+    const float reach = (half - pad) * left;
+    const float bar = to.y - pad * 0.5f;
+    draw->AddRectFilled(ImVec2(middle.x - reach, bar), ImVec2(middle.x + reach, bar + 3.0f * unit), kGold);
 }
 
 }  // namespace
 
-std::optional<GameMode> drawStartScreen(int& highlighted, bool confirm) {
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float font = ImGui::GetFontSize();
-    const float unit = font / kBaseFontSize;
-    const float pad = 14.0f * unit;
-    const float width = std::min(kPanelWidth * unit, viewport->Size.x - 2.0f * pad);
+std::optional<StartHint::Look> StartHint::frame(double now, bool ready) {
+    const bool pressed = pressed_.exchange(false, std::memory_order_relaxed);
+    State state = state_.load(std::memory_order_relaxed);
+    const auto go = [&](State next) {
+        state = next;
+        since_ = now;
+        state_.store(next, std::memory_order_relaxed);
+    };
+    if (state == State::Asked) {
+        if (!since_) since_ = now;
+        if (!ready && now - *since_ < kPatience) return std::nullopt;
+        go(State::Shown);
+    }
+    if (state == State::Shown) {
+        const double shown = now - *since_;
+        if (shown < kSeconds && !(pressed && shown >= kUnread)) {
+            left_ = static_cast<float>(1.0 - shown / kSeconds);
+            return Look{.left = left_, .strength = static_cast<float>(std::min(shown / kFade, 1.0))};
+        }
+        go(State::Leaving);
+    }
+    if (state == State::Leaving) {
+        const double leaving = now - *since_;
+        if (leaving < kFade) return Look{.left = left_, .strength = static_cast<float>(1.0 - leaving / kFade)};
+        drop();
+    }
+    since_.reset();
+    return std::nullopt;
+}
 
-    // The whole screen belongs to the start screen: a dimmed backdrop under a window without decoration.
-    ImGui::SetNextWindowPos(viewport->Pos);
-    ImGui::SetNextWindowSize(viewport->Size);
+StartHint& startHint() {
+    static StartHint hint;
+    return hint;
+}
+
+void drawStartHint(const StartHint::Look& look, const LocalVsFonts& fonts) {
+    const ImGuiViewport& viewport = *ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport.Pos);
+    ImGui::SetNextWindowSize(viewport.Size);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.05f, 0.024f, 0.125f, 0.82f));
-    ImGui::Begin("##startscreen", nullptr,
+    ImGui::Begin("##starthint", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
-                         ImGuiWindowFlags_NoBringToFrontOnFocus);
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-
-    // Heights first, so the panel can be centred.
-    const float banner_size = font * 1.35f;
-    const float title_size = font * 1.1f;
-    const float small_size = font * 0.9f;
-    const float card_inner = width - 2.0f * pad - 2.0f * 12.0f * unit;
-    std::array<float, kCards.size()> card_heights{};
-    for (std::size_t i = 0; i < kCards.size(); ++i) {
-        card_heights[i] = 10.0f * unit + textSize(title_size, kCards[i].title).y + 4.0f * unit +
-                          textSize(font, kCards[i].text, card_inner).y + 10.0f * unit;
+                         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground);
+    if (gameLookLoaded()) {
+        drawInGameLook(viewport, look.left, fonts);
+    } else {
+        drawOnPanel(viewport, look.left, fonts);
     }
-    const float header = banner_size + 2.0f * unit + font + small_size + 8.0f * unit;
-    const float notice_inner = width - 2.0f * pad - 2.0f * 10.0f * unit;
-    const float notice_height = 7.0f * unit + textSize(small_size, kFanNotice, notice_inner).y + 7.0f * unit;
-    const float height = pad + header + 12.0f * unit + notice_height + 12.0f * unit + card_heights[0] + 10.0f * unit +
-                         card_heights[1] + 10.0f * unit + small_size + 4.0f * unit + small_size + pad;
-    const ImVec2 from(viewport->Pos.x + (viewport->Size.x - width) * 0.5f,
-                      viewport->Pos.y + std::max(pad, (viewport->Size.y - height) * 0.5f));
-    const ImVec2 to(from.x + width, from.y + height);
-    const float rounding = 10.0f * unit;
-
-    // Panel: violet gradient from top to bottom inside a gold frame.
-    const ImU32 top = rgba(0x25, 0x12, 0x44);
-    const ImU32 bottom = rgba(0x13, 0x08, 0x26);
-    draw->AddRectFilled(from, to, bottom, rounding);
-    draw->AddRectFilledMultiColor(ImVec2(from.x, from.y + rounding), ImVec2(to.x, to.y - rounding), top, top, bottom,
-                                  bottom);
-    draw->AddRectFilled(from, ImVec2(to.x, from.y + rounding * 2.0f), top, rounding, ImDrawFlags_RoundCornersTop);
-    draw->AddRect(from, to, kGold, rounding, 0, 2.0f * unit);
-
-    // Header.
-    const float left = from.x + pad;
-    const float right = to.x - pad;
-    float y = from.y + pad;
-    y = centredLine(draw, banner_size, left, right, y, kBannerGold, "T A L E S   O F   X I L L I A   2", true);
-    y += 2.0f * unit;
-    y = centredLine(draw, font, left, right, y, IM_COL32_WHITE, "Which game do you want to play?", false);
-    y = centredLine(draw, small_size, left, right, y, rgba(0xb9, 0xa8, 0xd9), "Both use the same saves.", false);
-    y += 8.0f * unit;
-    draw->AddLine(ImVec2(left, y), ImVec2(right, y), rgba(0xf0, 0xb4, 0x29, 0.45f), 1.0f * unit);
-    y += 12.0f * unit;
-
-    // Notice: the fan project note and the warning about the boot logos.
-    {
-        const ImVec2 box_from(left, y);
-        const ImVec2 box_to(right, y + notice_height);
-        draw->AddRectFilled(box_from, box_to, rgba(0xff, 0xb3, 0x47, 0.08f), 6.0f * unit);
-        draw->AddRect(box_from, box_to, rgba(0xff, 0xb3, 0x47, 0.6f), 6.0f * unit, 0, 1.0f * unit);
-        const float text_left = left + 10.0f * unit;
-        draw->AddText(ImGui::GetFont(), small_size, ImVec2(text_left, y + 7.0f * unit), rgba(0xd8, 0xd2, 0xea),
-                      kFanNotice, nullptr, notice_inner);
-        y = box_to.y + 12.0f * unit;
-    }
-
-    // Cards. The highlighted one gets the gold frame of the mockup's Versus card.
-    std::optional<GameMode> picked;
-    for (std::size_t i = 0; i < kCards.size(); ++i) {
-        const Card& card = kCards[i];
-        const ImVec2 card_from(left, y);
-        const ImVec2 card_to(right, y + card_heights[i]);
-        ImGui::SetCursorScreenPos(card_from);
-        ImGui::PushID(static_cast<int>(i));
-        if (ImGui::InvisibleButton("card", ImVec2(card_to.x - card_from.x, card_to.y - card_from.y))) {
-            highlighted = static_cast<int>(i);
-            picked = card.mode;
+    if (look.strength < 1.0f) {
+        for (ImDrawVert& corner : ImGui::GetWindowDrawList()->VtxBuffer) {
+            const auto opacity = static_cast<float>(corner.col >> IM_COL32_A_SHIFT);
+            const auto kept = static_cast<ImU32>(opacity * std::max(look.strength, 0.0f) + 0.5f);
+            corner.col = (corner.col & ~IM_COL32_A_MASK) | (kept << IM_COL32_A_SHIFT);
         }
-        ImGui::PopID();
-        if (ImGui::IsItemHovered()) highlighted = static_cast<int>(i);
-        const bool lit = highlighted == static_cast<int>(i);
-        const float card_rounding = 8.0f * unit;
-        draw->AddRectFilled(card_from, card_to, card.fill, card_rounding);
-        if (lit) draw->AddRectFilled(card_from, card_to, rgba(0xff, 0xff, 0xff, 0.04f), card_rounding);
-        draw->AddRect(card_from, card_to, lit ? kGold : card.border, card_rounding, 0, (lit ? 2.0f : 1.0f) * unit);
-
-        const float text_left = card_from.x + 12.0f * unit;
-        float card_y = card_from.y + 10.0f * unit;
-        boldText(draw, title_size, ImVec2(text_left, card_y), card.title_color, card.title);
-        const ImVec2 title_extent = textSize(title_size, card.title);
-        const ImVec2 badge_extent = textSize(small_size, card.badge);
-        const ImVec2 badge_from(text_left + title_extent.x + 8.0f * unit,
-                                card_y + (title_extent.y - badge_extent.y) * 0.5f - 1.0f * unit);
-        const ImVec2 badge_to(badge_from.x + badge_extent.x + 12.0f * unit,
-                              badge_from.y + badge_extent.y + 2.0f * unit);
-        draw->AddRectFilled(badge_from, badge_to, card.badge_color, 4.0f * unit);
-        boldText(draw, small_size, ImVec2(badge_from.x + 6.0f * unit, badge_from.y + 1.0f * unit), card.badge_text,
-                 card.badge);
-        card_y += title_extent.y + 4.0f * unit;
-        draw->AddText(ImGui::GetFont(), font, ImVec2(text_left, card_y), rgba(0xd8, 0xd2, 0xea), card.text, nullptr,
-                      card_inner);
-        y = card_to.y + 10.0f * unit;
     }
-
-    y = centredLine(draw, small_size, left, right, y, rgba(0x8f, 0x7f, 0xb8),
-                    "Same saves \xc2\xb7 same DLC \xc2\xb7 pick your mode", false);
-    y += 4.0f * unit;
-    centredLine(draw, small_size, left, right, y, rgba(0xb9, 0xa8, 0xd9),
-                "D-pad or stick to choose \xc2\xb7 Cross to confirm \xc2\xb7 or click a card", false);
-
     ImGui::End();
-    ImGui::PopStyleColor();
     ImGui::PopStyleVar(2);
-
-    if (!picked && confirm) picked = kCards[highlighted == 0 ? 0 : 1].mode;
-    return picked;
 }
 
 }  // namespace tox2

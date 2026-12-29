@@ -885,9 +885,8 @@ Deviations from RPCS3 and limits:
 
 - `FixedLoad2` and `FixedSave2` never show a confirmation. RPCS3 asks Yes/No for option NONE, but this game uses
   NONE for its quick save, which the console overwrites without asking.
-- The enter button is circle and the back button is cross, as on a Japanese console. This is fixed for now:
-  `setEnterButtonAssign` in `runtime/src/input/pad_buttons.*` is the only place that would take a setting, and
-  no option or menu calls it.
+- The enter button is cross and the back button is circle, set once in `game_main` (see "Enter and back" in
+  [Input](input.md)). There is no option for it.
 - The confirmation for the new-data row of a load list asks `新しいデータを作成しますか？` where RPCS3 shows its
   save text, and the HEAD focus off-by-one of RPCS3 is not copied.
 - Not done: sounds, the clock in the list header, the animated `ICON1.PAM`, the user name, an OPTIONS menu,

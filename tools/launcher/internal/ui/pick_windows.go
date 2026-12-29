@@ -17,14 +17,17 @@ const (
 
 	vtShow         = 3
 	vtSetFileTypes = 4
+	vtAdvise       = 7
+	vtUnadvise     = 8
 	vtSetOptions   = 9
 	vtGetOptions   = 10
+	vtGetFolder    = 13
 	vtSetTitle     = 17
 	vtGetResult    = 20
+	vtClose        = 23
 
 	vtGetDisplayName = 5 // IShellItem
 
-	fosPickFolders     = 0x20
 	fosForceFileSystem = 0x40
 	fosPathMustExist   = 0x800
 	fosFileMustExist   = 0x1000
@@ -74,16 +77,21 @@ func hresultError(what string, hr uintptr) error {
 
 func failed(hr uintptr) bool { return int32(hr) < 0 }
 
-func platformPickFolder(title string) (string, error) { return showDialog(title, true, nil) }
-
 func platformPickFile(title string, filter [][2]string) (string, error) {
-	return showDialog(title, false, filter)
+	return showDialog(title, filter, nil)
+}
+
+func platformPickFileOr(title string, filter [][2]string, take func(folder string) bool) (string, error) {
+	return showDialog(title, filter, take)
 }
 
 // showDialog runs the dialog on its own goroutine, pinned to one OS thread.
 // COM apartments belong to a thread, and a dialog must be created, shown and
 // released on the same one.
-func showDialog(title string, folder bool, filter [][2]string) (string, error) {
+//
+// take, when it is not nil, sees every folder the player opens in the dialog.
+// When it returns true, that folder is the answer and the dialog closes.
+func showDialog(title string, filter [][2]string, take func(folder string) bool) (string, error) {
 	type result struct {
 		path string
 		err  error
@@ -92,14 +100,14 @@ func showDialog(title string, folder bool, filter [][2]string) (string, error) {
 	go func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
-		path, err := runDialog(title, folder, filter)
+		path, err := runDialog(title, filter, take)
 		done <- result{path, err}
 	}()
 	r := <-done
 	return r.path, r.err
 }
 
-func runDialog(title string, folder bool, filter [][2]string) (string, error) {
+func runDialog(title string, filter [][2]string, take func(folder string) bool) (string, error) {
 	titlePtr, err := windows.UTF16PtrFromString(title)
 	if err != nil {
 		return "", err
@@ -135,12 +143,7 @@ func runDialog(title string, folder bool, filter [][2]string) (string, error) {
 	if hr, _, _ := syscall.SyscallN(dlg.method(vtGetOptions), uintptr(dlg.p), uintptr(unsafe.Pointer(&opts))); failed(hr) {
 		return "", hresultError("GetOptions", hr)
 	}
-	opts |= fosForceFileSystem | fosPathMustExist
-	if folder {
-		opts |= fosPickFolders
-	} else {
-		opts |= fosFileMustExist
-	}
+	opts |= fosForceFileSystem | fosPathMustExist | fosFileMustExist
 	if hr, _, _ := syscall.SyscallN(dlg.method(vtSetOptions), uintptr(dlg.p), uintptr(opts)); failed(hr) {
 		return "", hresultError("SetOptions", hr)
 	}
@@ -155,12 +158,24 @@ func runDialog(title string, folder bool, filter [][2]string) (string, error) {
 		}
 	}
 
+	watch := &folderWatch{take: take}
+	if take != nil {
+		stop, err := watch.start(dlg)
+		if err != nil {
+			return "", err
+		}
+		defer stop()
+	}
+
 	// Owned by the console window, so a launcher started by double-click does
 	// not open the dialog behind its own console. 0 (no console) is allowed.
 	owner, _, _ := procGetConsoleWindow.Call()
 	hr, _, _ = syscall.SyscallN(dlg.method(vtShow), uintptr(dlg.p), owner)
 	// The dialog may keep reading the filter strings while it is open.
 	runtime.KeepAlive(specs)
+	if watch.taken != "" {
+		return watch.taken, nil
+	}
 	if uint32(hr) == hresultCancelled {
 		return "", ErrCancelled
 	}
@@ -175,8 +190,13 @@ func runDialog(title string, folder bool, filter [][2]string) (string, error) {
 	item := comObject{itemPtr}
 	defer item.release()
 
+	return itemPath(item)
+}
+
+// itemPath returns the path of an IShellItem.
+func itemPath(item comObject) (string, error) {
 	var name *uint16
-	hr, _, _ = syscall.SyscallN(item.method(vtGetDisplayName), uintptr(item.p), sigdnFileSysPath,
+	hr, _, _ := syscall.SyscallN(item.method(vtGetDisplayName), uintptr(item.p), sigdnFileSysPath,
 		uintptr(unsafe.Pointer(&name)))
 	if failed(hr) {
 		return "", hresultError("GetDisplayName", hr)

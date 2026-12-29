@@ -37,6 +37,40 @@ paths that `cellGameBootCheck` and `cellGameContentPermit` return (see [Status](
 empty hdd directory the game then creates game data under `/dev_hdd0/game/_GDATA_<number>/USRDIR`
 and copies those files into it.
 
+## Fighter files
+
+A guest fighter can come in one file, `yuri.fighter`, in the folder `mods` next to the program or next to the `bin`
+folder that holds it (`TOX2_MODS` names another one). It is a plain ZIP file:
+
+| Entry | Contents |
+| --- | --- |
+| `manifest.json` | `format` (1), `fighter_id`, `display_name`, `version`, `base_slot_id` (9, Ludger's place), `game_id` (the release whose tables the fighter was made from), `content_sha256` |
+| `bin/<file>` | the fighter's own files, the same as in a folder `localvs-<id>` next to the program |
+| `hdd/<number>/<file>` | a costume pack of theirs, 101 to 200 |
+
+`bin/PRE_RUT_BTL_000.FPSDAT` is the game's list of what a fight loads ahead, with the effects of this one fighter added.
+The game stops at a file in it that does not exist, so it never names another fighter's. The program joins the lists of
+the fighters who are there (`core/load_list.h`). A costume pack must not have such a list: it would go first.
+
+`content_sha256` stands for all entries but the manifest, sorted by name: the SHA-256 over the name, a zero byte, the
+size as 8 bytes with the low byte first, and the SHA-256 of the contents, one after the other. At the start the program
+reads every `.fighter` and `.zip` file in the folder once and compares (`core/fighter_packages.h`). One that is damaged,
+made for another release, or there twice is left out; the log and the hint at the start say why.
+
+Nothing is unpacked. A valid file is mounted like a disc image (`core/disc_image.h`), so a host path that goes on behind
+its name reads an entry. Entries stored without compression are read where they are, others are inflated into memory
+at the start. A costume pack becomes a file override for its place below `/dev_hdd0/game/<title id>/USRDIR`; when there is
+no such folder, `cellGameDataCheck` reports it as there. A fighter file goes before a folder with the same id, and its
+costume pack before an installed one with the same number.
+
+The Roster Sync ID is eight digits that stand for all fighter files: the first ones of the SHA-256 over one line for each
+fighter, in the order of their ids: the id, a space, the SHA-256 of the files in `bin/` made the same way, a line end. Costume packs and the list
+of what a fight loads ahead do not count, because they change nothing in a fight. The title screen shows it, and the pages
+of Online, there with the other player's. Two players in an online match also exchange a number for each fighter, and see
+who is not the same before they pick.
+
+The players make these files from their own games. They hold parts of those games and are never published.
+
 ## Large files
 
 The file calls use 64-bit offsets: `sys_fs_lseek`, `cellFsReadWithOffset` and

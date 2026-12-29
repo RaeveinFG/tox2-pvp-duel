@@ -23,6 +23,8 @@ type Target struct {
 	TitleID  string
 	EbootBin FilePin
 	Pup      FilePin
+	// PupVersion is the system software version of Pup, such as "4.93".
+	PupVersion string
 }
 
 //go:embed target.json
@@ -46,7 +48,10 @@ func ParseTarget(data []byte) (Target, error) {
 	var raw struct {
 		TitleID  string      `json:"title_id"`
 		EbootBin filePinJSON `json:"eboot_bin"`
-		Pup      filePinJSON `json:"pup"`
+		Pup      struct {
+			filePinJSON
+			Firmware string `json:"firmware"`
+		} `json:"pup"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return Target{}, fmt.Errorf("parse target.json: %w", err)
@@ -54,7 +59,7 @@ func ParseTarget(data []byte) (Target, error) {
 	if raw.TitleID == "" {
 		return Target{}, errors.New("target.json: title_id is missing")
 	}
-	t := Target{TitleID: raw.TitleID}
+	t := Target{TitleID: raw.TitleID, PupVersion: raw.Pup.Firmware}
 	var err error
 	if t.EbootBin, err = raw.EbootBin.pin("eboot_bin"); err != nil {
 		return Target{}, err

@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
-#include <iterator>
+#include <utility>
 
 #include "core/lzma_decode.h"
 
@@ -98,13 +98,17 @@ std::uint64_t readBe64(std::span<const std::uint8_t> data, std::size_t at) {
     return (std::uint64_t{readBe32(data, at)} << 32) | readBe32(data, at + 4);
 }
 
+std::size_t archiveRecordsAt(std::span<const std::uint8_t> index) {
+    return index.size() < kRecordTableField + 4 ? 0 : kRecordTableField + readBe32(index, kRecordTableField);
+}
+
 bool GameArchive::open(const std::filesystem::path& index, const std::filesystem::path& data) {
-    std::ifstream file(index, std::ios::binary);
-    if (!file) return false;
-    index_.assign(std::istreambuf_iterator<char>(file), {});
+    auto bytes = host::readFile(index);
+    if (!bytes) return false;
+    index_ = std::move(*bytes);
     const std::size_t hashes = kHashTableField + readBe32(index_, kHashTableField);
     const std::uint32_t hash_count = readBe32(index_, kHashCountField);
-    records_ = kRecordTableField + readBe32(index_, kRecordTableField);
+    records_ = archiveRecordsAt(index_);
     record_count_ = readBe32(index_, kRecordCountField);
     if (hash_count == 0 || hashes + std::size_t{hash_count} * 8 > index_.size() ||
         records_ + std::size_t{record_count_} * kRecordSize > index_.size()) {
@@ -115,8 +119,10 @@ bool GameArchive::open(const std::filesystem::path& index, const std::filesystem
         const std::size_t entry = hashes + std::size_t{i} * 8;
         by_hash_.emplace(readBe32(index_, entry), readBe32(index_, entry + 4));
     }
-    data_.open(data, std::ios::binary);
-    return static_cast<bool>(data_);
+    auto file = host::File::open(data, true, false, host::OpenMode::OpenExisting);
+    if (!file) return false;
+    data_ = std::move(*file);
+    return true;
 }
 
 bool GameArchive::openInstall(const std::filesystem::path& usrdir) {
@@ -151,11 +157,9 @@ std::optional<std::vector<std::uint8_t>> GameArchive::readRecord(std::uint32_t r
     constexpr std::uint64_t kLimit = 16u << 20;
     if (length > kLimit || stored > kLimit) return std::nullopt;
     std::vector<std::uint8_t> raw(static_cast<std::size_t>(stored));
-    data_.clear();
-    data_.seekg(static_cast<std::streamoff>(offset));
-    if (!data_.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(raw.size()))) {
-        return std::nullopt;
-    }
+    if (!data_.seek(static_cast<std::int64_t>(offset), 0)) return std::nullopt;
+    const auto got = data_.read(raw.data(), raw.size());
+    if (!got || *got != raw.size()) return std::nullopt;
     if (length == stored) return raw;
     return inflate(raw, static_cast<std::size_t>(length));
 }

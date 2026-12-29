@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
@@ -57,6 +58,10 @@ std::vector<GameWeapon> loadGameWeapons(const std::filesystem::path& usrdir);
 std::vector<GameWeapon> loadGameWeapons(GameArchive& archive);
 // `dlc_dir` holds the installed DLC packs, each in a folder with its number as its name. A pack that cannot be read is
 // left out: the game quits when a costume's model is missing.
-std::vector<GameCostume> loadGameCostumes(const std::filesystem::path& usrdir, const std::filesystem::path& dlc_dir);
+//
+// `more` are packs from other places, by their numbers. One of them takes the place of a pack with the same number.
+using CostumePacks = std::map<std::uint32_t, std::filesystem::path>;
+std::vector<GameCostume> loadGameCostumes(const std::filesystem::path& usrdir, const std::filesystem::path& dlc_dir,
+                                          const CostumePacks& more = {});
 
 }  // namespace tox2

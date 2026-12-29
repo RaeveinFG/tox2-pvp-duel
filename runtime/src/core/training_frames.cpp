@@ -10,6 +10,7 @@
 #include <optional>
 #include <utility>
 
+#include "core/arte_commands.h"
 #include "core/fight_state.h"
 #include "core/frame_meter.h"
 #include "core/log.h"
@@ -95,7 +96,8 @@ DummySight dummySight() {
             .opponent = g_reading.fighters[0].action,
             .hit = trainingDummyHitMs(),
             .airborne = trainingDummyAirborne(),
-            .away_left = trainingDummyAway() > 0};
+            .away_left = trainingDummyAway() > 0,
+            .own_r1 = picksUpWithR1(1)};
 }
 
 void clearFrameMeter() {

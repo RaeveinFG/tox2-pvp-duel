@@ -23,6 +23,10 @@ bool tox2DuelPlayers(uint32_t a, uint32_t b);
 // attacker does while the other is being hit.
 bool tox2HoldsGround(uint32_t action, uint32_t other_action);
 
+// Ends the turn that the model of duel player `index` (0 or 1) had for the picture of this frame, see
+// tox2ShowThrownTurn(). The actor, whose body then has to go where the model stands without it; 0 without a turn.
+uint32_t tox2HideThrownTurn(uint8_t* base, uint32_t index);
+
 // How far the body push moved a duel player, so that the AC refill can tell being pushed from walking.
 // tox2AddPlayerPush adds one push; tox2TakePlayerPush gives the sum (x, z) since the last call and starts over.
 void tox2AddPlayerPush(uint32_t actor, float x, float z);

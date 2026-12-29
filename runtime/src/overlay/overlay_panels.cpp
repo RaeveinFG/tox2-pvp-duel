@@ -16,6 +16,7 @@
 #include <system_error>
 #include <format>
 #include <iterator>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <utility>
@@ -23,6 +24,7 @@
 
 #include "audio/audio_engine.h"
 #include "audio/audio_output.h"
+#include "core/fighter_packages.h"
 #include "core/game_faces.h"
 #include "core/game_items.h"
 #include "core/game_mode.h"
@@ -31,12 +33,15 @@
 #include "core/guest_memory.h"
 #include "core/log.h"
 #include "core/png_image.h"
+#include "core/region.h"
 #include "core/threads.h"
 #include "core/versus_rules.h"
 #include "core/versus_title.h"
 #include "imgui.h"
 #include "lv2/vfs.h"
+#include "input/pad_buttons.h"
 #include "overlay/chase_mark.h"
+#include "overlay/game_look.h"
 #include "overlay/tc_counter.h"
 #include "pvp_menu/pvp_menu.h"
 #include "render/render_scale.h"
@@ -510,8 +515,13 @@ const GameItems& gameItems() {
         const std::optional<std::filesystem::path> usrdir = gameUsrdir();
         if (!usrdir) return read;
         read.weapons = loadGameWeapons(*usrdir);
-        const VfsResolution dlc = resolveVfs("/dev_hdd0/game/BLJS10188/USRDIR");
-        read.costumes = loadGameCostumes(*usrdir, dlc.status == VfsStatus::Ok ? dlc.host : std::filesystem::path());
+        const VfsResolution dlc = resolveVfs(kRegion.dlc_usrdir);
+        CostumePacks of_fighters;
+        for (const FighterPackage& fighter : fighterPackages().ready) {
+            for (const std::uint32_t pack : fighter.packs) of_fighters.emplace(pack, fighter.pack(pack));
+        }
+        read.costumes = loadGameCostumes(*usrdir, dlc.status == VfsStatus::Ok ? dlc.host : std::filesystem::path(),
+                                         of_fighters);
         logInfo("LOCALVS: {} weapons and {} costumes read from the game's files, {} costumes not offered",
                 read.weapons.size(), read.costumes.size(),
                 std::ranges::count(read.costumes, true, &GameCostume::left_out));
@@ -552,11 +562,11 @@ CostumeCatalog loadLocalVsCostumes() {
     const std::span<const GuestFighter> loaded = loadedGuests();
     for (const GameCostume& costume : gameItems().costumes) {
         if (costume.character < kFirstCharacter || costume.character > kLastCharacter) continue;
-        // Online too: the other PC gets this list, and only what both lists have can be picked.
-        if (costume.left_out) continue;
         const auto owner = std::ranges::find_if(guests, [&costume](const GuestFighter& guest) {
             return costume.name.starts_with(guestCostumeName(guest));
         });
+        // Online too: the other PC gets this list, and only what both lists have can be picked.
+        if (costume.left_out) continue;
         if (costume.character == kLudger && owner != guests.end()) {
             // Their skeleton is that guest's: with the motions of Ludger or another guest they would look wrong.
             const auto guest = std::ranges::find(loaded, owner->id, &GuestFighter::id);
@@ -779,6 +789,7 @@ static std::optional<std::string> raiseFighter(const LocalVsModel& model, std::u
 std::optional<std::string> applyLocalVsPicks(const LocalVsModel& model, std::span<const std::uint8_t> build) {
     const std::optional<std::vector<std::uint32_t>> found = readPartyList();
     if (!found) return "Load a save first: the party list is not there yet.";
+    if (!keepStory()) return "The save's own characters could not be kept, so no match starts.";
     // Two of the same character are in the party only while a Versus duel runs (trimLocalVsParty).
     const bool twice = model.pick(0).character == model.pick(1).character;
     if (twice && !versusMode()) return "Two of the same fighter meet in the Versus menu only.";
@@ -1145,7 +1156,7 @@ public:
                 resetTraining();
                 logInfo("TRAINING: F2 window -> both back at their starts");
             }
-            // The same as F8: the battle menu's artes page for player 1.
+            // The same as F8: the arte select over the fight for player 1.
             pvp::rowLabel("Artes");
             if (pvp::choice(theme, "Open menu (F8)##training", false)) requestPvpTrainingArtesMenu();
         }
@@ -1634,6 +1645,12 @@ bool g_hud_art = false;     // the texture holds the pieces
 std::array<HudRect, kMostGuests> g_yuri_swords;
 HudRect g_chase_mark;  // the pictures of the mark of a chase; empty without them
 HudRect g_tc_counter;  // the sheet of the TC counter; empty without it
+// The cut-in of each guest.
+struct GuestCutIn {
+    HudRect picture;  // empty without one
+    CutIn list;       // how it moves
+};
+std::array<GuestCutIn, kMostGuests> g_cut_ins;
 
 // Adds `pictures` as a column on the right of `atlas` and says where they are.
 HudRect appendColumn(FaceAtlas& atlas, const RgbaImage& pictures) {
@@ -1745,6 +1762,123 @@ bool appendChaseMark(FaceAtlas& atlas, const RgbaImage& pictures) {
     return true;
 }
 
+void appendCutIn(FaceAtlas& atlas, const RgbaImage& picture, CutIn list, std::size_t guest) {
+    if (guest < g_cut_ins.size()) g_cut_ins[guest] = {.picture = appendColumn(atlas, picture), .list = std::move(list)};
+}
+
+// Draws a scene of the list. `origin`, `unit`: where its place 0, 0 is on the screen, and the length of 1 there.
+static void drawScene(ImDrawList* draw, const GuestCutIn& cut_in, std::uint32_t scene, float frame, ImVec2 origin,
+                      ImVec2 unit, const std::array<float, 3>& tint, float strength) {
+    if (g_faces_texture == 0 || cut_in.picture.w <= 0.0f) return;
+    constexpr float kDegree = std::numbers::pi_v<float> / 180.0f;
+    const float brightest = std::max({tint[0], tint[1], tint[2], 0.01f});
+    draw->PushTextureID(static_cast<ImTextureID>(g_faces_texture));
+    for (const CutInPiece& piece : cut_in.list.pieces) {
+        if (piece.scene != scene || frame < piece.from || frame >= piece.until) continue;
+        const CutInKey now = cut_in.list.at(piece.track, frame);
+        const float sine = std::sin(now.turn * kDegree), cosine = std::cos(now.turn * kDegree);
+        // A tint above 1 is more light than the picture has. A piece can't get brighter than its picture here, so it is
+        // laid over itself for the rest.
+        const float top = piece.light ? brightest : 1.0f;
+        for (float left = top; left > 0.01f; left -= 1.0f) {
+            const float alpha = std::min(now.alpha, 1.0f) * std::min(left, 1.0f) * strength;
+            if (alpha <= 0.0f) break;
+            draw->PrimReserve(3, 3);
+            for (const CutInCorner& c : piece.corners) {
+                const float x = c.x + (c.spread_x * cosine - c.spread_y * sine) * now.spread;
+                const float y = c.y + (c.spread_x * sine + c.spread_y * cosine) * now.spread;
+                const auto part = [&](int shift, float by) {
+                    return static_cast<int>(static_cast<float>((c.colour >> shift) & 0xffu) * std::min(by, 1.0f));
+                };
+                draw->PrimVtx(ImVec2(origin.x + x * unit.x, origin.y + y * unit.y),
+                              ImVec2((cut_in.picture.x + c.u + now.slide_u) / g_atlas_width,
+                                     (cut_in.picture.y + c.v + now.slide_v) / g_atlas_height),
+                              IM_COL32(part(24, tint[0] / top), part(16, tint[1] / top), part(8, tint[2] / top),
+                                       part(0, alpha)));
+            }
+        }
+    }
+    draw->PopTextureID();
+}
+
+void drawCutIn(std::size_t guest, float frame, std::uint32_t scene) {
+    if (guest >= g_cut_ins.size()) return;
+    const ImGuiViewport* const screen = ImGui::GetMainViewport();
+    drawScene(ImGui::GetBackgroundDrawList(), g_cut_ins[guest], scene, frame, screen->Pos,
+              ImVec2(screen->Size.x / kCutInScreenWidth, screen->Size.y / kCutInScreenHeight), {1.0f, 1.0f, 1.0f},
+              1.0f);
+}
+
+// How big the glyph of a burst is next to that of his own game, which is wider than a fighter is tall (RaeveinFG,
+// 2026-12-27).
+constexpr float kSignSize = 0.6f;
+
+// The cut-in whose list has the glyphs of the bursts. Only one guest has bursts, so the first one is theirs; null
+// without it.
+static const GuestCutIn* withGlyphs() {
+    const auto found = std::ranges::find_if(g_cut_ins, [](const GuestCutIn& cut_in) {
+        return std::ranges::any_of(cut_in.list.glyphs, [](const auto& glyph) { return glyph.has_value(); });
+    });
+    return found == g_cut_ins.end() ? nullptr : &*found;
+}
+
+// Draws the glyph of the last burst of a player around `at`, `across` wide. Until the next one may come it is dark and
+// fills up again like a clock, with the seconds that are left on it.
+static void drawBurstRest(ImDrawList* draw, const BurstRest& rest, ImVec2 at, float across) {
+    const GuestCutIn* const cut_in = withGlyphs();
+    if (!rest.last() || cut_in == nullptr) return;
+    const std::optional<GlyphLook>& look = cut_in->list.glyphs[static_cast<std::size_t>(*rest.last())];
+    if (!look) return;
+    constexpr float kRing = 246.0f;  // how wide the pieces of the ring are together
+    constexpr float kDisc = 0.5f, kArc = 0.54f, kDark = 0.3f;
+    constexpr float kTop = -0.5f * std::numbers::pi_v<float>, kRound = 2.0f * std::numbers::pi_v<float>;
+    const float brightest = std::max({look->tint[0], look->tint[1], look->tint[2], 0.01f});
+    const ImU32 light = ImGui::GetColorU32(
+            ImVec4(look->tint[0] / brightest, look->tint[1] / brightest, look->tint[2] / brightest, 1.0f));
+    const float share = 1.0f - static_cast<float>(rest.left()) / static_cast<float>(BurstRest::kFrames);
+    draw->AddCircleFilled(at, across * kDisc, IM_COL32(8, 8, 24, 170), 48);
+    const ImVec2 unit(across / kRing, across / kRing);
+    const float strength = rest.over() ? 1.0f : kDark;
+    drawScene(draw, *cut_in, kGlyphRing, static_cast<float>(BurstSign::kStands), at, unit, look->tint, strength);
+    if (look->arrow != 0u) drawScene(draw, *cut_in, look->arrow, look->loop * 0.5f, at, unit, look->tint, strength);
+    draw->PathArcTo(at, across * kArc, kTop, kTop + share * kRound, 48);
+    draw->PathStroke(light, ImDrawFlags_None, across * 0.045f);
+    if (rest.over()) return;
+    const std::string seconds = std::format("{}", (rest.left() + 59u) / 60u);
+    ImFont* const font = ImGui::GetFont();
+    const float size = across * 0.46f;
+    const ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, seconds.c_str());
+    const ImVec2 text(at.x - extent.x * 0.5f, at.y - extent.y * 0.5f);
+    draw->AddText(font, size, ImVec2(text.x + across * 0.03f, text.y + across * 0.03f), IM_COL32(0, 0, 0, 220),
+                  seconds.c_str());
+    draw->AddText(font, size, text, IM_COL32(0xf2, 0xf2, 0xf6, 0xff), seconds.c_str());
+}
+
+// Draws the glyphs of the bursts in `view` on the opponents.
+static void drawBurstSigns(const ChaseView& view) {
+    const ImGuiViewport* const screen = ImGui::GetMainViewport();
+    const GuestCutIn* const cut_in = withGlyphs();
+    if (cut_in == nullptr) return;
+    for (std::size_t player = 0; player < view.signs.size(); ++player) {
+        const BurstSign& sign = view.signs[player];
+        const std::optional<GlyphLook>& look = cut_in->list.glyphs[static_cast<std::size_t>(sign.element())];
+        if (!sign.shown() || !look) continue;
+        std::array<float, 3> middle = view.opponents[player];
+        middle[1] += kMarkUp;
+        const std::optional<PicturePoint> place = inPicture(view, middle);
+        if (!place) continue;
+        const float height = screen->Size.y, unit = place->unit * height * kSignSize;
+        const ImVec2 at(screen->Pos.x + screen->Size.x * 0.5f + place->x * height,
+                        screen->Pos.y + height * 0.5f + place->y * height);
+        ImDrawList* const draw = ImGui::GetBackgroundDrawList();
+        drawScene(draw, *cut_in, kGlyphRing, static_cast<float>(sign.age()), at, ImVec2(unit, unit), look->tint,
+                  sign.strength());
+        if (look->arrow != 0u && sign.age() <= BurstSign::kStands)
+            drawScene(draw, *cut_in, look->arrow, std::fmod(static_cast<float>(sign.lit()), look->loop), at,
+                      ImVec2(unit, unit), look->tint, sign.strength());
+    }
+}
+
 void appendTcCounter(FaceAtlas& atlas, const RgbaImage& sheet) { g_tc_counter = appendColumn(atlas, sheet); }
 
 // Where that sheet is in the texture.
@@ -1767,6 +1901,7 @@ void drawChaseLinksOver(const ChaseView& view) {
     }
     drawChaseLinks(ImGui::GetBackgroundDrawList(), view, screen->Pos,
                    ImVec2(screen->Pos.x + screen->Size.x, screen->Pos.y + screen->Size.y), pictures);
+    drawBurstSigns(view);
 }
 
 bool yuriSwordLoaded(const YuriSwordPicture& sword) {
@@ -2102,6 +2237,8 @@ void drawVersusTopBarArt(bool declined, const std::array<std::string, 2>& player
                 text(44.0f * u, ImVec2(centre.x, centre.y + 8.0f * u),
                      ImGui::GetColorU32(found->ac == 0 ? rgb(0x8a8494) : rgb(kGoldBright)),
                      std::format("{}", found->ac), 0.5f);
+                // Between the gear and the edge: on its other side the names of the artes come up.
+                if (found->burst) drawBurstRest(draw, *found->burst, ImVec2(sx(92.0f), 248.0f * u), 88.0f * u);
             }
             // Control mode chip at the bottom corner: gold for 1.5 s after it changes. Only human players have one:
             // the CPU opponent's controller index is 3.
@@ -2453,7 +2590,38 @@ void drawVersusTopBar(bool declined, const std::array<std::string, 2>& players) 
     ImGui::End();
 }
 
-void drawRematchPrompt(const std::array<int, 2>& choice, const std::array<bool, 2>& locked) {
+namespace {
+
+// The two fighters of the running duel, as their windows show them.
+std::array<GamePage::Fighter, 2> fightersInWindows(const std::array<bool, 2>& ready) {
+    const std::vector<PvpActorInfo> actors = pvpSnapshot();
+    Tox2PvpBackend& backend = pvpBackend();
+    std::array<GamePage::Fighter, 2> fighters;
+    for (int player = 0; player < 2; ++player) {
+        GamePage::Fighter& fighter = fighters[static_cast<std::size_t>(player)];
+        fighter = {.number = player + 1,
+                   .name = std::format("Player {}", player + 1),
+                   .name_beside = true,
+                   .ready = ready[static_cast<std::size_t>(player)]};
+        const std::uint32_t slot = backend.playerSlot(player);
+        const auto found = std::ranges::find_if(
+                actors, [slot](const PvpActorInfo& info) { return !info.enemy && info.slot == slot; });
+        if (found == actors.end() || found->character == 0) continue;
+        fighter.face = faceOf(*found);
+        fighter.name = pvpCharacterName(found->character, found->guest);
+    }
+    return fighters;
+}
+
+}  // namespace
+
+void drawRematchPrompt(const std::array<int, 2>& choice, const std::array<bool, 2>& locked, const LocalVsFonts& fonts) {
+    if (gameLookLoaded()) {
+        const DialogButtons buttons = dialogButtons();
+        drawRematchInGameLook(fightersInWindows(locked), choice, locked, padButtonName(buttons.enter),
+                              padButtonName(buttons.back), fonts);
+        return;
+    }
     // Clockwork style (versus-hud-concept-clockwork): one YES and one NO; each player's medallion hovers over the
     // option they point at, gold ring and READY once confirmed, cyan ring while choosing.
     constexpr int kGold = 0xd4af37;

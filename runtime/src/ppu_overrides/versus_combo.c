@@ -24,8 +24,18 @@ TOX2_PPU_FUNC(fn_00072ea4) {
         ((uint32_t)ctx->gpr[5] == 0u && tox2StepHoldsAttacks((uint32_t)ctx->gpr[3])) ||
         tox2FollowsBreak(base, (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4]) ||
         tox2NotTheNextNormal(base, (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4]) ||
-        tox2TcRefuses(base, (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4])) {
+        tox2TcRefuses(base, (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4]) ||
+        ((uint32_t)ctx->gpr[5] == 0u && tox2GoesBack(base, (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4]))) {
         ctx->gpr[3] = 0;
+        return;
+    }
+    const uint32_t actor = (uint32_t)ctx->gpr[3];
+    if (tox2IsMysticArte(actor, (uint32_t)ctx->gpr[4])) {
+        enum { kFlags = 0x19cu, kNeedsNoAc = 0x100000u };
+        const uint32_t flags = tox2Read32(base, actor + kFlags);
+        tox2Write32(base, actor + kFlags, flags | kNeedsNoAc);
+        fn_00072ea4_generated(ctx, base);
+        tox2Write32(base, actor + kFlags, flags);
         return;
     }
     TOX2_TAIL(fn_00072ea4_generated);
@@ -54,8 +64,7 @@ TOX2_PPU_FUNC(fn_0005947c) {
 }
 
 // Registers an attack (r4) that touches an actor (r3) as a hit. The generated body returns at once for an actor that
-// attacks pass through (bit 0 of +0x190); a hard knockdown does the same, except for Yuri's artes that break the
-// limits.
+// attacks pass through (bit 0 of +0x190); a hard knockdown does the same, except for an attack with Yuri's extra pickup.
 TOX2_PPU_FUNC(fn_000718fc_generated);
 TOX2_PPU_FUNC(fn_000718fc) {
     if (tox2HardKnockdown((uint32_t)ctx->gpr[3]) && !tox2BreaksKnockdown(base, (uint32_t)ctx->gpr[4])) return;
@@ -87,6 +96,7 @@ TOX2_PPU_FUNC(fn_00066784) {
 TOX2_PPU_FUNC(fn_00080720_generated);
 TOX2_PPU_FUNC(fn_000391e4);  // puts a model (r3) to a place (r4: x, y, z)
 static bool startsChaseMove(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor);
+static bool startsBurstAfterArte(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor);
 TOX2_PPU_FUNC(fn_000465a8_generated);  // plays a sound (r4: its name) where an actor (r3) stands
 // Plays a sound of the guest's folder where they stand, between two things the game does: nothing it holds changes.
 // `name` is the end of its label.
@@ -107,16 +117,42 @@ static void playOwnSound(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor, con
     fn_000465a8_generated(ctx, base);
     *ctx = before;
 }
-TOX2_PPU_FUNC(fn_00080720) {
-    enum { kFriction = 0x12cu, kFrameTime = 0x7620u };  // the second below r2: where the time of a frame is
+// Lets a guest with lines of their own speak the one that comes now, with the rank that the game gives the lines of an
+// attack: such a line ends the one before it, but not a cry of pain.
+TOX2_PPU_FUNC(fn_0004511c);  // the time of the motion of an actor (r3), in 60ths of a second
+TOX2_PPU_FUNC(fn_00052ac0);
+static void speaksInTime(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor) {
+    enum { kStackFrame = 0xc0u, kNameAt = 0x80u, kLineOfAttack = 0x20000000u };
+    if (!tox2HasOwnLines(base, actor)) return;
+    const Tox2PpuContext before = *ctx;
+    ctx->gpr[1] = before.gpr[1] - kStackFrame;
+    tox2Write64(base, (uint32_t)ctx->gpr[1], before.gpr[1]);
+    ctx->gpr[3] = actor;
+    fn_0004511c(ctx, base);
+    char* const line = (char*)base + (uint32_t)ctx->gpr[1] + kNameAt;
+    if (tox2OwnLineNow(base, actor, (float)ctx->fpr[1].f64, line, kStackFrame - kNameAt)) {
+        ctx->gpr[2] = before.gpr[2];
+        ctx->gpr[3] = actor;
+        ctx->gpr[4] = ctx->gpr[1] + kNameAt;
+        ctx->gpr[5] = kLineOfAttack;
+        fn_00052ac0(ctx, base);
+    }
+    *ctx = before;
+}
+enum { kFrameTime = 0x7620u };  // below r2: where the time of a frame is
+static TOX2_PPU_FUNC(movesByOneFrame) {
+    enum { kFriction = 0x12cu };
     enum { kModel = 0x50u, kSpeed = 0x100u, kPush = 0x10cu, kMoveFlags = 0x190u, kFrame = 0xc0u, kPlaceAt = 0x80u };
     const uint32_t kSlowedByGround = 4u, kSlowedAndPulled = 0xcu;  // and downwards
     const uint32_t actor = (uint32_t)ctx->gpr[3];
     float vector[3];
     if (tox2TakeBell(actor)) playOwnSound(ctx, base, actor, "CHASE_MARK");
     if (tox2TakeChime(actor)) playOwnSound(ctx, base, actor, "TC_FULL");
+    speaksInTime(ctx, base, actor);
     // An attack that nothing follows outside of a link never asks for the steps and attacks after it.
     startsChaseMove(ctx, base, actor);
+    startsBurstAfterArte(ctx, base, actor);
+    tox2ShowSceneMotion(ctx, base, actor);
     if (tox2ChasePlace(base, actor, vector)) {
         const uint64_t stack = ctx->gpr[1];
         const uint64_t lr = ctx->lr;
@@ -140,6 +176,15 @@ TOX2_PPU_FUNC(fn_00080720) {
         tox2Write32(base, actor + kMoveFlags, tox2Read32(base, actor + kMoveFlags) & ~kSlowedAndPulled);
         fn_00080720_generated(ctx, base);
         tox2Write32(base, actor + kMoveFlags, tox2Read32(base, actor + kMoveFlags) | flags);
+        return;
+    }
+    if (tox2HoldsHeight(base, actor)) {
+        const uint32_t pulled = tox2Read32(base, actor + kMoveFlags) & kSlowedAndPulled & ~kSlowedByGround;
+        tox2Write32(base, actor + kSpeed + 4u, 0u);
+        tox2Write32(base, actor + kPush + 4u, 0u);
+        tox2Write32(base, actor + kMoveFlags, tox2Read32(base, actor + kMoveFlags) & ~pulled);
+        fn_00080720_generated(ctx, base);
+        tox2Write32(base, actor + kMoveFlags, tox2Read32(base, actor + kMoveFlags) | pulled);
         return;
     }
     if (tox2StrongStep(base, actor, vector)) {
@@ -169,12 +214,24 @@ TOX2_PPU_FUNC(fn_00080720) {
     }
     TOX2_TAIL(fn_00080720_generated);
 }
+// An attack that plays faster or slower goes its way in that time as well: it moves by a longer or shorter frame, which
+// leaves its distance and its height as they are.
+TOX2_PPU_FUNC(fn_00080720) {
+    const float speed = tox2AttackSpeed(base, (uint32_t)ctx->gpr[3]);
+    if (speed == 1.0f) TOX2_TAIL(movesByOneFrame);
+    const uint32_t time = tox2Read32(base, (uint32_t)ctx->gpr[2] - kFrameTime);
+    const float frame = tox2ReadF32(base, time);
+    tox2WriteF32(base, time, frame * speed);
+    movesByOneFrame(ctx, base);
+    tox2WriteF32(base, time, frame);
+}
 
 // Fills an actor's (r3) ailment meters by the elements of a hit (r4); a full meter gives the ailment. The generated
 // body only slows this down for a blocked hit, so blocking an elemental arte long enough still petrified the blocker.
+// The hits of Crush leave the meters alone as well.
 TOX2_PPU_FUNC(fn_00087418_generated);
 TOX2_PPU_FUNC(fn_00087418) {
-    if (tox2BlockedNoAilment(base, (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4])) return;
+    if (tox2KeepsAilmentOff(base, (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4])) return;
     TOX2_TAIL(fn_00087418_generated);
 }
 
@@ -198,6 +255,7 @@ TOX2_PPU_FUNC(fn_00067230) {
     if (amount < 0) {
         const uint32_t full = (uint32_t)-(int64_t)amount;
         const uint32_t damage = tox2VersusDamage(base, (uint32_t)ctx->gpr[3], full, (uint32_t)ctx->gpr[9]);
+        tox2MysticHitLands(base, (uint32_t)ctx->gpr[3], damage, (uint32_t)ctx->gpr[9]);
         ctx->gpr[4] = (uint64_t)-(int64_t)damage;
     }
     TOX2_TAIL(fn_00067230_generated);
@@ -205,7 +263,7 @@ TOX2_PPU_FUNC(fn_00067230) {
 
 // Whether an actor's (r3) player holds (r4 = 0) a button (r5) or has pressed it in this frame (1). The buttons by their
 // own numbers, whatever the button settings say.
-enum { kHeld = 0u, kPressedNow = 1u, kL2 = 0x11u, kR2 = 0x14u, kGuard = 0x21u };
+enum { kHeld = 0u, kPressedNow = 1u, kR2 = 0x14u, kGuard = 0x21u };
 TOX2_PPU_FUNC(fn_00060224);
 static bool readsButton(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor, uint32_t how, uint32_t button) {
     const uint64_t second = ctx->gpr[4];
@@ -241,19 +299,24 @@ static bool asksForDash(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor) {
 // Starts the warp or the Finisher of a chase when the actor goes over into one of them now. It takes the place of
 // whatever was asked for in this frame. While the link runs, the guard button never guards.
 TOX2_PPU_FUNC(fn_00083958);  // starts the attack that an actor (r3) has asked for; r4 = 2: one of the game's own choice
+enum { kPress = 0x350u, kPressedAttack = 0x358u, kArtePressed = 3u, kAtOnce = 2u, kOutOfAttack = 5u };
+static void startArte(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor, uint32_t attack, uint32_t how) {
+    tox2Write32(base, actor + kPressedAttack, attack);
+    tox2Write32(base, actor + kPress, kArtePressed);
+    ctx->gpr[3] = actor;
+    ctx->gpr[4] = how;
+    fn_00083958(ctx, base);
+}
+
 static bool startsChaseMove(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor) {
-    enum { kPress = 0x350u, kPressedAttack = 0x358u, kArtePressed = 3u, kAtOnce = 2u, kGuards = 0xau };
+    enum { kGuards = 0xau };
     if (!tox2ChaseRuns(actor)) return false;
     const uint32_t attack = tox2NextChaseMove(base, actor, readsButton(ctx, base, actor, kPressedNow, kGuard));
     if (tox2Read32(base, actor + kRequested) == kGuards || attack != 0u)
         tox2Write32(base, actor + kRequested, kNothingRequested);
     if (attack == 0u) return false;
     const uint64_t lr = ctx->lr;
-    tox2Write32(base, actor + kPressedAttack, attack);
-    tox2Write32(base, actor + kPress, kArtePressed);
-    ctx->gpr[3] = actor;
-    ctx->gpr[4] = kAtOnce;
-    fn_00083958(ctx, base);
+    startArte(ctx, base, actor, attack, kAtOnce);
     ctx->lr = lr;
     return true;
 }
@@ -303,16 +366,115 @@ static uint32_t framesToEnd(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor) 
     return frames;
 }
 
+// Goes over from an arcane arte to the mystic arte while its player holds the arte button. The game starts it in the
+// same way, but only with Over Limit and two skills, and for player 2 only when its computer wants to.
+TOX2_PPU_FUNC(fn_00065ffc);  // whether an actor (r3) can still aim at another one (r4)
+
+// The game's own check whether an actor can use an attack now.
+static bool canUse(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor, uint32_t attack) {
+    ctx->gpr[3] = actor;
+    ctx->gpr[4] = attack;
+    ctx->gpr[5] = ctx->gpr[6] = 0;
+    fn_00072ea4(ctx, base);
+    return (ctx->gpr[3] & 0xffu) != 0u;
+}
+
+static bool startsMysticArte(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor, double time) {
+    enum { kArte = 0x20u, kTarget = 0x260u };
+    const uint32_t attack = tox2MysticArteDue(base, actor, time);
+    if (attack == 0u) return false;
+    const Tox2PpuContext before = *ctx;
+    bool starts = tox2MysticButtonKept(base, actor) || readsButton(ctx, base, actor, kHeld, kArte);
+    if (starts) {
+        ctx->gpr[3] = actor;
+        ctx->gpr[4] = tox2Read32(base, actor + kTarget);
+        fn_00065ffc(ctx, base);
+        starts = (ctx->gpr[3] & 0xffu) != 0u;
+    }
+    if (starts) starts = canUse(ctx, base, actor, attack);  // before anything is paid
+    if (starts) {
+        tox2PayMysticArte(base, actor);
+        startArte(ctx, base, actor, attack, kOutOfAttack);
+    }
+    *ctx = before;
+    return starts;
+}
+
+// Goes over from an altered or arcane arte of Yuri's to his burst arte. AC and TP go as for every other arte.
+static bool startsThisBurst(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor, uint32_t attack, uint32_t how) {
+    if (attack == 0u) return false;
+    const Tox2PpuContext before = *ctx;
+    const bool starts = canUse(ctx, base, actor, attack);
+    if (starts) {
+        tox2BurstStarts(base, actor);
+        startArte(ctx, base, actor, attack, how);  // which asks the same once more, so the press has to be there still
+        tox2BurstStarted(actor);
+    }
+    *ctx = before;
+    return starts;
+}
+static bool startsBurst(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor) {
+    return startsThisBurst(ctx, base, actor, tox2BurstDue(base, actor, ctx->fpr[1].f64), kOutOfAttack);
+}
+// The same for one who stands again after that arte.
+static bool startsBurstAfterArte(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor) {
+    const uint32_t attack = tox2BurstAfterArte(base, actor);
+    if (attack == 0u) return false;
+    tox2Write32(base, actor + kRequested, kNothingRequested);  // it takes the place of whatever was asked for
+    return startsThisBurst(ctx, base, actor, attack, kAtOnce);
+}
+
+// The answer to a script that asks for a whole number about a fighter. The two arguments, whom and what, are where +0xc
+// of r3 points to. Yuri's scripts ask for some that the game does not have.
+TOX2_PPU_FUNC(fn_000bf228_generated);
+TOX2_PPU_FUNC(fn_000c63f0);  // the actor for the first argument (r3)
+TOX2_PPU_FUNC(fn_000bf228) {
+    enum { kArguments = 0xcu, kWhat = 4u };
+    const uint32_t arguments = tox2Read32(base, (uint32_t)ctx->gpr[3] + kArguments);
+    const uint32_t what = tox2Read32(base, arguments + kWhat);
+    if ((what < kTox2AsksBurstLevel || what > kTox2AsksExtraJabs) &&
+        (what < kTox2AsksWolfTaps || what > kTox2AsksWolfLow))
+        TOX2_TAIL(fn_000bf228_generated);
+    ctx->gpr[3] = (uint64_t)(int64_t)(int32_t)tox2Read32(base, arguments);
+    fn_000c63f0(ctx, base);
+    ctx->gpr[3] = tox2ScriptAnswer(base, (uint32_t)ctx->gpr[3], what);
+}
+
+TOX2_PPU_FUNC(fn_00068e24);  // see below
 TOX2_PPU_FUNC(fn_0008e0c8_generated);
 TOX2_PPU_FUNC(fn_0008e0c8) {
+    enum { kStandsAgain = 3u };
     const uint32_t actor = (uint32_t)ctx->gpr[3];
+    const uint32_t falls = tox2GuestMysticFrame(base, actor, ctx->fpr[1].f64);
+    if (falls != 0u) {
+        const Tox2PpuContext before = *ctx;
+        ctx->gpr[3] = falls;
+        ctx->gpr[4] = ctx->gpr[5] = 0;
+        fn_00068e24(ctx, base);
+        *ctx = before;
+    }
+    if (startsMysticArte(ctx, base, actor, ctx->fpr[1].f64) || startsBurst(ctx, base, actor)) return;
     if (tox2MayCharge(base, actor)) tox2NoteAttackEnd(actor, framesToEnd(ctx, base, actor));
     const bool missed = tox2HasMissed(base, actor), lets_step_out = missed && tox2MissLetsStepOut(base, actor);
     if (missed && !lets_step_out && tox2MissHoldsGuard()) {
         ctx->fpr[1].f64 = -1.0;
         TOX2_TAIL(fn_0008e0c8_generated);
     }
-    if (!missed && !tox2OnlyBlocked(base, actor)) TOX2_TAIL(fn_0008e0c8_generated);
+    if (!missed && !tox2OnlyBlocked(base, actor)) {
+        if (!tox2FreeAfterHit(base, actor)) TOX2_TAIL(fn_0008e0c8_generated);
+        // Yuri's motions go on for 25 frames after the time at which he is free in his own game, and only their end
+        // ends an attack here. So he is sent back to standing as soon as he may guard, if he does not ask for more.
+        // What is left of the motion he shows while he stands.
+        const double time = ctx->fpr[1].f64;
+        fn_0008e0c8_generated(ctx, base);
+        const uint32_t guard = actor + kNextAttackTimes + kTimesSize, first = tox2Read32(base, guard + kTimesFirst);
+        if (first == tox2Read32(base, guard + kTimesEnd) || time < tox2ReadF32(base, first)) return;
+        if (tox2Read32(base, actor + kRequested) != kNothingRequested) return;
+        base[actor + kRequestKind] = 0;
+        tox2Write32(base, actor + kRequested, kStandsAgain);
+        tox2PlaysMotionOut(base, actor);
+        return;
+    }
     // After a miss the list for the next attack is empty, after a block the one for a step, and that for a guard goes
     // by the setting. A step out of a miss that lets none out is refused below, since the jump shares its list.
     const bool shut[3] = {missed, missed ? tox2MissHoldsGuard() : tox2BlockHoldsGuard(), !missed};
@@ -326,9 +488,58 @@ TOX2_PPU_FUNC(fn_0008e0c8) {
         tox2Write32(base, actor + kRequested, kNothingRequested);
 }
 
+// Knocks out whoever (r3) a hit has marked to fall at the end of the scene. The scripts of the mystic artes call it
+// there for everyone they were aimed at.
+TOX2_PPU_FUNC(fn_00068e24_generated);
+TOX2_PPU_FUNC(fn_00068e24) {
+    tox2MysticSceneEnds(base, (uint32_t)ctx->gpr[3]);
+    TOX2_TAIL(fn_00068e24_generated);
+}
+
+// What an actor (r3) does in a frame of being launched, and in one of lying on the ground. Both let them recover at a
+// press of the guard, unless they are out of the fight (fn_0005b834, in run_path.c), and ask for nothing else there.
+static TOX2_TLS bool g_recovery_is_shut = false;
+bool tox2RecoveryIsShut(void) { return g_recovery_is_shut; }
+TOX2_PPU_FUNC(fn_0006f860_generated);
+TOX2_PPU_FUNC(fn_0006f860) {
+    g_recovery_is_shut = tox2FallsForGood(base, (uint32_t)ctx->gpr[3]);
+    fn_0006f860_generated(ctx, base);
+    g_recovery_is_shut = false;
+}
+TOX2_PPU_FUNC(fn_000685ac_generated);
+TOX2_PPU_FUNC(fn_000685ac) {
+    const uint32_t actor = (uint32_t)ctx->gpr[3];
+    g_recovery_is_shut = tox2FallsForGood(base, actor);
+    fn_000685ac_generated(ctx, base);
+    g_recovery_is_shut = false;
+    tox2StaysDownInScene(base, actor);
+}
+
+// Asks once per frame of an arte with a casting time whether a mystic arte follows (r3). True when it has started.
+TOX2_PPU_FUNC(fn_0008d04c_generated);
+TOX2_PPU_FUNC(fn_0008d04c) {
+    if (!startsMysticArte(ctx, base, (uint32_t)ctx->gpr[3], -1.0)) TOX2_TAIL(fn_0008d04c_generated);
+    ctx->gpr[3] = 1;
+}
+
 // Reads an actor's (r3) step input. r4 = 1 only stores the step, which attacks do outside their cancel window; 0 also
 // starts the stored one, but in the air only with a skill. A standing fighter asks this in every frame, so the poses
 // between two rounds start here too.
+TOX2_PPU_FUNC(fn_0006ed34);
+static void endsPlayedOutMotion(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor) {
+    enum { kStance = 0u };
+    if (!tox2MotionPlaysOut(actor)) return;
+    double frames = 0.0;
+    if (!tox2MotionIsOver(base, actor, framesToEnd(ctx, base, actor), &frames)) return;
+    const Tox2PpuContext before = *ctx;
+    ctx->fpr[1].f64 = frames;
+    ctx->gpr[3] = actor;
+    ctx->gpr[4] = kStance;
+    ctx->gpr[6] = 0;
+    fn_0006ed34(ctx, base);
+    *ctx = before;
+}
+
 TOX2_PPU_FUNC(fn_00062048_generated);
 TOX2_PPU_FUNC(fn_00085c48_generated);
 TOX2_PPU_FUNC(fn_00085c48) {
@@ -337,6 +548,7 @@ TOX2_PPU_FUNC(fn_00085c48) {
     if (startsChaseMove(ctx, base, actor)) return;
     if ((uint32_t)ctx->gpr[4] == 0u) {
         tox2ShowRoundPose(ctx, base, actor);
+        endsPlayedOutMotion(ctx, base, actor);
         if (asksForDash(ctx, base, actor)) {
             // The function that starts a run works out the stick's direction in the arena.
             fn_00062048_generated(ctx, base);
@@ -344,7 +556,7 @@ TOX2_PPU_FUNC(fn_00085c48) {
             return;
         }
     }
-    const bool recovers = tox2RecoversFromDash(actor);
+    const bool recovers = tox2RecoversFromDash(actor) || tox2StrongTakesStick(actor);
     if (recovers || tox2RunsFromStep(base, actor)) {
         // The game still has to follow the stick, or it would miss the flick that is a step. Out of a dash no other
         // step starts for a while, and one that is asked for too early must not come later by itself.
@@ -357,7 +569,8 @@ TOX2_PPU_FUNC(fn_00085c48) {
         return;
     }
     const bool lets_none_out =
-            tox2HasMissed(base, actor) ? !tox2MissLetsStepOut(base, actor) : tox2OnlyBlocked(base, actor);
+            tox2CannotPayStep(base, actor) ||
+            (tox2HasMissed(base, actor) ? !tox2MissLetsStepOut(base, actor) : tox2OnlyBlocked(base, actor));
     if (lets_none_out && !tox2StepCancel(base, actor)) ctx->gpr[4] = 1;
     if (tox2RecoversFromStep(base, actor)) {
         const uint64_t only_noted = ctx->gpr[4];
@@ -389,8 +602,12 @@ TOX2_PPU_FUNC(fn_00085c48) {
 // Sets the speed a hit (r4) gives an actor (r3); the reaction is in the actor already. r5 = 1 leaves out the upward
 // speed. A launched actor would be skipped, so for a catch the game sees one in hit stun for the call.
 enum { kActorAction = 0x14u, kHitStunAction = 0x17u, kActorReaction = 0x3e4u, kStagger = 1u, kHitStunTime = 0x3e8u };
-enum { kKnockedDown = 4u, kUpwardSpeed = 0x104u, kYuriLightLaunch = 1u, kYuriTrip = 2u, kYuriStagger = 3u };
-#define kLightLaunchSpeed 0x43be0000u  // 380
+enum { kKnockedDown = 4u, kBlownAway = 3u, kUpwardSpeed = 0x104u };
+enum { kYuriLightLaunch = 1u, kYuriTrip = 2u, kYuriStagger = 3u, kYuriBlowsAway = 4u };
+// The light launch of Yuri's first up slash: higher for somebody on their feet, so that the next up slash still meets
+// them in the air (RaeveinFG, 2026-12-27), lower for somebody it picks up from the ground.
+#define kLightLaunchSpeed 0x43be0000u     // 380
+#define kStandingLaunchSpeed 0x440c0000u  // 560
 TOX2_PPU_FUNC(fn_00058f14_generated);
 TOX2_PPU_FUNC(fn_004ecac4);  // slows the fight down to a share of its speed (f1) for some seconds (f2)
 static TOX2_PPU_FUNC(setHitSpeed) {
@@ -418,10 +635,11 @@ static TOX2_PPU_FUNC(setHitSpeed) {
     if (!tox2HitKeepsStanding(base, actor, (uint32_t)ctx->gpr[4])) {
         if (yuri == kYuriTrip) tox2Write32(base, actor + kActorReaction, kKnockedDown);
         if (yuri == kYuriStagger) tox2Write32(base, actor + kActorReaction, kStagger);
+        if (yuri == kYuriBlowsAway) tox2Write32(base, actor + kActorReaction, kBlownAway);
         if (yuri != kYuriLightLaunch) TOX2_TAIL(fn_00058f14_generated);
         fn_00058f14_generated(ctx, base);
         tox2Write32(base, actor + kActorReaction, kStagger);
-        tox2Write32(base, actor + kUpwardSpeed, kLightLaunchSpeed);
+        tox2Write32(base, actor + kUpwardSpeed, kStandingLaunchSpeed);
         return;
     }
     const uint32_t action = tox2Read32(base, actor + kActorAction);
@@ -436,14 +654,18 @@ enum { kHitRecordData = 0xacu, kRecordPush = 0x10u, kRecordLift = 0x14u };
 TOX2_PPU_FUNC(fn_00058f14) {
     // The record has one push and one lift; the ones Yuri's hits have for the air stand in for them during the call.
     const uint32_t hit = (uint32_t)ctx->gpr[4];
+    const uint32_t actor = (uint32_t)ctx->gpr[3];
     uint32_t speeds[2];
-    if (!tox2YuriAirHit(base, (uint32_t)ctx->gpr[3], hit, speeds)) TOX2_TAIL(setHitSpeed);
+    if (!tox2YuriAirHit(base, actor, hit, speeds)) TOX2_TAIL(setHitSpeed);
+    // The light launch has one speed for everybody it finds on the ground. In the air the hit's own lift counts.
+    const bool launches = tox2YuriHitReaction(base, actor, hit) == kYuriLightLaunch;
     const uint32_t record = tox2Read32(base, hit + kHitRecordData);
     const uint32_t push = tox2Read32(base, record + kRecordPush);
     const uint32_t lift = tox2Read32(base, record + kRecordLift);
     tox2Write32(base, record + kRecordPush, speeds[0]);
     tox2Write32(base, record + kRecordLift, speeds[1]);
     setHitSpeed(ctx, base);
+    if (launches) tox2Write32(base, actor + kUpwardSpeed, speeds[1]);
     tox2Write32(base, record + kRecordPush, push);
     tox2Write32(base, record + kRecordLift, lift);
 }
@@ -453,7 +675,13 @@ TOX2_PPU_FUNC(fn_00062b88_generated);
 TOX2_PPU_FUNC(fn_00062b88) {
     const uint32_t actor = (uint32_t)ctx->gpr[3];
     const float hit_stun = tox2TakeStandingHitStun(actor);
-    if (hit_stun == 0.0f) TOX2_TAIL(fn_00062b88_generated);
+    if (hit_stun == 0.0f) {
+        const float more = tox2MoreHitStun(base, actor, (uint32_t)ctx->gpr[4]);
+        if (more == 0.0f) TOX2_TAIL(fn_00062b88_generated);
+        fn_00062b88_generated(ctx, base);
+        tox2WriteF32(base, actor + kHitStunTime, tox2ReadF32(base, actor + kHitStunTime) + more);
+        return;
+    }
     const uint32_t action = tox2Read32(base, actor + kActorAction);
     tox2Write32(base, actor + kActorAction, kHitStunAction);
     fn_00062b88_generated(ctx, base);
@@ -486,6 +714,12 @@ TOX2_PPU_FUNC(fn_009b47d8);
 TOX2_PPU_FUNC(fn_0006ed34_generated);
 TOX2_PPU_FUNC(fn_0006ed34) {
     const uint32_t actor = (uint32_t)ctx->gpr[3];
+    if (tox2KeepsBurstMotion(base, actor, (uint32_t)ctx->gpr[4])) return;
+    if (tox2MotionWaits(actor, (uint32_t)ctx->gpr[4], ctx->fpr[1].f64)) {
+        // The game empties the lists of the last attack's windows with every motion that it starts.
+        for (uint32_t i = 0; i < 3u; i++) shutWindows(base, actor + kNextAttackTimes + i * kTimesSize);
+        return;
+    }
     const double frames = tox2OwnBlend(base, actor, (uint32_t)ctx->gpr[4], ctx->fpr[1].f64);
     ctx->fpr[1].f64 = tox2PoseBlend(base, actor, frames);
     if (tox2YuriTaunts(base, actor, (uint32_t)ctx->gpr[4])) {
@@ -627,6 +861,8 @@ static void speakAsThemselves(Tox2PpuContext* ctx, uint8_t* base, void (*speak)(
 
 // Plays a line (r4, its name) with a voice (r3) at a place (r5). A guest with a voice of their own has the lines among
 // the battle sounds of their folder. One that is not there stays silent: with the game's voice it would be Ludger's.
+// The game lets a fighter say one line at a time, and the rank of a line decides whether it ends the one before. It
+// finds the sounds of the folder too, by their label, so a guest with lines of their own keeps to that rule.
 TOX2_PPU_FUNC(fn_0023b994_generated);
 TOX2_PPU_FUNC(fn_0023b994) {
     enum { kFrame = 0xc0u, kLabelAt = 0x80u };
@@ -638,12 +874,15 @@ TOX2_PPU_FUNC(fn_0023b994) {
     tox2Write64(base, (uint32_t)ctx->gpr[1], stack);
     ctx->gpr[4] = ctx->gpr[1] + kLabelAt;
     memcpy(base + (uint32_t)ctx->gpr[4], own, sizeof own);
-    fn_0023b7b4_generated(ctx, base);
+    if (tox2GuestHasOwnLines(t_guest_speaks))
+        fn_0023b994_generated(ctx, base);
+    else
+        fn_0023b7b4_generated(ctx, base);
     ctx->gpr[1] = stack;
 }
 
-// Lets a fighter (r3) speak a line (r4, its name). Yuri speaks with Ludger's voice, but at a K.O. he has the cry of his
-// own game, which is among the battle sounds of his folder.
+// Lets a fighter (r3) speak a line (r4, its name). Without lines of his own Yuri speaks with Ludger's voice, but at a
+// K.O. he has the cry of his own game, which is among the battle sounds of his folder.
 TOX2_PPU_FUNC(fn_00052ac0_generated);
 TOX2_PPU_FUNC(fn_00052ac0) {
     static const char kKnockedOut[] = "Death_01";
@@ -804,9 +1043,8 @@ static void withAlteredArtes(Tox2PpuContext* ctx, uint8_t* base, Tox2PpuFunc* bo
     uint32_t own[2u * kArteSlots];
     uint32_t extra[kArteSlots];
     const bool extras = tox2ExtraArtes(actor, extra);
-    const bool r2_held = readsButton(ctx, base, actor, kHeld, kR2);
-    const bool altered = r2_held && !extras;
-    tox2NoteTriggers(base, actor, r2_held && readsButton(ctx, base, actor, kHeld, kL2));
+    const bool altered = !extras && readsButton(ctx, base, actor, kHeld, kR2);
+    tox2NotePress(actor);
     for (uint32_t i = 0; extras && i < kArteSlots; ++i) {
         own[i] = tox2Read32(base, record + kButtonArtes + i * 4u);
         tox2Write32(base, record + kButtonArtes + i * 4u, extra[i]);
@@ -827,7 +1065,6 @@ static void withAlteredArtes(Tox2PpuContext* ctx, uint8_t* base, Tox2PpuFunc* bo
     for (uint32_t i = 0; altered && i < 2u * kArteSlots; ++i)
         tox2Write32(base, record + (i < kArteSlots ? kButtonArtes + i * 4u : kStickArtes + (i - kArteSlots) * 4u),
                     own[i]);
-    tox2NoteQueuedArte(base, actor);
 }
 
 // Reads an actor's (r3) attack and arte buttons and keeps the attack they ask for. L1 with R1 or R2 is Ludger's weapon
@@ -853,32 +1090,79 @@ TOX2_PPU_FUNC(fn_0008d52c) {
     withAlteredArtes(ctx, base, fn_0008d52c_generated);
 }
 
-// Takes the AC for the attack an actor (r3) starts: one, unless a skill or a status makes it free. An altered arte that
-// breaks the limits costs one more; without an AC left for that, it keeps to them.
-TOX2_PPU_FUNC(fn_00238708);
+// Begins what a fighter (r3) has been asked for. One of these wishes is to change into Ludger's Chromatus form, and
+// only this function grants it. So nobody gets the form in a duel, whoever asks for it: a player with the buttons for
+// L3 and R3, which the game's button settings can put anywhere, or the script the computer plays a fighter by. For
+// player 2 the game does not even look at the gauge. The gauge itself goes on as before.
+TOX2_PPU_FUNC(fn_0008bb38_generated);
+TOX2_PPU_FUNC(fn_0008bb38) {
+    enum { kWishes = 0x1a0u, kChangesForm = 0x4u };
+    const uint32_t wishes = (uint32_t)ctx->gpr[3] + kWishes;
+    if ((tox2Read32(base, wishes) & kChangesForm) != 0u && tox2VersusDuel())
+        tox2Write32(base, wishes, tox2Read32(base, wishes) & ~(uint32_t)kChangesForm);
+    TOX2_TAIL(fn_0008bb38_generated);
+}
+
+// How well a fighter (r3: their record) knows an attack (r4), from 0 to 7 by its uses. The function that starts
+// attacks, whose actor is in r25, asks for it when an arte follows another one: from 6 on the arte is free now and
+// then. The next function is not called for a free one, so nothing would note that it has started either.
+TOX2_PPU_FUNC(fn_00238ee0_generated);
+TOX2_PPU_FUNC(fn_00238ee0) {
+    enum { kAfterAnotherArte = 0x000a2328u };
+    if ((uint32_t)ctx->lr != kAfterAnotherArte || !tox2PaysEveryArte(base, (uint32_t)ctx->gpr[25]))
+        TOX2_TAIL(fn_00238ee0_generated);
+    ctx->gpr[3] = 0;
+}
+
+// What an attack (r4) costs an actor (r3) in TP, after skills, gear and luck. The game asks before the attack can start
+// and again when it is paid for. In a duel the super meter has prices of its own, for which none of that counts.
+TOX2_PPU_FUNC(fn_00072ab4_generated);
+TOX2_PPU_FUNC(fn_00072ab4) {
+    uint32_t tp = 0;
+    if (!tox2MeterPrice(base, (uint32_t)ctx->gpr[3], (uint32_t)ctx->gpr[4], &tp)) TOX2_TAIL(fn_00072ab4_generated);
+    ctx->gpr[3] = tp;
+}
+
+// The battle menu (r3) asks whose artes to show, and opens the game's own arte page with the answer. In a duel it goes
+// back to its wheel at once, and the arte select of Versus opens.
+TOX2_PPU_FUNC(fn_0016cf00_generated);
+TOX2_PPU_FUNC(fn_0001635c);
+TOX2_PPU_FUNC(fn_0016cf00) {
+    enum { kWheel = 2u };
+    if (!tox2AskForArteSelect()) TOX2_TAIL(fn_0016cf00_generated);
+    ctx->gpr[4] = kWheel;
+    ctx->gpr[5] = 0;
+    ctx->gpr[6] = 0;
+    TOX2_TAIL(fn_0001635c);
+}
+
+// Adds r4 to an actor's (r3) TP, or takes them. Attacks are paid for through it, and hits, skills, taunts and artes
+// give TP through it. In a duel only the payment is left, and what an arte steals. r7 is the hit it comes from, or 0.
+TOX2_PPU_FUNC(fn_0005bb94_generated);
+TOX2_PPU_FUNC(fn_0005bb94) {
+    // The two calls in fn_0005c01c, which makes TP out of a share of the max for others. Whoever asked for that has
+    // their return address in its frame.
+    enum { kShare = 0x0005c120u, kWholeShare = 0x0005c154u, kAskedFrom = 0xc0u };
+    uint32_t from = (uint32_t)ctx->lr;
+    if (from == kShare || from == kWholeShare) from = (uint32_t)tox2Read64(base, (uint32_t)ctx->gpr[1] + kAskedFrom);
+    if (tox2MeterRefuses(base, (uint32_t)ctx->gpr[3], (int32_t)ctx->gpr[4], from, (uint32_t)ctx->gpr[7])) return;
+    TOX2_TAIL(fn_0005bb94_generated);
+}
+
+// Takes the AC for the attack an actor (r3) starts: one, unless a skill or a status makes it free.
 TOX2_PPU_FUNC(fn_00072830_generated);
 TOX2_PPU_FUNC(fn_00072830) {
-    enum { kAc = 0x18u };
     const uint32_t actor = (uint32_t)ctx->gpr[3];
     // A hidden enemy must not act or draw random numbers (see pvp_enemy_ai.c).
     if (tox2PvpSkipEnemyAi(actor)) {
         ctx->gpr[3] = 0;
         return;
     }
+    enum { kAttack = 0x330u };
+    if (tox2IsMysticArte(actor, tox2Read32(base, actor + kAttack))) return;
     if (!tox2IsYuri(base, actor)) TOX2_TAIL(fn_00072830_generated);
-    const uint32_t record = tox2Read32(base, actor + kStatusRecord);
     bool warps = false;
     if (tox2IsChaseMove(base, actor, &warps)) return;  // the warp and the Finisher are free
-    const bool breaks_limits = tox2BreaksLimits(base, actor);
-    const uint32_t before = tox2Read32(base, record + kAc);
     fn_00072830_generated(ctx, base);
-    const uint32_t left = tox2Read32(base, record + kAc);
-    const bool costs_nothing = left >= before;
     tox2GuestAttacks(base, actor);
-    tox2LimitBreakPaid(base, actor, breaks_limits && (costs_nothing || left != 0u));
-    if (!breaks_limits || costs_nothing || left == 0u) return;
-    // Sets a character's (r3) AC (r4).
-    ctx->gpr[3] = record;
-    ctx->gpr[4] = left - 1u;
-    fn_00238708(ctx, base);
 }

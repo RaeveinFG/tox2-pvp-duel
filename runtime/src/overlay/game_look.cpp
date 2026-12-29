@@ -10,14 +10,17 @@
 
 #include "core/guest_fighter.h"
 #include "imgui_internal.h"
+#include "overlay/name_entry.h"
+#include "overlay/online_menu.h"
 #include "overlay/overlay_panels.h"
+#include "overlay/training_page.h"
 
 namespace tox2 {
 
 namespace {
 
-constexpr float kPageWidth = 1280.0f;
-constexpr float kPageHeight = 720.0f;
+constexpr float kPageWidth = GamePage::kWidth;
+constexpr float kPageHeight = GamePage::kHeight;
 
 std::uint64_t g_texture = 0;
 float g_atlas_width = 1.0f;
@@ -229,6 +232,63 @@ void GamePage::backdrop() const {
     piece(MenuArt::SmallerGear, -19.4f, 479.3f, 64, 64);
     piece(MenuArt::SmallerGear, 1066.5f, 583.6f, 56, 56);
     bigGears();
+}
+
+void GamePage::bandBackdrop(float x, float width) const {
+    constexpr float kSoft = 84;
+    constexpr ImU32 kDark = rgba(4, 0, 12, 242);
+    const ImVec2 from((screen_from_.x - origin_.x) / scale_, (screen_from_.y - origin_.y) / scale_);
+    const ImVec2 to((screen_to_.x - origin_.x) / scale_, (screen_to_.y - origin_.y) / scale_);
+    // A little darker everywhere, so that the page stands out from what goes on beside it.
+    draw_->AddRectFilled(screen_from_, screen_to_, rgba(0, 0, 0, 70));
+    const std::array<float, 4> edges = {x - kSoft, x, x + width, x + width + kSoft};
+    const std::array<float, 4> strength = {0, 1, 1, 0};
+    const AtlasRect& back = pieceOf(MenuArt::Backdrop);
+    for (std::size_t part = 0; part < 3; ++part) {
+        const float left = edges[part], right = edges[part + 1];
+        const ImU32 dark_left = faded(kDark, strength[part]), dark_right = faded(kDark, strength[part + 1]);
+        draw_->AddRectFilledMultiColor(at(left, from.y), at(right, to.y), dark_left, dark_right, dark_right, dark_left);
+        const ImU32 a = faded(IM_COL32_WHITE, strength[part]), b = faded(IM_COL32_WHITE, strength[part + 1]);
+        const float u0 = (left - from.x) / (to.x - from.x), u1 = (right - from.x) / (to.x - from.x);
+        quad(back,
+             {{{left, from.y, u0, 0, a}, {right, from.y, u1, 0, b}, {right, to.y, u1, 1, b}, {left, to.y, u0, 1, a}}});
+    }
+    piece(MenuArt::SmallGear, x + width - 62, 470, 120, 120);
+    piece(MenuArt::SmallerGear, x - 34, 528, 64, 64);
+    piece(MenuArt::SmallerGear, x - 6, 628, 56, 56);
+}
+
+void GamePage::bandHeader(float x, float width, const char* title, std::string_view explanation) const {
+    piece(MenuArt::TitleLine, x - 60, 90, width + 100, 8);
+    piece(MenuArt::TitleIcon, x + 4, 50, 48, 48);
+    constexpr float kTitle = 32, kExplanation = 24;
+    const float title_end = x + 58 + mirroredText(kTitle, x + 58, 54.5f, IM_COL32_WHITE, title);
+    const float from = title_end + 34;
+    const float size = shrunk(*this, kExplanation, explanation, x + width - from);
+    mirroredText(size, from, 65 + (kExplanation - size) * kBaseline, IM_COL32_WHITE, explanation);
+}
+
+void GamePage::softPlate(float x, float y, float width, float height) const {
+    // Layers that get smaller and add up, so that the corners fade out as evenly as the edges.
+    constexpr int kLayers = 18;
+    constexpr float kSoft = 44, kCorner = 14;
+    constexpr ImU32 kDark = rgba(4, 0, 12, 34);  // of one layer; all of them together leave a tenth of the fight
+    for (int layer = 0; layer < kLayers; ++layer) {
+        const float out = kSoft * (1.0f - static_cast<float>(layer) / static_cast<float>(kLayers - 1));
+        draw_->AddRectFilled(at(x - out, y - out), at(x + width + out, y + height + out), kDark,
+                             (kCorner + out) * scale_);
+    }
+}
+
+void GamePage::bars(float right, float foot, int lit, ImU32 colour) const {
+    constexpr int kBars = 3;
+    constexpr float kWidth = 5, kGap = 3, kLowest = 7, kStep = 5;
+    float x = right - (kBars * (kWidth + kGap) - kGap);
+    for (int bar = 0; bar < kBars; ++bar) {
+        const float height = kLowest + kStep * static_cast<float>(bar);
+        draw_->AddRectFilled(at(x, foot - height), at(x + kWidth, foot), bar < lit ? colour : rgba(255, 255, 255, 46));
+        x += kWidth + kGap;
+    }
 }
 
 void GamePage::header(const char* title, std::string_view explanation) const {
@@ -515,21 +575,21 @@ float GamePage::symbol(std::string_view button, float x, float y, float height) 
     return 0.0f;
 }
 
-void GamePage::helpLine(const std::vector<Help>& entries) const {
-    constexpr float kSize = 26, kSymbol = 30, kAfterSymbol = 2, kGap = 22, kTop = 635;
+void GamePage::helpLine(const std::vector<Help>& entries, float top) const {
+    constexpr float kSize = 26, kSymbol = 30, kAfterSymbol = 2, kGap = 22;
     // A key without a symbol is written out.
     const auto drawn = [&](const Help& entry, float x, bool only_measure) {
         const bool picture = entry.button == "updown" || entry.button == "leftright" || entry.button == "cross" ||
                              entry.button == "circle" || entry.button == "square" || entry.button == "triangle";
         float width = 0;
         if (picture) {
-            if (!only_measure) symbol(entry.button, x, kTop - 2, kSymbol);
+            if (!only_measure) symbol(entry.button, x, top - 2, kSymbol);
             width = kSymbol + kAfterSymbol;
         } else {
             width = this->width(kSize, entry.button) + 8;
-            if (!only_measure) text(kSize, x, kTop, kChosen, entry.button);
+            if (!only_measure) text(kSize, x, top, kChosen, entry.button);
         }
-        if (!only_measure) shadedText(kSize, x + width, kTop, kHelpColour, entry.text);
+        if (!only_measure) shadedText(kSize, x + width, top, kHelpColour, entry.text);
         return width + this->width(kSize, entry.text);
     };
     float whole = -kGap;
@@ -563,10 +623,11 @@ public:
 
 constexpr float kTextSize = 28;
 
-// A line in the middle of the page, smaller when it does not fit between the gears.
-void middleLine(const GamePage& page, float size, float y, const TextColours& colours, std::string_view text) {
-    constexpr float kRoom = 960;
-    const float fitting = shrunk(page, size, text, kRoom);
+// A line in the middle of the page, smaller when it does not fit into `room`: between the gears, at the height of the
+// lines under the lists.
+void middleLine(const GamePage& page, float size, float y, const TextColours& colours, std::string_view text,
+                float room = 960) {
+    const float fitting = shrunk(page, size, text, room);
     if (colours.outline != 0) {
         page.text(fitting, kPageWidth * 0.5f, y, colours, text, Align::Middle);
     } else {
@@ -586,22 +647,29 @@ struct ListRow {
 
 constexpr float kRowStep = 39;
 constexpr float kRowPad = 26;
+// How high the rows of a list are, and their letters. A page with many rows has lower ones.
+struct RowMeasure {
+    float step = kRowStep;
+    float letters = kTextSize;
+};
 
-void drawRowText(const GamePage& page, const ListRow& row, float x, float y, float width) {
-    const float top = y + 2;
+void drawRowText(const GamePage& page, const ListRow& row, float x, float y, float width,
+                 const RowMeasure& measure = {}) {
+    const float text_size = measure.letters;
+    const float top = y + (measure.step - 4 - text_size) * 0.5f - 1.5f;
     const float right = x + width - kRowPad;
     float label_width = 0;
     if (row.chosen) {
-        label_width = page.text(kTextSize, x + kRowPad, top, kChosen, row.label);
+        label_width = page.text(text_size, x + kRowPad, top, kChosen, row.label);
     } else if (row.label_colours.outline != 0) {
-        label_width = page.text(kTextSize, x + kRowPad, top, row.label_colours, row.label);
+        label_width = page.text(text_size, x + kRowPad, top, row.label_colours, row.label);
     } else {
-        label_width = page.shadedText(kTextSize, x + kRowPad, top, row.label_colours.top, row.label);
+        label_width = page.shadedText(text_size, x + kRowPad, top, row.label_colours.top, row.label);
     }
     if (row.value.empty()) return;
     constexpr float kBetween = 34;  // the label and the value, with the left arrow in it
-    const float size = shrunk(page, kTextSize, row.value, right - x - kRowPad - label_width - kBetween);
-    const float value_top = top + (kTextSize - size) * kBaseline;
+    const float size = shrunk(page, text_size, row.value, right - x - kRowPad - label_width - kBetween);
+    const float value_top = top + (text_size - size) * kBaseline;
     float value_width = 0;
     if (row.value_colours.outline != 0) {
         value_width = page.text(size, right, value_top, row.value_colours, row.value, Align::Right);
@@ -612,25 +680,44 @@ void drawRowText(const GamePage& page, const ListRow& row, float x, float y, flo
     }
     if (!row.chosen || !row.changes) return;
     constexpr float kArrowAway = 13, kArrowDown = 0.55f;
-    page.arrow(right + kArrowAway, top + kTextSize * kArrowDown, false);
-    page.arrow(right - value_width - kArrowAway, top + kTextSize * kArrowDown, true);
+    page.arrow(right + kArrowAway, top + text_size * kArrowDown, false);
+    page.arrow(right - value_width - kArrowAway, top + text_size * kArrowDown, true);
 }
 
 // Returns the y under the last row.
-float drawList(const GamePage& page, std::span<const ListRow> rows, float x, float y, float width) {
+float drawList(const GamePage& page, std::span<const ListRow> rows, float x, float y, float width,
+               const RowMeasure& measure = {}) {
     // The light of a row reaches over the next ones, so all of it comes before the letters.
     float top = y;
     for (const ListRow& row : rows) {
-        page.plate(x, top, width, kRowStep - 4);
-        if (row.chosen) page.rowLight(x - 6, top + kRowStep * 0.5f - 2, width + 50, 48);
-        top += kRowStep;
+        page.plate(x, top, width, measure.step - 4);
+        if (row.chosen) page.rowLight(x - 6, top + measure.step * 0.5f - 2, width + 50, measure.step + 9);
+        top += measure.step;
     }
     top = y;
     for (const ListRow& row : rows) {
-        drawRowText(page, row, x, top, width);
-        top += kRowStep;
+        drawRowText(page, row, x, top, width, measure);
+        top += measure.step;
     }
     return top;
+}
+
+// Names next to each other from `x` on, the open one lit.
+void drawWordTabs(const GamePage& page, std::span<const char* const> names, std::size_t open, float x, float y,
+                  float width, float height, float letters) {
+    constexpr float kGap = 3;
+    const float each = width / static_cast<float>(names.size());
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        const float left = x + each * static_cast<float>(i);
+        page.plate(left, y, each - kGap, height);
+        if (i == open) page.wordLight(left, y, each - kGap, height);
+        const float middle = left + (each - kGap) * 0.5f, top = y + (height - letters) * 0.5f - 1;
+        if (i == open) {
+            page.text(letters, middle, top, kChosen, names[i], Align::Middle);
+        } else {
+            page.shadedText(letters, middle, top, kHelpColour, names[i], Align::Middle);
+        }
+    }
 }
 
 }  // namespace
@@ -643,19 +730,6 @@ void drawVersusEntryInGameLook(const VersusEntryMenu& menu, std::string_view ent
     const PageWindow window("##versusentry");
     const GamePage page(ImGui::GetWindowDrawList(), *ImGui::GetMainViewport(), fonts, ImGui::GetTime());
     page.backdrop();
-
-    if (menu.asksForSave()) {
-        page.header("Versus", kVersusSaveWhy[0]);
-        middleLine(page, kTextSize, 138, kChosen, kVersusSaveWhy[1]);
-        constexpr float kLeft = 262, kTop = 200, kStep = 62, kNumberSize = 26;
-        for (std::size_t i = 0; i < kVersusSaveSteps.size(); ++i) {
-            const float y = kTop + kStep * static_cast<float>(i);
-            page.text(kNumberSize + 6, kLeft, y - 3, kChosen, std::to_string(i + 1), Align::Middle);
-            page.shadedText(kNumberSize, kLeft + 34, y, IM_COL32_WHITE, kVersusSaveSteps[i]);
-        }
-        page.helpLine({{back, "Back"}});
-        return;
-    }
 
     std::size_t chosen = 0;
     for (std::size_t i = 0; i < entries.size(); ++i) {
@@ -722,6 +796,7 @@ std::vector<ListRow> selectRows(const LocalVsModel& model, int player, std::stri
     if (model.otherGuest(player) == nullptr) {
         add(SelectRow::Variant, "Version",
             characterVersionName(pick.yuri ? kFirstCharacter : pick.character, pick.version));
+        if (model.shows(player, SelectRow::Inputs)) add(SelectRow::Inputs, "Inputs", inputStyleName(pick.inputs));
         ListRow& control = add(SelectRow::Control, "Control", controlModeName(pick.control));
         switch (pick.control) {
             case ControlMode::Auto: control.value_colours = kAuto; break;
@@ -756,16 +831,18 @@ void drawHalf(const GamePage& page, const LocalVsModel& model, int player, const
     const std::vector<ListRow> rows = selectRows(model, player, back);
     float under = drawList(page, rows, x, kListTop, kHalfWidth);
     // The chosen version, explained, so players know what they pick.
-    constexpr float kNoteSize = 22, kNoteStep = 25;
+    // An eighth row leaves less room above the line that is there for both players.
+    const bool crowded = rows.size() > 7;
+    const float note_size = crowded ? 19 : 22, note_step = crowded ? 21 : 25;
     const std::array<std::string, 2> note = selectNote(model, player);
     under += 2;
     // Both lines in the same size, the one the longer line needs.
-    float size = kNoteSize;
+    float size = note_size;
     for (const std::string& line : note)
-        size = std::min(size, shrunk(page, kNoteSize, line, kHalfWidth - 2 * kRowPad + 24));
+        size = std::min(size, shrunk(page, note_size, line, kHalfWidth - 2 * kRowPad + 24));
     for (const std::string& line : note) {
         page.shadedText(size, x + kRowPad - 12, under, kHelpColour, line);
-        under += kNoteStep;
+        under += note_step;
     }
 }
 
@@ -818,7 +895,9 @@ void drawLocalVsInGameLook(const LocalVsModel& model, std::uint32_t rounds_to_wi
         middleLine(page, kLineSize, kLineTop, kSemiAuto,
                    "A player picked Chaos: the game's own ailment rules for both. Artes stay Balanced.");
     } else {
-        middleLine(page, kLineSize, kLineTop, {kHelpColour, kHelpColour},
+        // Lower when somebody has the eighth row, whose notes reach down to here.
+        const bool eight_rows = model.shows(0, SelectRow::Inputs) || model.shows(1, SelectRow::Inputs);
+        middleLine(page, kLineSize, kLineTop + (eight_rows ? 9.0f : 0.0f), {kHelpColour, kHelpColour},
                    "Artes: set on the next page, after both players are ready.");
     }
     page.helpLine({{"updown", "Row"}, {"leftright", "Change"}, {enter, "Next"}, {back, "Back"}, {"F6", "Close"}});
@@ -890,7 +969,8 @@ void drawCommandList(const GamePage& page, const ArteSelectHalf& half, float x) 
         const float size = shrunk(page, kSize, entry.arte, room);
         page.shadedText(size, x + kPad + kNamePlace, text_top + (kSize - size) * kBaseline, IM_COL32_WHITE, entry.arte);
         const float small_top = text_top + (kSize - kSmall) * kBaseline;
-        page.shadedText(kSmall, right, small_top, kHelpColour, std::format("{} TP", entry.tp), Align::Right);
+        if (entry.tp != 0)
+            page.shadedText(kSmall, right, small_top, kHelpColour, std::format("{} TP", entry.tp), Align::Right);
         if (entry.in_air) page.shadedText(kSmall, right - kTpPlace, small_top, kManual.top, "air", Align::Right);
         top += step;
     }
@@ -922,7 +1002,7 @@ void drawArteRow(const GamePage& page, const ArteSelectHalf& half, std::size_t s
     const float width = chosen ? page.text(size, right, name_top, kChosen, shown, Align::Right)
                                : page.shadedText(size, right, name_top, name.empty() ? kHelpColour : IM_COL32_WHITE,
                                                  shown, Align::Right);
-    if (!name.empty()) {
+    if (!name.empty() && half.tp[slot] != 0) {
         const float small_top = top + (kArteSize - kTpSize) * kBaseline;
         page.shadedText(kTpSize, x + kArteWidth - kPad + 8, small_top, kHelpColour, std::format("{} TP", half.tp[slot]),
                         Align::Right);
@@ -968,7 +1048,8 @@ void drawArteHalf(const GamePage& page, const ArteSelectHalf& half, int player, 
     if (!half.tabs.empty()) drawArteTabs(page, half, x);
     // The light of a row reaches over the next ones, so all of it comes before the letters.
     const float ready_top = arteRowTop(half.slots.size()) + 3;
-    for (std::size_t slot = 0; slot < half.slots.size() && half.list.empty(); ++slot) {
+    const std::size_t first_row = half.taken.empty() ? 0 : kButtonRows;
+    for (std::size_t slot = first_row; slot < half.slots.size() && half.list.empty(); ++slot) {
         const float top = arteRowTop(slot);
         page.plate(x, top, kArteWidth, kArteStep - 3);
         if (!half.ready && half.row == static_cast<int>(slot) + 1)
@@ -978,8 +1059,13 @@ void drawArteHalf(const GamePage& page, const ArteSelectHalf& half, int player, 
     if (half.list.empty()) {
         constexpr float kStickSize = 18;
         page.shadedText(kStickSize, x + 14, arteRowTop(kButtonRows) - kStickSize - 4, kHelpColour,
-                        half.stick_only ? "L1 + right stick" : "Right stick");
-        for (std::size_t slot = 0; slot < half.slots.size(); ++slot) drawArteRow(page, half, slot, x);
+                        half.stick_only || first_row != 0 ? "L1 + right stick" : "Right stick");
+        for (std::size_t slot = first_row; slot < half.slots.size(); ++slot) drawArteRow(page, half, slot, x);
+        for (std::size_t line = 0; line < std::min(half.taken.size(), kButtonRows); ++line) {
+            const float top = arteRowTop(line) + 1;
+            page.shadedText(kArteSize, x + 24, top, kHelpColour, half.taken[line][0]);
+            page.shadedText(kArteSize, x + kArteWidth - 24, top, kHelpColour, half.taken[line][1], Align::Right);
+        }
     } else {
         drawCommandList(page, half, x);
     }
@@ -1039,6 +1125,275 @@ void drawArteSelectInGameLook(const std::array<ArteSelectHalf, 2>& halves, std::
                    {"L2/R2", "Loadout"},
                    {enter, "Ready"},
                    {back, "Back"}});
+}
+
+namespace {
+
+// The room for a line in the middle of the page, at the height where the big gears reach in furthest.
+constexpr float kBetweenGears = 850;
+
+// A note in the middle of the page. One that would have to shrink much goes on two lines of about the same length, if
+// possible broken behind a comma or a full stop.
+void middleNote(const GamePage& page, float size, float y, std::string_view text, float room) {
+    constexpr float kLeast = 0.88f;  // of the size
+    const TextColours colours = {kHelpColour, kHelpColour};
+    constexpr std::size_t kNowhere = std::string_view::npos;
+    std::size_t at = kNowhere;
+    const float whole = page.width(size, text);
+    for (const bool anywhere : {false, true}) {
+        if (whole * kLeast <= room || at != kNowhere) break;
+        float longest = anywhere ? whole : room;
+        for (std::size_t space = text.find(' ', 1); space != kNowhere; space = text.find(' ', space + 1)) {
+            if (!anywhere && text[space - 1] != ',' && text[space - 1] != '.') continue;
+            const float line =
+                    std::max(page.width(size, text.substr(0, space)), page.width(size, text.substr(space + 1)));
+            if (line >= longest) continue;
+            longest = line;
+            at = space;
+        }
+    }
+    if (at == kNowhere) {
+        middleLine(page, size, y, colours, text, room);
+        return;
+    }
+    y -= size * 0.4f;
+    middleLine(page, size, y, colours, text.substr(0, at), room);
+    middleLine(page, size, y + size, colours, text.substr(at + 1), room);
+}
+
+std::vector<ListRow> listOf(const std::vector<MenuRow>& rows) {
+    std::vector<ListRow> list;
+    for (const MenuRow& row : rows) {
+        list.push_back({.label = row.label,
+                        .value = row.value,
+                        .value_colours = {IM_COL32_WHITE, IM_COL32_WHITE},
+                        .chosen = row.lit,
+                        .changes = row.changes && !row.value.empty()});
+        if (row.value.empty()) list.back().label_colours = {IM_COL32_WHITE, IM_COL32_WHITE};
+    }
+    return list;
+}
+
+// The cursor points at the chosen row of a list that begins at (x, y).
+void drawListCursor(const GamePage& page, const std::vector<MenuRow>& rows, float x, float y, float step, float size) {
+    for (const MenuRow& row : rows) {
+        if (row.lit) page.cursor(x + 6, y + step * 0.5f - 5, size);
+        y += step;
+    }
+}
+
+}  // namespace
+
+void drawRowsInGameLook(const char* id, const char* title, std::string_view line, std::string_view question,
+                        const std::vector<MenuRow>& rows, std::string_view note,
+                        const std::vector<GamePage::Help>& help, const LocalVsFonts& fonts,
+                        const std::array<std::string, 2>& players) {
+    const PageWindow window(id);
+    const GamePage page(ImGui::GetWindowDrawList(), *ImGui::GetMainViewport(), fonts, ImGui::GetTime());
+    page.backdrop();
+    page.header(title, line);
+    const bool with_players = !players[0].empty() && !players[1].empty();
+    if (with_players) {
+        constexpr float kTop = 158;
+        for (std::size_t i = 0; i < players.size(); ++i)
+            page.fighter(kHalfLeft[i], kTop, kHalfWidth, {.number = 0, .name = players[i], .name_beside = true});
+        page.text(38, 632, kTop + 20, {IM_COL32_WHITE, IM_COL32_WHITE, kRed}, "VS", Align::Middle);
+    }
+    const bool only_buttons = std::ranges::all_of(rows, [](const MenuRow& row) { return row.value.empty(); });
+    const float width = only_buttons ? 380.0f : 600.0f;
+    constexpr float kQuestion = 36, kUnderQuestion = 58, kNote = 26, kOverNote = 26;
+    const float whole = (question.empty() ? 0.0f : kQuestion + kUnderQuestion) +
+                        static_cast<float>(rows.size()) * kRowStep + (note.empty() ? 0.0f : kOverNote + kNote);
+    const float x = (kPageWidth - width) * 0.5f;
+    float y = (with_players ? 420.0f : 350.0f) - whole * 0.5f;
+    if (!question.empty()) {
+        const float size = shrunk(page, kQuestion, question, kBetweenGears);
+        page.mirroredText(size, kPageWidth * 0.5f, y + (kQuestion - size) * kBaseline, IM_COL32_WHITE, question,
+                          Align::Middle);
+        y += kQuestion + kUnderQuestion;
+    }
+    const std::vector<ListRow> list = listOf(rows);
+    const float under = drawList(page, list, x, y, width);
+    if (!note.empty()) middleNote(page, kNote, under + kOverNote, note, kBetweenGears);
+    drawListCursor(page, rows, x, y, kRowStep, 0.8f);
+    page.helpLine(help);
+}
+
+namespace {
+
+// A line of the list of players: who it is, what they do now, and how good the line to them is.
+constexpr float kPlayerStep = 38, kPlayersLeft = 236, kPlayersWidth = 808;
+void drawPlayerRow(const GamePage& page, const OnlineRow& row, bool chosen, float y) {
+    constexpr float kLetters = 27, kSmall = 21, kPingPlace = 92, kBarsPlace = 44, kLinePlace = 78;
+    const bool free = row.note.empty();
+    const float top = y + (kPlayerStep - 4 - kLetters) * 0.5f - 1.5f;
+    if (chosen) {
+        page.text(kLetters, kPlayersLeft + kRowPad, top, kChosen, row.name);
+    } else {
+        page.shadedText(kLetters, kPlayersLeft + kRowPad, top, free ? IM_COL32_WHITE : faded(kHelpColour, 0.6f),
+                        row.name);
+    }
+    const ImU32 side = free ? kHelpColour : faded(kHelpColour, 0.6f);
+    const float small = top + (kLetters - kSmall) * kBaseline;
+    float right = kPlayersLeft + kPlayersWidth - kRowPad;
+    page.shadedText(kSmall, right, small, side,
+                    row.ping_ms ? std::format("{}{:.0f} ms", row.about ? "~" : "", *row.ping_ms) : std::string("-"),
+                    Align::Right);
+    right -= kPingPlace;
+    const LineQuality line = row.ping_ms ? lineQuality(*row.ping_ms) : LineQuality{};
+    page.bars(right, top + kLetters * kBaseline + 1, line.bars,
+              rgba(static_cast<int>(line.color >> 16 & 255), static_cast<int>(line.color >> 8 & 255),
+                   static_cast<int>(line.color & 255)));
+    right -= kBarsPlace;
+    const char* const kind = row.line == net::LineKind::Cable  ? "cable"
+                             : row.line == net::LineKind::WiFi ? "Wi-Fi"
+                                                               : "";
+    page.shadedText(kSmall, right, small, side, kind, Align::Right);
+    right -= kLinePlace;
+    page.shadedText(kSmall, right, small, side, row.state, Align::Right);
+}
+
+}  // namespace
+
+void drawPlayersInGameLook(const OnlineMenu& menu, const std::string& empty_hint, std::string_view note,
+                           const std::vector<GamePage::Help>& help, const LocalVsFonts& fonts) {
+    constexpr int kShown = 6;
+    constexpr float kTabsTop = 118, kTabsWidth = 420, kTabHeight = 36, kPlayersTop = 170, kFixedTop = 418;
+    const PageWindow window("##online");
+    const GamePage page(ImGui::GetWindowDrawList(), *ImGui::GetMainViewport(), fonts, ImGui::GetTime());
+    page.backdrop();
+    page.header("Online", "Who do you want to play with?");
+
+    constexpr std::array kWishes = {net::Wish::Match, net::Wish::Training};
+    const std::array<const char*, 2> names = {wishText(kWishes[0]), wishText(kWishes[1])};
+    const float tabs_left = (kPageWidth - kTabsWidth) * 0.5f;
+    drawWordTabs(page, names, menu.wish() == kWishes[0] ? 0 : 1, tabs_left, kTabsTop, kTabsWidth, kTabHeight, 27);
+    page.arrow(tabs_left - 16, kTabsTop + kTabHeight * 0.5f, true);
+    page.arrow(tabs_left + kTabsWidth + 13, kTabsTop + kTabHeight * 0.5f, false);
+
+    const std::vector<OnlineRow>& rows = menu.rows();
+    const int count = static_cast<int>(rows.size());
+    const int first = std::clamp(menu.row() - kShown + 1, 0, std::max(count - kShown, 0));
+    const auto topOf = [&](int line) { return kPlayersTop + kPlayerStep * static_cast<float>(line); };
+    for (int line = 0; line < kShown; ++line) {
+        page.plate(kPlayersLeft, topOf(line), kPlayersWidth, kPlayerStep - 4);
+        if (first + line == menu.row() && menu.row() < count)
+            page.rowLight(kPlayersLeft - 6, topOf(line) + kPlayerStep * 0.5f - 2, kPlayersWidth + 50, 47);
+    }
+    for (int line = 0; line < std::min(kShown, count - first); ++line) {
+        const int row = first + line;
+        drawPlayerRow(page, rows[static_cast<std::size_t>(row)], row == menu.row(), topOf(line));
+    }
+    if (rows.empty()) {
+        middleLine(page, 30, topOf(2) - 10, {IM_COL32_WHITE, IM_COL32_WHITE}, "Nobody else is here yet.");
+        middleNote(page, 24, topOf(3) - 4, empty_hint, kPlayersWidth - 2 * kRowPad);
+    }
+
+    const auto fixed = [&](OnlineMenu::Fixed row) { return menu.row() == count + static_cast<int>(row); };
+    const std::vector<MenuRow> actions = {
+            {.label = "Train while you wait", .value = "", .lit = fixed(OnlineMenu::Fixed::Train)},
+            {.label = "Your name", .value = menu.name(), .lit = fixed(OnlineMenu::Fixed::Name), .changes = false},
+            {.label = "Back", .value = "", .lit = fixed(OnlineMenu::Fixed::Back)}};
+    drawList(page, listOf(actions), kPlayersLeft, kFixedTop, kPlayersWidth);
+    if (menu.row() < count) page.cursor(kPlayersLeft + 6, topOf(menu.row() - first) + kPlayerStep * 0.5f - 5, 0.8f);
+    drawListCursor(page, actions, kPlayersLeft, kFixedTop, kRowStep, 0.8f);
+    middleNote(page, 25, 552, note, kBetweenGears);
+    page.helpLine(help);
+}
+
+void drawNameInGameLook(const NameEntry& entry, std::string_view note, const std::vector<GamePage::Help>& help,
+                        const LocalVsFonts& fonts) {
+    constexpr float kFieldTop = 122, kFieldWidth = 520, kCell = 52, kLineStep = 43, kLetters = 30, kKeysGap = 8;
+    constexpr float kGridWidth = kCell * NameEntry::kColumns, kGridLeft = (kPageWidth - kGridWidth) * 0.5f;
+    constexpr float kGridTop = 236;
+    const PageWindow window("##onlinename");
+    const GamePage page(ImGui::GetWindowDrawList(), *ImGui::GetMainViewport(), fonts, ImGui::GetTime());
+    page.backdrop();
+    page.header("Your name", "The others see it in the list.");
+    // The name in a window like a fighter's, and a mark where the next letter goes.
+    const std::string shown = entry.name() + (entry.name().size() < net::kMaxNameBytes ? "_" : "");
+    page.fighter((kPageWidth - kFieldWidth) * 0.5f, kFieldTop, kFieldWidth,
+                 {.number = 0, .name = shown, .name_beside = true});
+
+    const auto key = [&](std::string_view text, bool lit, float x, float y, float width) {
+        page.plate(x, y, width - 3, kLineStep - 4);
+        if (lit) page.wordLight(x, y, width - 3, kLineStep - 4);
+        const float middle = x + (width - 3) * 0.5f, top = y + (kLineStep - 4 - kLetters) * 0.5f - 1;
+        if (lit) {
+            page.text(kLetters, middle, top, kChosen, text, Align::Middle);
+        } else {
+            page.shadedText(kLetters, middle, top, IM_COL32_WHITE, text, Align::Middle);
+        }
+    };
+    for (std::size_t row = 0; row < NameEntry::kLetters.size(); ++row) {
+        for (std::size_t column = 0; column < static_cast<std::size_t>(NameEntry::kColumns); ++column) {
+            key(NameEntry::kLetters[row].substr(column, 1),
+                entry.row() == static_cast<int>(row) && entry.column() == static_cast<int>(column),
+                kGridLeft + kCell * static_cast<float>(column), kGridTop + kLineStep * static_cast<float>(row), kCell);
+        }
+    }
+    constexpr std::array<const char*, NameEntry::kKeyCount> kKeys = {"Space", "Delete", "Done"};
+    constexpr float kKeyWidth = kGridWidth / static_cast<float>(NameEntry::kKeyCount);
+    constexpr float kKeysTop = kGridTop + kLineStep * static_cast<float>(NameEntry::kKeyRow) + kKeysGap;
+    for (int i = 0; i < NameEntry::kKeyCount; ++i) {
+        key(kKeys[static_cast<std::size_t>(i)], entry.row() == NameEntry::kKeyRow && entry.column() == i,
+            kGridLeft + kKeyWidth * static_cast<float>(i), kKeysTop, kKeyWidth);
+    }
+    // The cursor points at a key only: over the letters it would hide the ones next to it.
+    if (entry.row() == NameEntry::kKeyRow)
+        page.cursor(kGridLeft + kKeyWidth * static_cast<float>(entry.column()) + 8, kKeysTop + kLineStep * 0.5f - 4,
+                    0.8f);
+    middleLine(page, 25, 558, {kHelpColour, kHelpColour}, note);
+    page.helpLine(help);
+}
+
+void drawRematchInGameLook(const std::array<GamePage::Fighter, 2>& fighters, const std::array<int, 2>& choice,
+                           const std::array<bool, 2>& locked, std::string_view enter, std::string_view back,
+                           const LocalVsFonts& fonts) {
+    // Under the line that says who won.
+    constexpr float kTitleTop = 272, kWindows = 344, kAnswers = 440, kAnswerHeight = 36, kReady = 484, kHelp = 530;
+    const PageWindow window("Rematch prompt");
+    const GamePage page(ImGui::GetWindowDrawList(), *ImGui::GetMainViewport(), fonts, ImGui::GetTime());
+    page.softPlate(kHalfLeft[0] - 20, kTitleTop - 6, kHalfLeft[1] + kHalfWidth - kHalfLeft[0] + 40, 292);
+    page.mirroredText(38, kPageWidth * 0.5f, kTitleTop, IM_COL32_WHITE, "Rematch?", Align::Middle);
+    constexpr std::array<const char*, 2> kWords = {"Yes", "No"};
+    const auto left = [](std::size_t player) { return kHalfLeft[player]; };
+    for (std::size_t player = 0; player < fighters.size(); ++player) {
+        page.fighter(left(player), kWindows, kHalfWidth, fighters[player]);
+        drawWordTabs(page, kWords, static_cast<std::size_t>(choice[player]), left(player), kAnswers, kHalfWidth,
+                     kAnswerHeight, 28);
+        const float middle = left(player) + kHalfWidth * 0.5f;
+        if (locked[player]) page.text(26, middle, kReady, kManual, "READY", Align::Middle);
+    }
+    page.text(38, 632, kWindows + 20, {IM_COL32_WHITE, IM_COL32_WHITE, kRed}, "VS", Align::Middle);
+    for (std::size_t player = 0; player < fighters.size(); ++player) {
+        if (locked[player]) continue;
+        page.cursor(left(player) + kHalfWidth * 0.5f * static_cast<float>(choice[player]) + 8, kAnswers + 14, 0.8f);
+    }
+    page.helpLine({{"leftright", "Yes or no"}, {enter, "Ready"}, {back, "Change again"}}, kHelp);
+}
+
+void drawTrainingInGameLook(const TrainingPage& training, std::string_view line, const std::vector<MenuRow>& rows,
+                            std::string_view note, const std::vector<GamePage::Help>& help, const LocalVsFonts& fonts) {
+    constexpr float kLeft = 300, kWidth = 680, kTabsTop = 112, kTabHeight = 34, kTop = 156;
+    constexpr RowMeasure kMeasure = {.step = 34, .letters = 25};
+    const PageWindow window("##trainingpage");
+    const GamePage page(ImGui::GetWindowDrawList(), *ImGui::GetMainViewport(), fonts, ImGui::GetTime());
+    page.bandBackdrop(kLeft - 40, kWidth + 80);
+    page.bandHeader(kLeft - 30, kWidth + 60, "Training", line);
+    std::vector<const char*> tabs;
+    std::size_t open = 0;
+    for (const TrainingTab tab : training.tabs()) {
+        if (tab == training.tab()) open = tabs.size();
+        tabs.push_back(trainingTabName(tab));
+    }
+    drawWordTabs(page, tabs, open, kLeft, kTabsTop, kWidth, kTabHeight, 26);
+    drawList(page, listOf(rows), kLeft, kTop, kWidth, kMeasure);
+    drawListCursor(page, rows, kLeft, kTop, kMeasure.step, 0.75f);
+    // Where the longest tab ends, so that the line stays in its place.
+    const float under = kTop + kMeasure.step * static_cast<float>(training.mostRows());
+    middleNote(page, 23, under + 14, note, kWidth);
+    page.helpLine(help);
 }
 
 }  // namespace tox2

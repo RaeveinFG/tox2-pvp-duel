@@ -17,13 +17,13 @@ namespace tox2 {
 class ChaseLink {
 public:
     static constexpr std::uint32_t kMarkArtes = 3;  // different artes that hit in one combo and bring the mark
-    // It stays that long, also when the opponent gets free (RaeveinFG, 2026-12-26: "1.5 seconds, just like stun").
+    // It stays that long, also when the opponent gets free (RaeveinFG, 2026-12-26).
     static constexpr std::uint32_t kMarkFrames = 90;
     // The next mark can come so long after a link, and after a mark that nobody used. A round starts without a wait.
     static constexpr std::uint32_t kWaitAfterLink = 1200;
     static constexpr std::uint32_t kWaitAfterMark = 600;
     // How often the guard button warps in one link. After that only hits and the Finisher are left (RaeveinFG,
-    // 2026-12-26: "limit the follow-ups to 2, and decrease the damage"; it was three).
+    // 2026-12-26; it was three).
     static constexpr std::uint32_t kMostWarps = 2;
     // What hits do in percent, by the warps the link had before them: the longer it goes on, the less is left to gain.
     static constexpr std::array<std::uint32_t, kMostWarps + 1u> kWarpShares{100, 60, 40};
@@ -32,8 +32,7 @@ public:
     static constexpr std::uint32_t kShortStandstill = 20;  // and at every attack in it that throws
     static constexpr std::uint32_t kLinkFrames = 240;      // after that
     // An attack that throws has to be followed up by a warp, the Finisher or another hit. So many frames after it began
-    // the link is over if nothing was, and the opponent moves freely (RaeveinFG, 2026-12-26: "about 1 second after
-    // pressing L1+X or L1+O").
+    // the link is over if nothing was, and the opponent moves freely (RaeveinFG, 2026-12-26).
     static constexpr std::uint32_t kConfirmFrames = 60;
     // What began or was pressed in that time still counts, but the opponent waits for it no longer than this, and for
     // an attack only within its reach: whoever swings at nothing far away has not followed up.
@@ -42,8 +41,8 @@ public:
     // Frames in which the mark is not complete yet, and in which it breaks up.
     static constexpr std::uint32_t kMarkGrows = 12;
     static constexpr std::uint32_t kMarkBreaksUp = 12;
-    // The spikes hold the opponent for so many frames at most, and fly apart in so many (RaeveinFG, 2026-12-26: "it was
-    // holding people too long", it was two seconds). The Finisher hits in its 43rd.
+    // The spikes hold the opponent for so many frames at most, and fly apart in so many (RaeveinFG, 2026-12-26, it was
+    // two seconds). The Finisher hits in its 43rd.
     static constexpr std::uint32_t kPinFrames = 60;
     static constexpr std::uint32_t kPinFliesApart = 8;
 

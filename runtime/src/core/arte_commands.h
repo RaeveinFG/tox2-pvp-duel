@@ -147,6 +147,24 @@ private:
     int next_jump_ = 0;  // frames until the next one
 };
 
+// The pad of the same fighters with everybody's inputs: the left stick moves them, and their artes lie on the arte
+// button with a direction. Only the way back is their own. They have no walk backwards, so whoever holds the stick back
+// turns round and runs along the line, as on the D-pad. The first frames of that go to the game as they are, since it
+// makes the step out of a quick push.
+class StickPad {
+public:
+    static constexpr int kQuick = 6;  // frames the way back is still the game's
+    static constexpr int kPress = 8;  // how long a direction belongs to a button that was pressed with it, see MovePad
+
+    // Once per frame of the fight, with what the player holds. `right`: the opponent is on the right in the picture.
+    net::NetPad frame(net::NetPad pad, bool right);
+
+private:
+    int back_ = 0;              // frames the stick has been held back without a button
+    int since_press_ = kPress;  // frames since a button was pressed
+    std::uint16_t last_ = 0;    // the buttons of the last frame
+};
+
 // The places whose arte can start now, one bit each.
 using ArtePlaceBits = std::uint32_t;
 inline constexpr auto kEveryArtePlace = static_cast<ArtePlaceBits>((std::uint64_t{1} << kArtePlaces) - 1u);
@@ -166,6 +184,12 @@ public:
     // rule was tried): its first direction was pressed after the last press of a button, so down and attack, then up
     // and attack are two attacks; and a side that was held longer than a tap was a walk and begins no short motion, so
     // walking up and then doing down, down-right, right is that motion and not right, down, down-right.
+    //
+    // The direction a motion ended with belongs to it until the stick is let go or another button is pressed. While the
+    // button of the motion is still down the game would see the stick all the way out, and let go it would be a step,
+    // which ends the run up to the opponent together with the arte (measured, 2026-12-27: lost every time the direction
+    // went up before the button, 5 to 8 frames after it was pressed). So the stick goes only part of the way there, as
+    // for the walk (MovePad::kGentle). That and the run back do the arte no harm.
     net::NetPad frame(const net::NetPad& held, const net::NetPad& stick, bool right, const ArteCommands& commands,
                       bool forced = false, ArtePlaceBits ready = kEveryArtePlace);
     net::NetPad frame(const net::NetPad& held, bool right, const ArteCommands& commands) {
@@ -188,6 +212,7 @@ private:
     std::uint16_t swallowed_ = 0;  // finished a command and are still down
     std::optional<std::size_t> place_;
     int left_ = 0;
+    bool still_out_ = false;  // the direction of the last motion has not been let go
 };
 
 // The place of L1 and the arte button without a direction. Nobody with the D-pad controls gets there with an arte.
@@ -216,7 +241,7 @@ private:
 // The presses made while an attack runs. The game itself takes one from some frame of the attack on and forgets any
 // other. Here the newest one waits for that frame, but not for long: 8 frames, as in the game such a guest comes from.
 // So every attack is a press of its own, and nothing goes on after the last one. Until 2026-12-25 up to six presses
-// waited in their order, and she went on swinging (RaeveinFG: "her basic attack have a issue where they are stored").
+// waited in their order, and she went on swinging.
 class PressQueue {
 public:
     static constexpr int kPressed = 4;          // frames a press is held for the game
@@ -234,8 +259,8 @@ private:
         int left = 0;  // frames it still counts; 0: no press
         bool arte = false;
         // Waits as long as an arte does, and only another one of these takes its place: an arte, and the strong attack
-        // under the mark of a chase, which cancels everything that an arte does (RaeveinFG, 2026-12-26: "you should be
-        // able to Chaselink cancel after Artes"), or out of an arte ("no matter how fast I press it").
+        // under the mark of a chase, which cancels everything that an arte does, or out of an arte, however fast the
+        // press comes (RaeveinFG, 2026-12-26).
         bool lasting = false;
     };
     void note(const net::NetPad& pad, const FighterMoment& moment, bool attacking, int delay);
@@ -261,10 +286,8 @@ private:
     bool stays_down_ = false;
 };
 
-// The recovery after a dash (RaeveinFG, 2026-12-25: "No player should be able to dash and hold back to change direction
-// ASAP"; 2026-12-26: "Players can cancel a step into another step in the same direction, but cannot reverse directions
-// on the fly", "interruptible only by an arte or basic attack"). Until it is over there is no guard and no jump. The
-// run and the next dash may go on where the dash went, and any other direction leaves the fighter where they are.
+// The recovery after a dash (RaeveinFG, 2026-12-25 and 26). Until it is over there is no guard and no jump. The run and
+// the next dash may go on where the dash went, and any other direction leaves the fighter where they are.
 //
 // This belongs to the fight and not to the controller of this PC: it goes by the pads as the game gets them, so online
 // both PCs work out the same.
@@ -312,8 +335,12 @@ ArtePlaceBits readyPlaces(const std::array<ArteNeeds, kArtePlaces>& needs, const
 struct FightControls {
     ArteCommands commands{};
     std::array<ArteNeeds, kArtePlaces> needs{};
-    bool dpad = false;                                // see movePad()
-    bool launches = false;                            // has the attack of kLaunchPlace, see StrongButtons
+    // A fighter with controls of their own has two versions, and never both of these. For everybody else neither is
+    // set.
+    bool dpad = false;      // Command: the D-pad moves, see movePad(), and an arte comes out with its motion only
+    bool stick = false;     // Tales: everybody's inputs, see StickPad
+    bool launches = false;  // has the attack of kLaunchPlace, see StrongButtons
+    bool extra_pickup = false;  // R1 is Yuri's extra pickup, see ExtraPickup in core/versus_rules.h
     std::array<std::uint32_t, kExtraPlaces> extra{};  // the artes on the extra places, by their numbers in the fight
 };
 void setFightControls(std::size_t player, const FightControls& controls);
@@ -323,6 +350,14 @@ void setSecondPlayerOnRight(bool right);
 
 // Tells what `player` plays in this frame, as the game gets it: online the same on both PCs.
 void notePlayedPad(std::size_t player, const net::NetPad& pad);
+
+// Whether `player` has the Tales version of a fighter with controls of their own (FightControls::stick). It stays the
+// same for the whole fight, online on both PCs.
+bool playsWithStick(std::size_t player);
+
+// Whether the stick of such a player stands in the middle for a strong attack with L1 (StrongButtons), whatever they
+// hold. When they had only just pushed it, the game would take that for a flick, which is a step.
+bool strongTakesStick(std::size_t player);
 
 // Whether `player` runs along the line between the two fighters, which is how a fighter with the D-pad controls goes
 // back. For the game it is free run, but the camera stays as it is.
@@ -334,6 +369,23 @@ bool holdsDirection(std::size_t player);
 
 // Whether `player` holds the attack button in this frame, as the game gets it. Online the same on both PCs.
 bool holdsAttack(std::size_t player);
+
+// Whether R1 of `player` is an extra pickup (FightControls::extra_pickup). The game must never see it then: for the game
+// it opens the panel about the opponent, which stops the battle.
+bool picksUpWithR1(std::size_t player);
+
+// Whether such a player holds it in this frame. Online the same on both PCs.
+bool holdsPickup(std::size_t player);
+
+// Whether `player` holds the arte button in this frame, as the game gets it. Online the same on both PCs.
+bool holdsArte(std::size_t player);
+
+// The same with the button itself. The game does not see it any more when it has given a command, until it is let go.
+// Online the same on both PCs, too.
+bool keepsArte(std::size_t player);
+
+// Whether `player` holds R2 in this frame, as the game gets it. Online the same on both PCs.
+bool holdsR2(std::size_t player);
 
 // Whether the arte that `player` asks for in this frame comes from a motion and not from the arte's own buttons, the
 // right stick or a shortcut with L1; nothing while they ask for none. Online the same on both PCs.

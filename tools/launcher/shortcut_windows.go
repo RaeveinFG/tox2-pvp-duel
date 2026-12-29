@@ -11,9 +11,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// shortcutName is the desktop shortcut's file name, the same on every run so a rebuild replaces it.
-const shortcutName = "Tales of Xillia 2 PvP.lnk"
-
 // The shortcut is written by the shell's ShellLink object through IShellLinkW and IPersistFile, called
 // through their vtables with no cgo, as internal/ui calls the file dialog. Its wide-string methods keep
 // folder names in any language, which the WScript.Shell object does not. Method numbers count from the
@@ -64,13 +61,14 @@ func (o comObject) release() { o.call(vtRelease) }
 func comFailed(hr uintptr) bool { return int32(hr) < 0 }
 
 // makeShortcut puts a shortcut on the player's desktop, replacing an earlier one. It runs launcher, which starts exe
-// after looking for an update. Without a launcher it starts exe directly.
-func makeShortcut(launcher, exe string) (string, error) {
+// after looking for an update. Without a launcher it starts exe directly. name is the same on every run of a region, so a
+// rebuild replaces its own shortcut.
+func makeShortcut(name, launcher, exe string) (string, error) {
 	desktop, err := windows.KnownFolderPath(windows.FOLDERID_Desktop, 0)
 	if err != nil {
 		return "", fmt.Errorf("find the desktop folder: %w", err)
 	}
-	lnk := filepath.Join(desktop, shortcutName)
+	lnk := filepath.Join(desktop, name+".lnk")
 	// COM objects belong to the thread that made them.
 	done := make(chan error, 1)
 	go func() {
@@ -168,9 +166,13 @@ func startGame(exe string) error {
 	return cmd.Process.Release()
 }
 
-// startInNewWindow starts a newer launcher, which builds its version and then starts the game.
-func startInNewWindow(launcher string) error {
-	cmd := exec.Command(launcher, "--update")
+// startInNewWindow starts a newer launcher, which builds its version of the region's game and then starts it.
+func startInNewWindow(launcher, region string) error {
+	args := []string{"--update"}
+	if region != "" {
+		args = append(args, "--region", region)
+	}
+	cmd := exec.Command(launcher, args...)
 	cmd.Dir = filepath.Dir(launcher)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_CONSOLE}
 	if err := cmd.Start(); err != nil {

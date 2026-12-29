@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -70,7 +71,8 @@ PadPortState padStateFromInput(PadButtons buttons, const PadAnalog& analog, PadB
 std::string_view padButtonName(PadButton b);
 std::optional<PadButton> padButtonFromName(std::string_view name);
 
-// The console's "enter button assignment" system setting. Japanese consoles use circle.
+// Which button confirms outside of a running fight; the other one goes back. The console has it as a system setting,
+// and Japanese ones use circle, like the game itself.
 enum class EnterButtonAssign : std::uint8_t { Circle, Cross };
 
 // The buttons system dialogs accept and cancel with.
@@ -79,12 +81,34 @@ struct DialogButtons {
     PadButton back;
 };
 
-// Any thread (atomic); default Circle. This and dialogButtons() are the only places that name circle
-// or cross for dialogs, so a later settings option only has to call setEnterButtonAssign.
+// Any thread (atomic); default Circle. game_main sets Cross for every run (RaeveinFG, 2026-12-26), and everything goes
+// by it: the dialogs and pages through dialogButtons(), the game's own menus through cellPadGetData, and the symbols in
+// their help lines through ppu_overrides/menu_buttons.c. So an option for it would only have to call this.
 void setEnterButtonAssign(EnterButtonAssign assign);
 EnterButtonAssign enterButtonAssign();
 // Exchanges Cross and Circle in what a pad reports, pressure included.
 void swapCrossAndCircle(PadPortState& state);
 DialogButtons dialogButtons();  // Circle: {Circle, Cross}; Cross: {Cross, Circle}
+
+// The buttons of a battle as the game's own settings give them to one controller (Config, Key Customize). Eight jobs
+// trade their buttons with each other there: attack, arte, guard, menu, L1, free run, target and R2, in this order.
+class BattleButtons {
+public:
+    static constexpr std::size_t kJobs = 8;
+    using Table = std::array<std::uint32_t, kJobs>;  // the button of each job, as the game's bit for it
+    static constexpr Table kDefault{0x80u, 0x20u, 0x40u, 0x10u, 0x40000u, 0x80000u, 0x200000u, 0x400000u};
+
+    BattleButtons() = default;
+    // A table in which a job has no button of its own is none of the game's settings and counts as the default.
+    explicit BattleButtons(const Table& table);
+
+    const Table& table() const { return table_; }
+    bool isDefault() const { return table_ == kDefault; }
+    // What a pad has to report for the same jobs with the default buttons, pressure included.
+    PadPortState asDefault(const PadPortState& state) const;
+
+private:
+    Table table_ = kDefault;
+};
 
 }  // namespace tox2

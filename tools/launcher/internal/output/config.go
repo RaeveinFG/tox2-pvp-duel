@@ -1,4 +1,4 @@
-// Package output places the built game under <game-dir>/tox2-pvp/ and writes the
+// Package output places the built game in a folder of its own in <game-dir> and writes the
 // files that make it start without arguments.
 package output
 
@@ -14,11 +14,11 @@ import (
 )
 
 // HddDir returns the directory that holds the save data of the placed game:
-// %LOCALAPPDATA%\tox2-pvp\hdd. It sits outside the disc folder because the game's
+// %LOCALAPPDATA%\<folder>\hdd, with the folder name of its region. It sits outside the disc folder because the game's
 // virtual file system refuses a writable mount inside the disc folder's mount.
 // It is apart from the normal build's %LOCALAPPDATA%\tox2\hdd, so the modded
 // game never writes the player's own saves; Place starts it as a copy of them.
-func HddDir() (string, error) {
+func HddDir(folder string) (string, error) {
 	base := os.Getenv("LOCALAPPDATA")
 	if base == "" {
 		return "", errors.New("LOCALAPPDATA is not set, so the save data location is unknown")
@@ -26,7 +26,7 @@ func HddDir() (string, error) {
 	if !filepath.IsAbs(base) {
 		return "", fmt.Errorf("LOCALAPPDATA (%q) is not an absolute path", base)
 	}
-	return filepath.Join(base, "tox2-pvp", "hdd"), nil
+	return filepath.Join(base, folder, "hdd"), nil
 }
 
 // configKey is one path key of config.json, in the order the file lists them.
@@ -38,7 +38,7 @@ type configKey struct {
 // configKeys returns the keys the placed layout needs. Relative values are
 // relative to the directory of config.json (bin/), so moving the game folder
 // keeps working. hdd_dir is absolute and stays where the saves are. image is
-// the file name of the disc image next to the tox2-pvp folder, or empty when
+// the file name of the disc image next to the game's folder, or empty when
 // the disc folder holds that folder; the game reads an image like the folder.
 func configKeys(image, hddDir string) []configKey {
 	gameDir := "../.."
@@ -139,7 +139,7 @@ func writeFileAtomic(path string, data []byte) error {
 }
 
 // CopySaves copies the normal build's save data (the tox2 folder next to
-// hddDir's tox2-pvp folder) into hddDir when hddDir does not exist yet. The
+// hddDir's own folder) into hddDir when hddDir does not exist yet. The
 // originals are only read. It returns a line for the summary, empty when
 // nothing was copied.
 func CopySaves(hddDir string) (string, error) {

@@ -13,10 +13,11 @@ import (
 
 // playHarness is an updater whose network, windows and processes are fakes that record their calls.
 type playHarness struct {
-	u     *updater
-	bin   string
-	calls []string
-	texts []string
+	region string
+	u      *updater
+	bin    string
+	calls  []string
+	texts  []string
 
 	newest      string
 	latestErr   error
@@ -58,8 +59,11 @@ func newPlayHarness(t *testing.T) *playHarness {
 			}
 			return nil
 		},
-		handOver: func(launcher string) error { rec("hand over " + launcher); return nil },
-		now:      func() time.Time { return h.clock },
+		handOver: func(launcher, region string) error {
+			rec(strings.TrimSpace("hand over " + launcher + " " + region))
+			return nil
+		},
+		now: func() time.Time { return h.clock },
 	}
 	return h
 }
@@ -67,7 +71,7 @@ func newPlayHarness(t *testing.T) *playHarness {
 func (h *playHarness) play(t *testing.T, want ...string) {
 	t.Helper()
 	h.calls = nil
-	if code := h.u.play(context.Background(), h.bin); code != exitOK {
+	if code := h.u.play(context.Background(), h.bin, h.region); code != exitOK {
 		t.Errorf("exit code %d, want 0", code)
 	}
 	if !slices.Equal(h.calls, want) {
@@ -134,7 +138,7 @@ func TestFailedUpdateStillStartsTheGame(t *testing.T) {
 
 func TestPlayWithoutTheGame(t *testing.T) {
 	h := newPlayHarness(t)
-	if code := h.u.play(context.Background(), filepath.Join(h.bin, "gone")); code != exitFailure {
+	if code := h.u.play(context.Background(), filepath.Join(h.bin, "gone"), ""); code != exitFailure {
 		t.Errorf("exit code %d, want 1", code)
 	}
 	if !slices.Equal(h.calls, []string{"tell"}) {
@@ -212,9 +216,9 @@ func TestUpdateAsksNothing(t *testing.T) {
 	started := ""
 	h.again()
 	h.f.o = options{update: true, noDialogs: true}
-	h.f.s.interactive = func() bool { return true }
+	h.asks = true
 	h.f.s.startGame = func(exe string) error { started = exe; return nil }
-	if code := h.run(); code != exitOK {
+	if code := h.run(); code != exitPlaying {
 		t.Fatalf("update: exit %d", code)
 	}
 	if h.index("confirm") >= 0 {
@@ -226,7 +230,14 @@ func TestUpdateAsksNothing(t *testing.T) {
 	// Other licences than last time have to be accepted first.
 	h.again()
 	h.f.s.xwinLicenseURL = "https://example.invalid/new-licence"
-	if code := h.run(); code != exitOK || h.index("confirm") < 0 {
+	if code := h.run(); code != exitPlaying || h.index("confirm") < 0 {
 		t.Errorf("exit %d, the new licence was not asked about: %v", code, h.calls)
 	}
+}
+
+// The shortcut of the North American game must not update the Japanese one.
+func TestUpdateKeepsTheRegion(t *testing.T) {
+	h := newPlayHarness(t)
+	h.newest, h.yes, h.region = "1.5.2", true, "usa"
+	h.play(t, "latest", "ask", "download 1.5.2", "hand over new.exe usa")
 }

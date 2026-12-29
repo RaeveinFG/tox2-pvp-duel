@@ -45,6 +45,7 @@ set(TOX2_PPU_OVERRIDE_SOURCES
   runtime/src/ppu_overrides/fight_random.c
   runtime/src/ppu_overrides/run_path.c
   runtime/src/ppu_overrides/load_gate.c
+  runtime/src/ppu_overrides/menu_buttons.c
   runtime/src/ppu_overrides/pvp_enemy_ai.c
   runtime/src/ppu_overrides/round_poses.c
   runtime/src/ppu_overrides/second_record.c

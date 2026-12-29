@@ -13,9 +13,42 @@
 #include "tox2/ppu.h"
 #include "tox2/pvp_ai_skip.h"
 
+// Puts the body of an actor where its model stands now, as the game has done with the model turned for the picture.
+TOX2_PPU_FUNC(fn_000a5be0);  // works out the corners of the box r3
+TOX2_PPU_FUNC(fn_00041fb0);  // empties the space that all areas of the actor r3 take up
+TOX2_PPU_FUNC(fn_00036054);  // places the area r3 at its bone and adds it to that space
+static void placeBodyAgain(Tox2PpuContext* ctx, uint8_t* base, uint32_t actor) {
+    enum { kAreas = 0x27cu, kBox = 0x2a0u, kLinks = 4u, kFirst = 0x24u, kNext = 0x28u };
+    enum { kPlace = 0x30u, kPlaceBefore = 0x40u };
+    const Tox2PpuContext before = *ctx;
+    ctx->gpr[3] = tox2Read32(base, actor + kBox);
+    fn_000a5be0(ctx, base);
+    *ctx = before;
+    ctx->gpr[3] = actor;
+    fn_00041fb0(ctx, base);
+    uint32_t link = tox2Read32(base, tox2Read32(base, tox2Read32(base, actor + kAreas) + kLinks) + kFirst);
+    while (link != 0u) {
+        const uint32_t area = tox2Read32(base, link);
+        if (area == 0u) break;
+        // An area reaches from its last place to the new one, and takes the place it has for the last one.
+        for (uint32_t axis = 0; axis < 3u; axis++) {
+            tox2Write32(base, area + kPlace + axis * 4u, tox2Read32(base, area + kPlaceBefore + axis * 4u));
+        }
+        *ctx = before;
+        ctx->gpr[3] = area;
+        fn_00036054(ctx, base);
+        link = tox2Read32(base, tox2Read32(base, area + kLinks) + kNext);
+    }
+    *ctx = before;
+}
+
 TOX2_PPU_FUNC(fn_00081c84_generated);
 TOX2_PPU_FUNC(fn_00081c84) {
     const uint32_t actor = (uint32_t)ctx->gpr[3];
+    for (uint32_t i = 0; i < 2u; i++) {
+        const uint32_t turned = tox2HideThrownTurn(base, i);
+        if (turned != 0u) placeBodyAgain(ctx, base, turned);
+    }
     if (tox2HiddenEnemyBody(actor) || tox2PvpSkipHiddenPush(actor)) {
         ctx->gpr[3] = 0;
         return;

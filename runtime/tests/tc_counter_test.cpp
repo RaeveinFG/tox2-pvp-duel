@@ -46,11 +46,13 @@ Bytes bytesOf(const TcGauge& gauge) {
     return bytes;
 }
 
-void rest(TcGauge& gauge, int frames, bool opponent_free = true) {
-    for (int i = 0; i < frames; ++i) gauge.frame(true, opponent_free);
+using tox2::Footwork;
+
+void rest(TcGauge& gauge, int frames, bool opponent_free = true, Footwork feet = Footwork::Standing) {
+    for (int i = 0; i < frames; ++i) gauge.frame(true, opponent_free, true, feet);
 }
 void act(TcGauge& gauge, int frames, bool opponent_free = false) {
-    for (int i = 0; i < frames; ++i) gauge.frame(false, opponent_free);
+    for (int i = 0; i < frames; ++i) gauge.frame(false, opponent_free, false, Footwork::Moving);
 }
 
 // What her attacks cost, by Ludger's numbers for them.
@@ -92,74 +94,101 @@ void testArtesTakeOneEach() {
     CHECK(bytesOf(gauge) == empty);
 }
 
-void testTcComeBackAtRest() {
-    TcGauge gauge;
-    gauge.start();
-    for (int i = 0; i < 5; ++i) gauge.arteStarts(false);
-    int chimes = 0;
-    for (int frame = 1; frame <= 90; ++frame) {
-        gauge.frame(true, true);
-        chimes += gauge.chimes() ? 1 : 0;
-        const std::uint32_t expected = frame < 34 ? 0u : std::min(5u, 1u + static_cast<std::uint32_t>(frame - 34) / 4u);
-        CHECK(gauge.tc() == expected);
-        CHECK((gauge.shown().ring == Ring::AllBack) == (frame >= 50 && frame < 68));
-        if (frame == 50) CHECK(gauge.shown().ring_age == 0u);
-    }
-    CHECK(chimes == 1);
-    // After that nothing is left of it: the gauge is the same as at the start of a round, byte by byte.
-    TcGauge fresh;
-    fresh.start();
-    CHECK(bytesOf(gauge) == bytesOf(fresh));
-}
-
-// A fight that was measured: rest from frame 3547, the first TC is back in 3580 and the next in 3584.
-void testAsMeasured() {
-    TcGauge gauge;
-    gauge.start();
-    for (int i = 0; i < 5; ++i) {
-        gauge.arteStarts(false);
-        act(gauge, 30);
-    }
-    CHECK(gauge.tc() == 0u);
-    for (int frame = 3547; frame <= 3587; ++frame) {
-        gauge.frame(true, true);
-        CHECK(gauge.tc() == (frame < 3580 ? 0u : frame < 3584 ? 1u : 2u));
-    }
-}
-
-void testTheClockWaits() {
-    // It stands still in between, in the 30 frames as well as in the 4, and goes on where it was.
-    for (const int before : {1, 12, 29, 30, 31, 33}) {
+// One at a time and at the speed of AC, which is slower for the first one after 0.
+void testTcComeBackLikeAc() {
+    struct Speed {
+        Footwork feet;
+        std::uint32_t first, next;
+    };
+    for (const auto& [feet, first, next] : {Speed{Footwork::Standing, 72u, 48u}, Speed{Footwork::Approaching, 96u, 72u},
+                                            Speed{Footwork::Moving, 240u, 216u}}) {
         TcGauge gauge;
         gauge.start();
         for (int i = 0; i < 5; ++i) gauge.arteStarts(false);
-        rest(gauge, before, false);
-        act(gauge, 200);
-        CHECK(gauge.tc() == 0u);
-        rest(gauge, 33 - before, false);
-        CHECK(gauge.tc() == 0u);
-        rest(gauge, 1, false);
-        CHECK(gauge.tc() == 1u);
+        int chimes = 0;
+        const std::uint32_t full = first + 4u * next;
+        for (std::uint32_t frame = 1; frame <= full + 30u; ++frame) {
+            gauge.frame(true, true, true, feet);
+            chimes += gauge.chimes() ? 1 : 0;
+            CHECK(gauge.tc() == (frame < first ? 0u : std::min(5u, 1u + (frame - first) / next)));
+            CHECK((gauge.shown().ring == Ring::AllBack) == (frame >= full && frame < full + 18u));
+            if (frame == full) CHECK(gauge.shown().ring_age == 0u);
+        }
+        CHECK(chimes == 1);
+        // After that nothing is left of it: the gauge is the same as at the start of a round, byte by byte.
+        TcGauge fresh;
+        fresh.start();
+        CHECK(bytesOf(gauge) == bytesOf(fresh));
     }
-    // Every arte sets the 30 frames back to the start.
+    // The ways add up to the same point: half of it standing, half of it going forward.
     TcGauge gauge;
     gauge.start();
     gauge.arteStarts(false);
-    rest(gauge, 33);
-    gauge.arteStarts(false);
-    CHECK(gauge.tc() == 3u);
-    rest(gauge, 33);
-    CHECK(gauge.tc() == 3u);
-    rest(gauge, 1);
+    rest(gauge, 24);
+    rest(gauge, 35, true, Footwork::Approaching);
     CHECK(gauge.tc() == 4u);
-    // A basic attack only stops it.
-    gauge.start();
-    gauge.arteStarts(false);
-    rest(gauge, 33);
-    gauge.basicStarts(false);
-    act(gauge, 25);
-    rest(gauge, 1);
+    rest(gauge, 1, true, Footwork::Approaching);
     CHECK(gauge.tc() == 5u);
+}
+
+void testTheClockWaits() {
+    // It stands still while nothing is earned and goes on where it was, whether the opponent is free or not.
+    for (const bool free : {true, false}) {
+        for (const int before : {0, 1, 30, 47}) {
+            TcGauge gauge;
+            gauge.start();
+            gauge.arteStarts(false);
+            rest(gauge, before, free);
+            act(gauge, 200, free);
+            for (int i = 0; i < 200; ++i) gauge.frame(true, free, false, Footwork::Standing);
+            CHECK(gauge.tc() == 4u);
+            rest(gauge, 47 - before, free);
+            CHECK(gauge.tc() == 4u);
+            rest(gauge, 1, free);
+            CHECK(gauge.tc() == 5u);
+        }
+    }
+    // Every arte starts it anew, and so does a step that cancels a basic attack. A basic attack only stops it.
+    for (const bool arte : {true, false}) {
+        TcGauge gauge;
+        gauge.start();
+        gauge.arteStarts(false);
+        rest(gauge, 40);
+        arte ? gauge.arteStarts(false) : gauge.stepCancels();
+        CHECK(gauge.tc() == 3u);
+        rest(gauge, 47);
+        CHECK(gauge.tc() == 3u);
+        rest(gauge, 1);
+        CHECK(gauge.tc() == 4u);
+        rest(gauge, 40);
+        gauge.basicStarts(false);
+        act(gauge, 25);
+        rest(gauge, 8);
+        CHECK(gauge.tc() == 5u);
+    }
+}
+
+// It costs one TC, gives no basic attack back, and with none left it takes nothing.
+void testStepCancels() {
+    TcGauge gauge;
+    gauge.start();
+    for (int i = 0; i < 4; ++i) gauge.basicStarts(false);
+    for (std::uint32_t left = 5u; left != 0u; --left) {
+        CHECK(gauge.tc() == left);
+        gauge.stepCancels();
+        CHECK(gauge.shown().ring == Ring::None && !gauge.canUseBasic(false));
+    }
+    const Bytes empty = bytesOf(gauge);
+    gauge.stepCancels();
+    CHECK(gauge.tc() == 0u && !gauge.canUseArte() && bytesOf(gauge) == empty);
+    // The count of TC spent on artes goes on over it.
+    gauge.start();
+    for (int i = 0; i < 4; ++i) gauge.basicStarts(false);
+    gauge.arteStarts(false);
+    gauge.stepCancels();
+    CHECK(!gauge.canUseBasic(false));
+    gauge.arteStarts(false);
+    CHECK(gauge.basics(false) == 1u && gauge.tc() == 2u);
 }
 
 void testWhatRestIs() {
@@ -259,7 +288,7 @@ void testTheCountOfSpentTc() {
     TcGauge gauge;
     gauge.start();
     gauge.arteStarts(false);
-    rest(gauge, 60);
+    rest(gauge, 80);
     CHECK(gauge.tc() == 5u);
     gauge.arteStarts(false);
     CHECK(gauge.tc() == 4u && gauge.shown().ring != Ring::BasicBack);
@@ -317,7 +346,7 @@ void testEverythingBackAtOnce() {
         int chimes = 0;
         for (int frame = 0; frame < 40; ++frame) {
             if (frame == 5 && before) gauge.refill();
-            gauge.frame(false, false);
+            gauge.frame(false, false, false, Footwork::Standing);
             chimes += gauge.chimes() ? 1 : 0;
             if (frame == 5 && !before) gauge.refill();
         }
@@ -336,10 +365,11 @@ void testSavedAndPutBack() {
     const auto play = [](TcGauge& gauge, std::uint32_t from, std::uint32_t to, std::uint32_t seed) {
         for (std::uint32_t frame = from; frame < to; ++frame) {
             const std::uint32_t random = (frame * 2654435761u + seed * 40503u) >> 16;
-            gauge.frame(random % 3u != 0u, random % 7u != 0u);
+            gauge.frame(random % 3u != 0u, random % 7u != 0u, random % 5u != 0u, static_cast<Footwork>(random % 3u));
             const bool in_air = (random & 64u) != 0u;
             if (random % 11u == 0u && gauge.canUseArte()) gauge.arteStarts(in_air);
             if (random % 13u == 0u && gauge.canUseBasic(in_air)) gauge.basicStarts(in_air);
+            if (random % 17u == 0u) gauge.stepCancels();
             if (random % 97u == 0u && gauge.canKnock()) gauge.knockStarts();
             if (random % 89u == 0u && gauge.canLaunch()) gauge.launchStarts();
             if (random % 113u == 0u) gauge.warps();
@@ -742,9 +772,9 @@ int main(int count, char** arguments) {
     if (count > 1 && std::string_view(arguments[1]) == "--picture") return paintPicture(count, arguments);
     testCosts();
     testArtesTakeOneEach();
-    testTcComeBackAtRest();
-    testAsMeasured();
+    testTcComeBackLikeAc();
     testTheClockWaits();
+    testStepCancels();
     testWhatRestIs();
     testBasicAttacks();
     testSpentTcGiveABasicBack();
