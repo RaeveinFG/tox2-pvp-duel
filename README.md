@@ -1,13 +1,13 @@
-# Xillia 2 Versus — PvP duels and a full English build for TOX2-recomp
+# Xillia 2 Versus — PvP duels for Tales of Xillia 2
 
 A fan-made launcher and mod for Tales of Xillia 2 (via yuias'
 [TOX2-recomp](https://github.com/yuias/TOX2-recomp)). It turns the game's own cast into a two-player versus
-mode — on one PC or online, with a training mode — and it can also build a complete English version of the
-game on your own PC.
+mode, on one PC or online, with a training mode. One copy of the game is enough, North American or Japanese.
 
-**Tools only — this project ships no game data.** The launcher can't read a PS3 disc from a disc tray. You bring
-a decrypted copy you made yourself from your own disc (Japanese BLJS10188 as the base, American BLUS31397 for the
-English text), as a folder or `.iso`, plus the official PS3 firmware file from Sony's site. The launcher program
+**Pick your copy, press Play.** The launcher does everything in between.
+
+**Tools only — this project ships no game data.** You bring a decrypted copy you made yourself from your own disc, as a
+folder or `.iso`. The launcher can't read a PS3 disc from a disc tray, and it can't decrypt one. The launcher program
 itself contains no keys. To recompile the game, the build it runs decrypts the game's executable (`EBOOT.BIN`) and
 one firmware module (`libsre`) on your computer, with key files it downloads from the RPCS3 project. Encrypted DLC
 is refused. Nothing from the game is included or downloaded.
@@ -15,45 +15,50 @@ is refused. Nothing from the game is included or downloaded.
 ## What it does
 
 - **Versus mode** — 1v1 duels with the full playable cast, on one PC (best of 3 or best of 5) or online, with the same
-  fighters for everybody, a camera made for duels and a different battle song in every match.
+  fighters for everybody, a super meter with mystic artes, a camera made for duels and a different battle song in every
+  match.
 - **[Training](#training)** — a dummy that guards, dodges and plays back your recordings, a frame meter, attack data and
   input history.
-- **Vanilla / Versus start screen** — one launcher, both games, same saves either way. Play the story in Vanilla: in
-  Versus there are no enemies on the field.
-- **English text built in** — point the launcher at your decrypted copies of the Japanese
-  (BLJS10188) and American (BLUS31397) discs and it merges the English text in locally: 1,013 text tables, 84.1% of strings in English
-  (the rest have no American counterpart and stay Japanese). Japanese voices; English voices are in research for a later release.
-- **English DLC** — the 76 DLC text lines were hand-translated for this project (no English source
-  exists). Bring your own DLC files already decrypted; the launcher verifies them by SHA-256 and merges the translation
-  in. Any subset of the 14 packs works. The launcher does not decrypt the DLC: encrypted DLC files are refused.
-- **ISO support** — a decrypted disc image (`.iso`) you made yourself is read in place; paths you enter are
-  remembered for next time.
+- **Story and Versus in one game** — it starts as the normal story game, and Versus is one pick on the title screen. You
+  don't need a save to play Versus.
+- **Both releases** — the North American one is in English from the start. The Japanese one can get English text from
+  your own North American copy, if you have both: 84.1% of its strings, the rest stays Japanese. The voices stay Japanese.
+- **Costume DLC** — bring your own Japanese DLC files, already decrypted. Both games take them, with the 76 DLC text
+  lines in English, translated by hand for this project. Any subset of the 14 packs works. The launcher checks them by
+  SHA-256 and does not decrypt anything.
+- **ISO support** — a decrypted disc image (`.iso`) you made yourself is read in place.
 
 ## What you need
 
-- A decrypted copy of your own Japanese disc of Tales of Xillia 2 (BLJS10188), as a folder or `.iso` — the base.
-- A decrypted copy of your own American disc (BLUS31397), as a folder or `.iso` — the English donor.
-  - The official PS3 system software update file (PS3UPDAT.PUP), downloaded from Sony's official PlayStation
-  support page: https://www.playstation.com/en-us/support/hardware/ps3/system-software/ (version 4.93 is the one
-  this build is verified with). The firmware is Sony's software, so it is not included here — the launcher
-checks the file before building.
-- Optional: your own decrypted DLC files, for English DLC
-- Decrypted DLC files and the English results are game data: please don't share them.
+- A decrypted copy of your own disc of Tales of Xillia 2, as a folder or `.iso`: North American (BLUS31397) **or**
+  Japanese (BLJS10188). A game folder that runs in RPCS3 is fine.
+- Windows 10 or 11 (64-bit) and a graphics card with Vulkan 1.3.
+- About 10 GB of free space while it builds, and about 1 GB of downloads, once.
+- Optional: your own decrypted Japanese DLC files, for the costumes.
+
+The game also needs one file from the PS3 system software. The launcher gets it from Sony's own update server.
+
+**To play each other online, both need the same kind of copy:** both North American or both Japanese.
+
+Decrypted files and everything the launcher makes from them are game data: please don't share them.
 
 ## Download
 
-Grab the latest launcher from the [Releases page](https://github.com/RaeveinFG/tox2-pvp-duel/releases)
-(launcher-v1.5.2: `tox2-pvp-launcher.exe`, with `SHA256SUMS.txt` to verify your download). If you have v1.5.1, start Versus from its
-desktop shortcut and say **Yes** to the update.
+1. Get `tox2-pvp-launcher.exe` from the [latest release](https://github.com/RaeveinFG/tox2-pvp-duel/releases/latest) and
+   double-click it. Windows doesn't know it yet: click **More info**, then **Run anyway**. `SHA256SUMS.txt` is there to
+   verify your download.
+2. If it doesn't find your copy by itself, pick it.
+3. Press **Accept and build**.
+4. Press **Play**, and pick **Versus** on the title.
 
-**Optional: Yuri Lowell as a guest fighter.** You make him on your own PC from your own copy of *Tales of Vesperia:
-Definitive Edition* on Steam. The tool and the steps are on the
-[v1.5.2 page](https://github.com/RaeveinFG/tox2-pvp-duel/releases/tag/launcher-v1.5.2).
+If you have v1.5.2, start Versus from its desktop shortcut and say **Yes** to the update.
+
+**Guest fighters: Yuri Lowell and Ines Lorenzen.** The Fighter Maker for the new Yuri and for Ines is still being
+finished and comes as an update. It will make them on your own PC, from your own copies of *Tales of Vesperia: Definitive
+Edition* and *Tales of Hearts R*. No game files will be in it. The files it makes go into the `mods` folder in your game
+folder. They are yours alone: please never share them.
 
 ![Yuri's wolf hits Jude in Training](images/yuri-wolf.png)
-
-**Optional: Ines Lorenzen from *Tales of Hearts R*.** v1.5.2 is ready for her. The Fighter Maker that builds her from your own
-copy of the game is still being finished and will appear on the [v1.5.2 page](https://github.com/RaeveinFG/tox2-pvp-duel/releases/tag/launcher-v1.5.2). No game files will be in it.
 
 ![Ines starts her water tornado next to Yuri in Training](images/ines-tornado.png)
 
@@ -65,19 +70,17 @@ copy of the game is still being finished and will appear on the [v1.5.2 page](ht
 - **yuias** — TOX2-recomp, the foundation all of this stands on.
 - **TLTool** — archive format tooling.
 
+**Thank you to V and the Rays Preservation community,** who keep Tales of the Rays alive. [Visit them on Discord](https://discord.gg/frbbaP4KB).
+
 Fan-made mod. Not affiliated with Bandai Namco. Requires your own copies of the game.
 
 ## Quick start
 
 1. Connect player 1's controller first, then player 2's, and start the game. For Training and Online one controller
    or the keyboard is enough.
-2. Pick **Versus** on the start screen. **Vanilla** is the normal story game.
-3. Open **Versus** on the title menu and pick **Local VS**, **Training** or **Online**.
-4. Pick your fighter, then your artes on the next page.
-
-Versus starts its fights from a save of the story. Any save will do, and one is enough. If you have none yet, the
-[first save point](https://github.com/RaeveinFG/tox2-pvp-duel/blob/launcher/README.md#versus-without-a-save) is about
-six minutes into a new game.
+2. Pick **Versus** on the title screen, then **Local VS**, **Training** or **Online**. If you have a save of the story, it
+   is loaded first; without one you go straight in.
+3. Pick your fighter, then your artes on the next page.
 
 ## Modes
 
@@ -85,9 +88,7 @@ six minutes into a new game.
 - **Training:** practise against a dummy, the game's AI or a second player. See [Training](#training).
 - **Online:** two players on two PCs. The page shows who is there, with name and ping. Pick somebody, and they have
   30 seconds to say yes. Matches are best of 5. **Training together** has its own list. Both need the same version of
-  Versus. There is no rollback yet.
-
-You can also open this menu while you walk around in the story: hold **Select** for half a second.
+  Versus and the same kind of copy. There is no rollback yet.
 
 ### Fighter select
 
@@ -114,7 +115,7 @@ The game shows PlayStation buttons. On an Xbox controller, A is Cross, B is Circ
 | **L3 + R3** | **1 + 3**, or **F7** | In Training: both fighters back at their starts, with full HP, TP and AC. |
 | | **F8** | In Training: opens the game's own artes page for player 1. |
 | Hold **L3 + R3** for 2 seconds | Hold **1 + 3** | In a match: forfeit. |
-| | **F6** | In the story: opens the Versus menu. |
+| Hold **Cross** while an arcane arte hits | Hold **Z** | In a match: the mystic arte, for 200 TP. |
 | | **F1** | Graphics, window and other settings of the recompiled game. |
 
 ## Training
@@ -154,7 +155,7 @@ The rows from Stance to Record moves work only while Control is on **Dummy**.
 | **P1 HP** / **P2 HP** | 100, 75, 50 or 25 % of the fighter's full HP. |
 | **Damage** | **Auto** is the same as in a match: 25 % at level 50 and 50 % at level 100. Or 10, 25, 30, 40, 50, 100, 150 or 200 %. |
 | **Max TP** | 150 (at the start), 250, 400 or **As in a match**: 250 at level 50 and 400 at level 100. Elize, Rowen and Muzet have 20 % more. |
-| **Infinite TP** | On: artes use up no TP. |
+| **Super Meter** | **Full after a reset**, **Always full** or **As in a match**: starts at 50 and the fight fills it. |
 | **AC Refill** | **Standard**: as in a match. **Instant**: all AC is back once you stop attacking. |
 | **Max AC** | 6, 8, 10, **Infinite** or **Save's own** (no AC rules at all). A match starts with 6. |
 | **Online Delay** | **Off**, or 1 to 8 frames: your buttons arrive later, as over a connection. |
@@ -167,6 +168,7 @@ The rows from Stance to Record moves work only while Control is on **Dummy**.
 | **Frame Meter** | What both fighters did in each frame. Green is start-up, red can hit, blue is recovery, yellow is being hit or blocking, grey is a step. The numbers are the first frame that can hit (START), the frame that hit (HIT), the length (TOTAL) and the advantage (ADV). On from the start. |
 | **Attack Data** | The damage of the last hit and of the combo, the number of hits and the best combo. |
 | **Input History** | What you pressed, the newest on top. |
+| **Arte Names** | The arte each player uses, next to their life bar, in every match. |
 
 ### Record moves for the dummy
 
@@ -200,25 +202,28 @@ Online Delay and no artes page, and each player picks their own displays.
 - **Steps** go straight into the next one in the same direction. To turn around you recover for 12 frames, and only an
   attack or an arte gets you out of that sooner.
 - **Rounds:** after a K.O. the winner plays a victory pose, the loser gets up, and both start the next round from their
-  places with full HP and TP.
+  places with full HP. TP stay as they are.
 - **AC** starts at 6 and grows by 2 for each round you have lost. It comes back one point at a time, faster while you
   stand still. A critical hit gives +1, once per combo.
-- **TP** is 250 at level 50 and 400 at level 100, with 20 % more for Elize, Rowen and Muzet. It does not come back by
-  waiting: normal attacks and perfect dodges give it.
+- **TP is your super meter.** You start a match with 50 TP, and your hits fill it. Light artes are free, strong ones cost
+  25 to 50 TP. The bar holds 250 at level 50 and 400 at level 100, with 20 % more for Elize, Rowen and Muzet.
+- **Mystic artes** cost 200 TP: hold Cross while an arcane arte hits. Everybody has one except Ludger.
+- **Recovering:** you can recover from an arte that pushes you away or launches you up and away. After one that knocks you
+  down or launches you straight up, and after a mystic arte, you can't.
 - **Combos:** each arte can be used once per combo, and the second knockdown of a combo ends it.
 - **Healing and ailments** are limited for Balanced fighters.
 
 The [release page](https://github.com/RaeveinFG/tox2-pvp-duel/releases/latest) has every number and the changes of each
 fighter.
 
-## Vanilla
+## The story
 
-The normal story game, with every enemy and every costume in its place. **F2** opens a small trainer: all items, all gear, and any character in your party.
+The game starts as the normal story game, with every enemy and every costume in its place. **F2** opens a small trainer: all items, all gear, and any character in your party.
 
 ## Saves
 
-No save file is included, and none will be provided: saves are game data and carry the account and console
-they were made on. Use your own save. Make a copy of your save folder before playing with a modded build.
+Versus needs no save. No save file is included, and none will be provided: saves are game data and carry the account
+and console they were made on. Make a copy of your save folder before playing with a modded build.
 
 ## Known issues
 
